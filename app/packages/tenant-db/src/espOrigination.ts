@@ -11,7 +11,6 @@ export const ESP_ORIGINATION_DDL = [
 ];
 
 const ymd = (d: number) => new Date(d).toISOString().slice(0, 10);
-const DAY = 86_400_000;
 const day = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v)).slice(0, 10);
 
 /**

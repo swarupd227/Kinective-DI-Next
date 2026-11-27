@@ -102,7 +102,6 @@ export interface AccountInputs {
 }
 
 export function generateAccounts(x: AccountInputs) {
-  const bank = x.institutionType === 'bank';
   const places = TOWNS[x.institutionType];
   const productOf = new Map(x.accountProducts.map((r) => [`${r[0]}|${r[1]}`, String(r[2])]));
   const revolvingProduct = new Set(x.loanProducts.filter((p) => Number(p[6]) === 1).map((p) => String(p[0])));

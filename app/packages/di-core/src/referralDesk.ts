@@ -63,7 +63,7 @@ export function csvCells(line: string): string[] {
 
 /** A referral list as uploaded: a header row naming member (or member number), type and notes columns. */
 export function parseReferralCsv(text: string): { rows: BulkRow[]; problems: string[] } {
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
   if (lines.length < 2) return { rows: [], problems: ['The file needs a header row and at least one referral.'] };
   const head = csvCells(lines[0]!).map((h) => h.toLowerCase());
   const col = (...names: string[]) => head.findIndex((h) => names.some((n) => h === n || h.includes(n)));

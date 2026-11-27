@@ -61,8 +61,8 @@ for (const DB of ['dinext_t_test_cu', 'dinext_t_test_bank']) {
       }
       // The year's net charge-offs are what a real institution of this kind reports.
       const l = (await new DelinquencyService(pool).losses())!;
-      if (type === 'bank') expect(l.ncoRatio).toBeGreaterThan(0.2), expect(l.ncoRatio).toBeLessThan(0.6);
-      else expect(l.ncoRatio).toBeGreaterThan(0.4), expect(l.ncoRatio).toBeLessThan(0.9);
+      if (type === 'bank') { expect(l.ncoRatio).toBeGreaterThan(0.2); expect(l.ncoRatio).toBeLessThan(0.6); }
+      else { expect(l.ncoRatio).toBeGreaterThan(0.4); expect(l.ncoRatio).toBeLessThan(0.9); }
     });
 
     it('shows charge-offs by loan type that tie to the Call Report, narrowed by purview', async () => {

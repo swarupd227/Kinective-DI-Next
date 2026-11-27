@@ -7,7 +7,7 @@ import { validateBlock, type Block } from '@dinext/block-schemas';
 import { ApprovalStore, LineageService, OntologyService } from '@dinext/di-core';
 import { loadModel } from '@dinext/semantic';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
-import { lineageModule, ModuleGateway, ONTOLOGY_REQUEST, ontologyTerm, OWL_EXPORT, runModuleOffline, type ModuleSpec, type ModuleTurn, type RunSink } from '../src/index.ts';
+import { lineageModule, ModuleGateway, ONTOLOGY_REQUEST, ontologyTerm, OWL_EXPORT, runModuleOffline, type ModuleTurn, type RunSink } from '../src/index.ts';
 
 const loaded = async (schema: string) => (await warehouseAvailable(schema)) && tenantPool(schema).query('SELECT 1 FROM onto_concept LIMIT 1').then(() => true, () => false);
 const CU = 'dinext_t_test_cu';

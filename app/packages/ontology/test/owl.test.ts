@@ -32,12 +32,12 @@ describe('the ontology as OWL', () => {
   it('has every class, property and code, with FIBO mappings as SKOS', () => {
     for (const c of o.classes.values()) expect(ttl, c.id).toContain(`${classIri(c.id)}\n  a owl:Class`);
     for (const p of o.properties.values()) expect(ttl, p.id).toMatch(new RegExp(`${propertyIri(p.id)}\\n  a owl:(Datatype|Object)Property`));
-    expect(ttl).toMatch(/di:Checking\n  a owl:Class[\s\S]*?skos:exactMatch fibo-fbc-pas-caa:TransactionDepositAccount/);
-    expect(ttl).toMatch(/di:loanBalance\n  a owl:DatatypeProperty[\s\S]*?rdfs:domain di:Loan[\s\S]*?di:realizedBy "cdm_loan.balance"[\s\S]*?skos:exactMatch fibo-loan-ln-ln:hasLoanBalance/);
-    expect(ttl).toMatch(/di:memberBirthDate\n[\s\S]*?di:privacy "direct" ;\n  di:mask "year"/);
-    expect(ttl).toMatch(/di:loanCategoryCodes-heloc\n  a skos:Concept[\s\S]*?skos:notation "HELOC"[\s\S]*?skos:exactMatch fibo-loan-spc-cns:HomeEquityLineOfCredit/);
+    expect(ttl).toMatch(/di:Checking\n {2}a owl:Class[\s\S]*?skos:exactMatch fibo-fbc-pas-caa:TransactionDepositAccount/);
+    expect(ttl).toMatch(/di:loanBalance\n {2}a owl:DatatypeProperty[\s\S]*?rdfs:domain di:Loan[\s\S]*?di:realizedBy "cdm_loan.balance"[\s\S]*?skos:exactMatch fibo-loan-ln-ln:hasLoanBalance/);
+    expect(ttl).toMatch(/di:memberBirthDate\n[\s\S]*?di:privacy "direct" ;\n {2}di:mask "year"/);
+    expect(ttl).toMatch(/di:loanCategoryCodes-heloc\n {2}a skos:Concept[\s\S]*?skos:notation "HELOC"[\s\S]*?skos:exactMatch fibo-loan-spc-cns:HomeEquityLineOfCredit/);
     // A mapping that holds at one institution type is an annotated axiom.
-    expect(ttl).toMatch(/owl:annotatedSource di:Institution ;\n  owl:annotatedProperty skos:exactMatch ;\n  owl:annotatedTarget fibo-fbc-fct-fse:CreditUnion ;\n  di:institutionType "credit_union"/);
+    expect(ttl).toMatch(/owl:annotatedSource di:Institution ;\n {2}owl:annotatedProperty skos:exactMatch ;\n {2}owl:annotatedTarget fibo-fbc-fct-fse:CreditUnion ;\n {2}di:institutionType "credit_union"/);
     expect(ttl).toContain('di:noFiboMatch "FIBO has no household; it relates parties one at a time."@en');
     const mappings = (ttl.match(/^ {2}skos:(exact|close|broad|narrow)Match /gm) ?? []).length;
     expect(mappings).toBeGreaterThanOrEqual(90);

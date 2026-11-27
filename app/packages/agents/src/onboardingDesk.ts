@@ -221,7 +221,7 @@ export function onboardingDeskTools(desk: OnboardingDeskService, files: FileStor
         if (!files) return { text: 'Uploads aren’t set up for this institution.' };
         const staged = await files.stagedContent(ctx.user.id, a.file || undefined);
         if (!/\.csv$/i.test(staged.name)) return { text: `${staged.name} isn’t a CSV. Save the list as CSV with a member number or name column.` };
-        const lines = staged.body.toString('utf8').replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
+        const lines = staged.body.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
         const head = csvCells(lines[0] ?? '').map((h) => h.toLowerCase());
         const col = Math.max(0, head.findIndex((h) => /member|customer|name|number/.test(h)));
         const x = await desk.resolve(lines.slice(1, 501).map((l) => csvCells(l)[col] ?? ''), ctx);

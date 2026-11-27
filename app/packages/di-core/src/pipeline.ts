@@ -342,10 +342,10 @@ export class PipelineService {
     const start = from ?? `${asOf.slice(0, 4)}-01-01`;
     const where: string[] = ['l.open_date >= ?', 'l.open_date <= ?'];
     const params: unknown[] = [start, asOf];
-    if (path.channel) where.push('l.is_indirect = ?'), params.push(path.channel === 'Indirect' ? 1 : 0);
-    if (path.region) where.push('b.region = ?'), params.push(path.region);
-    if (path.branch) where.push('b.name = ?'), params.push(path.branch);
-    if (ctx.purviewBranches) where.push('b.name IN (?)'), params.push(ctx.purviewBranches.length ? ctx.purviewBranches : ['']);
+    if (path.channel) { where.push('l.is_indirect = ?'); params.push(path.channel === 'Indirect' ? 1 : 0); }
+    if (path.region) { where.push('b.region = ?'); params.push(path.region); }
+    if (path.branch) { where.push('b.name = ?'); params.push(path.branch); }
+    if (ctx.purviewBranches) { where.push('b.name IN (?)'); params.push(ctx.purviewBranches.length ? ctx.purviewBranches : ['']); }
     const level = !path.channel ? 'channel' : !path.region ? 'region' : !path.branch ? 'branch' : 'officer';
     const key = level === 'channel' ? "CASE WHEN l.is_indirect = 1 THEN 'Indirect' ELSE 'Direct' END" : level === 'region' ? 'b.region' : level === 'branch' ? 'b.name' : "COALESCE(e.display_name, 'No officer recorded')";
     const [rows] = await this.pool.query(
@@ -364,7 +364,7 @@ export class PipelineService {
     const start = from ?? `${asOf.slice(0, 4)}-01-01`;
     const where: string[] = ['l.open_date >= ?', 'l.open_date <= ?'];
     const params: unknown[] = [start, asOf];
-    if (ctx.purviewBranches) where.push('b.name IN (?)'), params.push(ctx.purviewBranches.length ? ctx.purviewBranches : ['']);
+    if (ctx.purviewBranches) { where.push('b.name IN (?)'); params.push(ctx.purviewBranches.length ? ctx.purviewBranches : ['']); }
     const [rows] = await this.pool.query(
       `SELECT CASE WHEN l.is_indirect = 1 THEN 'Indirect' ELSE 'Direct' END AS channel, b.region, b.name AS branch, SUM(l.original_amount) AS dollars
          FROM cdm_loan l JOIN cdm_location b ON b.int_id = l.branch_id WHERE ${where.join(' AND ')} GROUP BY channel, b.region, b.name ORDER BY channel, dollars DESC`,

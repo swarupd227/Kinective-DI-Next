@@ -175,7 +175,6 @@ export function generateBusinesses(x: BusinessInputs) {
   for (const s of x.segCompanies) {
     const id = bId++;
     const name = String(s[1]);
-    const stage = String(s[2]);
     const active = Number(s[3]) > 0;
     const contactRow = x.segContacts.find((c) => Number(c[0]) === Number(s[0]));
     const people = employeesOf.get(name) ?? [];
