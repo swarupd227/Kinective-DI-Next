@@ -17,10 +17,12 @@ import {
   NumberFilterModule,
   ValidationModule,
   type ColDef,
+  type ICellRendererParams,
 } from 'ag-grid-community';
 import { usePreferences } from '@dinext/ui';
 import { formatInstant, formatValue, type ColumnType } from '../format.ts';
 import styles from './DataGrid.module.css';
+import { ROW_INDEX, type RowNav } from './rowNav.ts';
 
 ModuleRegistry.registerModules([
   ClientSideRowModelModule,
@@ -53,9 +55,52 @@ const CELL_PADDING_PX = 34;
 /** Text this short stays on one line; longer text wraps at word breaks. */
 const SHORT_TEXT = 28;
 
+/** The first column's value, as a link to the record the row stands for. */
+function OpenCell(p: ICellRendererParams & { nav: RowNav }) {
+  const link = p.nav.links[Number(p.data?.[ROW_INDEX])];
+  const text = p.valueFormatted ?? (p.value === null || p.value === undefined || p.value === '' ? '—' : String(p.value));
+  if (!link) return <>{text}</>;
+  return (
+    <a
+      href={link}
+      className={styles.open}
+      onClick={(e) => {
+        e.preventDefault();
+        p.nav.onNavigate(link);
+      }}
+    >
+      {text}
+    </a>
+  );
+}
+
+/** Up to three things to do with the row. */
+function ActionsCell(p: ICellRendererParams & { nav: RowNav }) {
+  const list = p.nav.actions[Number(p.data?.[ROW_INDEX])] ?? [];
+  return (
+    <span className={styles.rowActions}>
+      {list.map((a) => (
+        <a
+          key={a.link}
+          href={a.link}
+          className={styles.rowAction}
+          onClick={(e) => {
+            e.preventDefault();
+            p.nav.onNavigate(a.link);
+          }}
+        >
+          {a.label}
+        </a>
+      ))}
+    </span>
+  );
+}
+
 export interface DataGridProps {
   columns: GridColumn[];
   rows: Record<string, string | number | boolean | null>[];
+  /** Links and actions per row; rows must carry their position in `__row`. */
+  nav?: RowNav;
   sort?: { field: string; dir: 'asc' | 'desc' }[];
   /** 'auto' grows with the rows (small in-canvas tables); 'fill' takes the container height. */
   layout?: 'auto' | 'fill';
@@ -64,12 +109,14 @@ export interface DataGridProps {
   ariaLabel: string;
 }
 
-export default function DataGrid({ columns, rows, sort, layout = 'auto', filters = false, quickFilter, ariaLabel }: DataGridProps) {
+export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', filters = false, quickFilter, ariaLabel }: DataGridProps) {
   const { density, resolvedTheme } = usePreferences();
+  const firstShown = columns.find((c) => !c.hidden)?.field;
+  const anyActions = !!nav?.actions.some((a) => a?.length);
 
   const columnDefs = useMemo<ColDef[]>(
-    () =>
-      columns.map((c) => {
+    () => [
+      ...columns.map((c): ColDef => {
         const type = c.type ?? 'text';
         const isNum = numeric.has(type);
         // Long text gets more of the width, so it wraps less than the short columns beside it.
@@ -103,9 +150,15 @@ export default function DataGrid({ columns, rows, sort, layout = 'auto', filters
           autoHeight: !isNum && rows.length <= WRAP_MAX_ROWS,
           filter: filters ? (isNum ? 'agNumberColumnFilter' : 'agTextColumnFilter') : false,
           valueFormatter: isNum ? (p) => format(p.value) : type === 'date' ? (p) => formatInstant(p.value) : undefined,
+          // The first column names the row, so it opens the record the row stands for.
+          ...(nav && c.field === firstShown && nav.links.some(Boolean) ? { cellRenderer: OpenCell, cellRendererParams: { nav } } : {}),
         };
       }),
-    [columns, rows, sort, filters],
+      ...(nav && anyActions
+        ? [{ colId: 'row_actions', headerName: 'Next step', sortable: false, resizable: true, minWidth: 180, flex: 2, wrapText: true, autoHeight: true, cellRenderer: ActionsCell, cellRendererParams: { nav } } satisfies ColDef]
+        : []),
+    ],
+    [columns, rows, sort, filters, nav, firstShown, anyActions],
   );
 
   return (

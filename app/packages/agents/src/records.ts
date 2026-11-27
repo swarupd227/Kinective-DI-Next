@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { CoreError } from '@dinext/di-core';
 import type { SemanticService } from '@dinext/semantic';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const NO_ACCESS = 'Listing the records behind a number isn’t part of your DI access.';
 const guard = (ctx: ModuleContext) => {
@@ -35,7 +35,10 @@ export function parseRecordsRequest(svc: SemanticService, text: string) {
   return { metric: best?.metric ?? null, filters };
 }
 
-export function recordsModule(svc: SemanticService): ModuleSpec {
+/** Opens a member's record from a row: the record's page, by the member's party id. */
+export type MemberLink = (partyId: number) => string;
+
+export function recordsModule(svc: SemanticService, memberLink: MemberLink | null = null): ModuleSpec {
   const spec: ModuleSpec = {
     id: 'records',
     prefix: 'rec',
@@ -70,9 +73,24 @@ export function recordsModule(svc: SemanticService): ModuleSpec {
                 ? [{ field: 'id', headerName: 'Account', type: 'text' as const }, { field: 'member', headerName: 'Member', type: 'text' as const }, { field: 'branch', headerName: 'Branch', type: 'text' as const }, { field: 'category', headerName: 'Product', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'rate', headerName: 'Rate', type: 'text' as const }, { field: 'matures', headerName: 'Matures', type: 'date' as const }, { field: 'opened', headerName: 'Opened', type: 'date' as const }]
                 : [{ field: 'member', headerName: 'Member', type: 'text' as const }, { field: 'branch', headerName: 'Branch', type: 'text' as const }, { field: 'category', headerName: 'Segment', type: 'text' as const }, { field: 'opened', headerName: 'Joined', type: 'date' as const }];
           const rows = r.rows.map((x) => ({ ...x, id: String(x.id), ...(x.rate !== undefined ? { rate: `${Number(x.rate).toFixed(2)}%` } : {}) })) as Record<string, string | number>[];
+          // Each row opens the member's record, for those who may see members; a past-due loan can go
+          // straight to the collections team (D1).
+          const names = ctx.modules.includes('records-members');
+          const collect = r.kind === 'loans' && ctx.modules.includes('collections');
+          const late = r.rows.some((x) => Number(x.days_past_due) >= 30);
+          const rowActions = r.rows.map((x, i) => {
+            const party = r.partyIds?.[i];
+            const actions = collect && Number(x.days_past_due) >= 30 ? [{ label: 'Assign to collections', link: askLink(`Assign loan ${x.id} to collections`) }] : [];
+            return { ...(names && memberLink && party ? { link: memberLink(party) } : {}), ...(actions.length ? { actions } : {}) };
+          });
+          const branch = a.filters.find((f) => f.dimension === 'branch')?.values;
+          const days = /30/.test(a.metric) ? 30 : 60;
+          const scope = `${branch?.length === 1 ? ` at ${branch[0]}` : ''}`;
+          const delinquency = /delinquen/.test(a.metric);
           return {
-            text: `${lead}${ctx.modules.includes('records-members') ? '' : ' Member names are hidden for your access.'}`,
-            blocks: [moduleTable(spec, `${r.label}${where ? `, ${where}` : ''}: the ${noun}`, ctx.runId, 'records.list', cols, rows)],
+            text: `${lead}${names ? '' : ' Member names are hidden for your access.'}${collect && late ? ' Open a loan to see the member’s record, or send them to the collections team.' : ''}`,
+            blocks: [withTableActions(withRowActions(moduleTable(spec, `${r.label}${where ? `, ${where}` : ''}: the ${noun}`, ctx.runId, 'records.list', cols, rows), rowActions), collect && late && delinquency && r.count ? [{ label: 'Assign them all to collections', ask: `Assign the ${days}+ loans${scope} to collections` }] : [])],
+            ...(collect && late && delinquency && r.count ? { suggestions: [`Assign the ${days}+ loans${scope} to collections`, `Is the 60+ delinquency${scope} new loans or older ones?`] } : {}),
           };
         },
       },

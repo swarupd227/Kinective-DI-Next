@@ -97,7 +97,9 @@ export const DeclineInput = z.object({ member_ref: memberRef, product: z.string(
 
 /** Relationship agent tools (spec 24.15). Viewing a record is a read and is logged (spec 8.24). */
 export const AtRiskInput = z.object({ limit: z.number().int().min(1).max(25).default(25) }).strict();
-export const BatchInput = z.object({ member_refs: z.array(memberRef).min(1).max(FOLLOW_UP_CAP), notes: z.string().max(300).optional() }).strict();
+/** Certificate retention calls go out for the whole at-risk list in one approval (E3); other follow-ups stay at FOLLOW_UP_CAP. */
+export const RETENTION_CALL_CAP = 30;
+export const BatchInput = z.object({ member_refs: z.array(memberRef).min(1).max(RETENTION_CALL_CAP), notes: z.string().max(300).optional() }).strict();
 
 const referralId = z.number().int().positive().describe('The number of the referral, from referral_inbox_list');
 
@@ -172,7 +174,8 @@ export const RELATIONSHIP_TOOLS = [
     input: BatchInput,
     sideEffect: 'write',
     riskTier: 'medium',
-    requiredApp: 'referrals',
+    // A deposit-pricing leader without the Referrals app still sends the calls their list asks for (E3).
+    requiredApp: ['referrals', 'rm'],
     purviewScope: 'com',
     maxResultRowsToModel: 1,
     agents: ['goal', 'retention'],
@@ -528,7 +531,7 @@ export class ToolGateway {
           }
           const found = await this.deps.retention!.maturing(filter, ctx);
           const top = found.items.slice(0, 25).map((c) => ({ member_ref: this.refFor(c.partyId, ctx), name: c.name, branch: c.branch, amount: c.amount, rate: c.rate, matures: c.matures, score: c.score, band: c.band, signals: c.signals, lowest_cost_offer: c.offer }));
-          return { ok: true, content: { as_of: found.asOf, days: found.days, count: found.count, dollars: found.dollars, at_risk: found.atRisk, high: found.high, signals: found.signals, offers: found.offers, certificates: top }, maturing: { found, atRiskOnly: filter.atRiskOnly }, memberRefs: found.items.filter((c) => c.atRisk).slice(0, 25).map((c) => this.refFor(c.partyId, ctx)) };
+          return { ok: true, content: { as_of: found.asOf, days: found.days, count: found.count, dollars: found.dollars, at_risk: found.atRisk, high: found.high, signals: found.signals, offers: found.offers, certificates: top }, maturing: { found, atRiskOnly: filter.atRiskOnly }, memberRefs: found.items.filter((c) => c.atRisk).slice(0, RETENTION_CALL_CAP).map((c) => this.refFor(c.partyId, ctx)) };
         }
         case 'gi.scorecard.get': {
           const scorecard = await this.deps.goals!.scorecard(args.employee as string | undefined, giWho(ctx), ctx);
@@ -713,11 +716,21 @@ export class ToolGateway {
           const a = args as z.infer<typeof BatchInput>;
           const ids = a.member_refs.map((ref) => ctx.members.get(ref));
           if (ids.some((id) => id === undefined)) return { ok: false, code: 'UNKNOWN_REF', content: { error: 'UNKNOWN_REF', message: 'Use member_refs returned by relationship_at_risk or relationship_party_search.' } };
+          if (agent !== 'retention' && ids.length > FOLLOW_UP_CAP) return { ok: false, code: 'INVALID_INPUT', content: { error: 'INVALID_INPUT', message: `At most ${FOLLOW_UP_CAP} follow-ups at a time.` } };
           const open = await this.deps.referrals.openFor(FOLLOW_UP_TYPE, ids as number[]);
           const items: BatchPayload['items'] = [];
           const skipped: string[] = [];
-          for (const id of ids as number[]) {
-            const p = await rm.profile(id, ctx);
+          // From the Retention agent, the reason to call is the certificate itself: read the maturities once.
+          const maturing = agent === 'retention' ? ((await this.deps.retention?.maturing({ days: 365 }, ctx))?.items ?? []) : [];
+          // Profiles are read a few at a time: a whole at-risk list is up to RETENTION_CALL_CAP people.
+          const profiles = new Map<number, Awaited<ReturnType<typeof rm.profile>>>();
+          const list = ids as number[];
+          for (let i = 0; i < list.length; i += 6) {
+            const batch = list.slice(i, i + 6);
+            for (const [k, p] of (await Promise.all(batch.map((id) => rm.profile(id, ctx)))).entries()) profiles.set(batch[k]!, p);
+          }
+          for (const id of list) {
+            const p = profiles.get(id)!;
             if (open.has(id)) {
               skipped.push(p.name);
               continue;
@@ -727,7 +740,7 @@ export class ToolGateway {
             const check = await this.deps.referrals.check({ typeId: FOLLOW_UP_TYPE, fields: { preferred_contact: preferred } });
             const route = await this.deps.referrals.route(FOLLOW_UP_TYPE, id);
             // From the Retention agent, the reason to call is the certificate itself.
-            const cert = agent === 'retention' ? (await this.deps.retention?.maturing({ days: 365 }, ctx))?.items.find((c) => c.partyId === id) : undefined;
+            const cert = maturing.find((c) => c.partyId === id);
             const reason = cert ? `${usd(cert.amount)} certificate at ${cert.rate}% matures ${new Date(`${cert.matures}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}` : (p.attrition.factors.find((f) => f.weight > 0)?.label ?? 'High attrition score');
             items.push({ typeId: FOLLOW_UP_TYPE, partyId: id, fields: check.fields, notes: (a.notes ?? (cert ? `${reason}. Attrition score ${p.attrition.score} of 10. ${certOffer(cert.offer)} Offers must stay within the offer rules.` : `Attrition score ${p.attrition.score} of 10: ${reason}.`)).slice(0, 300), priority: 'High', toQueueId: route.queueId, name: `${p.name} (…${p.last4})`, branch: p.branch, to: route.queueName, reason });
           }

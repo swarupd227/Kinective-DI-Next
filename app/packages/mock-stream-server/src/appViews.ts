@@ -35,7 +35,17 @@ export interface ViewDeps {
   bank?: boolean;
   /** Core connections with the network allow-list, for pages that read the core (Core mapping). */
   sources?: SourceService;
+  /** Opens a member's record from a row, by party id (F1). */
+  memberLink?: ((partyId: number) => string) | null;
 }
+
+/** A request handed to DI from a row or a page: "/c/new?q=…". */
+const askLink = (question: string) => `/c/new?q=${encodeURIComponent(question)}`;
+type RowAction = NonNullable<TableBlock['data']['rowActions']>[number];
+/** Gives a page table's rows what they open and what can be done with them (F1). */
+const withRows = (block: Block, actions: RowAction[]): Block => (block.type === 'table' && actions.some((a) => a.link || a.actions?.length) ? ({ ...block, data: { ...block.data, rowActions: actions } } as Block) : block);
+/** What can be done with a whole page table at once (F2). */
+const withList = (block: Block, actions: { label: string; ask: string }[]): Block => (block.type === 'table' && actions.length ? ({ ...block, data: { ...block.data, tableActions: actions.map((a) => ({ label: a.label, link: askLink(a.ask) })) } } as Block) : block);
 
 const usd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 // "26 Oct 2026", the same as the freshness line under every block, never a raw "2026-10-26".
@@ -263,6 +273,11 @@ export function createAppViews(deps: ViewDeps) {
       const r3060 = roll('30 to 60');
       const worst = seg[0];
       const scopeWord = ctx.purviewBranches?.length === 1 ? ctx.purviewBranches[0] : null;
+      // Every row leads somewhere (F1, D3): a category or segment to its loans, a loan to the member's record,
+      // and late loans to the collections team.
+      const collect = deps.modules.includes('collections');
+      const assign = (q: string) => (collect ? [{ label: 'Assign to collections', link: askLink(q) }] : []);
+      const memberRow = (l: { loanId: number; partyId: number }): RowAction => ({ ...(deps.memberLink && deps.modules.includes('records-members') ? { link: deps.memberLink(l.partyId) } : {}), ...(collect ? { actions: assign(`Assign loan ${l.loanId} to collections`) } : {}) });
       // 30+ and 60+ by month, the trend credit committees read first.
       const trendChart = {
         id: blockId(), type: 'chart', version: '2.0.0', title: '30+ and 60+ delinquency by month', subtitle: `Share of loan balances past due at each month-end${scopeWord ? `, ${scopeWord}` : ''}.`,
@@ -274,7 +289,8 @@ export function createAppViews(deps: ViewDeps) {
         lede: `Aging, roll rates, vintages and the loans to work, from the month-end delinquency history (latest ${g.label}). 60 days and over is reportable delinquency on the 5300.`,
         take: {
           headline: `60+ delinquency is ${p2(g.ratio60)} at ${g.label}, ${moved > 0 ? `up ${moved} bp` : moved < 0 ? `down ${-moved} bp` : 'flat'} on the month and ${g.ratio60 >= yearAgo.ratio60 ? 'up' : 'down'} from ${p2(yearAgo.ratio60)} a year ago. ${p2(c30[c30.length - 1]!.rate)} of current balances rolled to 30 days, and ${p1(r3060[r3060.length - 1]!.rate)} of 30-day balances to 60.${worst ? ` The worst segment is ${worst.category} at ${worst.branch}, ${p2(worst.ratio60)}.` : ''}`,
-          action: { label: 'What are our roll rates?', ask: 'What are our roll rates?' },
+          // The next step is the action when there is one (F3): the worst segment's loans to the collections team.
+          action: collect && worst ? { label: 'Assign the worst segment’s loans', ask: `Assign the 60+ ${worst.category} loans at ${worst.branch} to collections` } : { label: 'What are our roll rates?', ask: 'What are our roll rates?' },
         },
         tiles: [
           { label: '60+ delinquency', value: p2(g.ratio60), detail: `${moved >= 0 ? '+' : ''}${moved} bp on the month`, tone: moved > 0 ? 'warning' : 'neutral' },
@@ -282,16 +298,28 @@ export function createAppViews(deps: ViewDeps) {
           { label: 'Current to 30, monthly', value: p2(c30[c30.length - 1]!.rate) },
           ...(losses ? [{ label: 'Net charge-offs to average loans', value: p2(losses.ncoRatio), detail: 'annualized' }, { label: 'Allowance coverage of 60+', value: losses.coverage !== null ? `${losses.coverage.toFixed(2)}×` : '–' }] : []),
         ],
-        prompts: ['What are our roll rates?', 'Show the largest delinquent loans', 'How are recent vintages performing?', 'Which branches and products are worst?'],
+        prompts: ['What are our roll rates?', 'Is our 60+ delinquency new loans or older ones?', 'Show the largest delinquent loans', 'Which branches and products are worst?'],
         blocks: [
           trendChart,
           table(`Aging at ${g.label}`, 'dq.aging', [text('bucket', 'Days past due'), { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'count', headerName: 'Loans', type: 'number' }, text('pct', 'Share of loans')], g.buckets.map((b) => ({ bucket: b.bucket, balance: Math.round(b.balance), count: b.count, pct: p2(b.pct) }))),
-          table('Loan categories by days past due', 'dq.aging.category', [text('category', 'Category'), ...DQ_BUCKETS.slice(1).map((b) => ({ field: b, headerName: b, type: 'currency' as const })), text('r30', '30+'), text('r60', '60+')], g.categories.map((c) => ({ category: c.category, ...Object.fromEntries(DQ_BUCKETS.slice(1).map((b) => [b, Math.round(c.by[b] ?? 0)])), r30: p2(c.ratio30), r60: p2(c.ratio60) }))),
+          withRows(
+            table('Loan categories by days past due', 'dq.aging.category', [text('category', 'Category'), ...DQ_BUCKETS.slice(1).map((b) => ({ field: b, headerName: b, type: 'currency' as const })), text('r30', '30+'), text('r60', '60+')], g.categories.map((c) => ({ category: c.category, ...Object.fromEntries(DQ_BUCKETS.slice(1).map((b) => [b, Math.round(c.by[b] ?? 0)])), r30: p2(c.ratio30), r60: p2(c.ratio60) }))),
+            g.categories.map((c) => ({ link: askLink(`Show the largest delinquent ${c.category} loans`), ...(c.ratio60 > 0 && collect ? { actions: assign(`Assign the 60+ ${c.category} loans to collections`) } : {}) })),
+          ),
           table(`Roll rates, ${r.label}: where last month’s balances went`, 'dq.rolls.matrix', [text('from', 'Last month'), ...[...DQ_BUCKETS, 'Charged off'].map((b) => text(b, b))], r.matrix.map((row) => ({ from: row.from, ...Object.fromEntries(Object.entries(row.to).map(([k, v]) => [k, v ? p1(v) : '–'])) }))),
           table('Forward rolls by month', 'dq.rolls.series', [text('name', 'Roll'), ...c30.map((x) => text(x.month, x.label))], [...r.series.map((x) => ({ name: x.name, ...Object.fromEntries(x.rates.map((y) => [y.month, p2(y.rate)])) })), { name: '30-day cure', ...Object.fromEntries(r.cure.map((y, i) => [c30[i]!.month, p1(y.rate)])) }]),
-          table('Highest 60+ by branch and product', 'dq.segments', [text('branch', 'Branch'), text('category', 'Category'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('r60', '60+'), text('change', 'Change, 3 months')], seg.map((x) => ({ branch: x.branch, category: x.category, balance: Math.round(x.balance), r60: p2(x.ratio60), change: `${x.changeBp > 0 ? '+' : x.changeBp < 0 ? '−' : ''}${Math.abs(x.changeBp)} bp` }))),
+          withRows(
+            table('Highest 60+ by branch and product', 'dq.segments', [text('branch', 'Branch'), text('category', 'Category'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('r60', '60+'), text('change', 'Change, 3 months')], seg.map((x) => ({ branch: x.branch, category: x.category, balance: Math.round(x.balance), r60: p2(x.ratio60), change: `${x.changeBp > 0 ? '+' : x.changeBp < 0 ? '−' : ''}${Math.abs(x.changeBp)} bp` }))),
+            seg.map((x) => ({ link: askLink(`Show the largest delinquent ${x.category} loans at ${x.branch}`), ...(collect ? { actions: assign(`Assign the 60+ ${x.category} loans at ${x.branch} to collections`) } : {}) })),
+          ),
           table('Delinquency by vintage', 'dq.vintages', [text('vintage', 'Year opened'), { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'loans', headerName: 'Loans', type: 'number' }, text('r30', '30+'), text('r60', '60+')], [...vint].filter((x) => x.balance > 0).reverse().slice(0, 12).map((x) => ({ vintage: String(x.vintage), balance: Math.round(x.balance), loans: x.loans, r30: p2(x.ratio30), r60: p2(x.ratio60) }))),
-          table('Largest loans 60+ days past due', 'dq.loans', [text('name', deps.person === 'customer' ? 'Customer' : 'Member'), text('member', 'Number'), text('category', 'Category'), text('branch', 'Branch'), { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }, text('bucket', 'Bucket'), text('channel', 'Channel')], loans.map((l) => ({ name: l.name, member: `…${l.last4}`, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days, bucket: l.bucket, channel: l.channel }))),
+          withList(
+            withRows(
+              table('Largest loans 60+ days past due', 'dq.loans', [text('name', deps.person === 'customer' ? 'Customer' : 'Member'), text('member', 'Number'), text('category', 'Category'), text('branch', 'Branch'), { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }, text('bucket', 'Bucket'), text('channel', 'Channel')], loans.map((l) => ({ name: l.name, member: `…${l.last4}`, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days, bucket: l.bucket, channel: l.channel }))),
+              loans.map(memberRow),
+            ),
+            collect && loans.length ? [{ label: 'Assign all 60+ loans to collections', ask: `Assign the 60+ loans${scopeWord ? ` at ${scopeWord}` : ''} to collections` }] : [],
+          ),
         ],
       };
     },
@@ -326,7 +354,8 @@ export function createAppViews(deps: ViewDeps) {
         lede: `Who joined, who left and why, and how deep ${deps.person === 'customer' ? 'customer' : 'member'} relationships are, from the month-end ${deps.person === 'customer' ? 'customer' : 'member'} history and the core’s ${deps.person === 'customer' ? 'closed-relationship' : 'closed-membership'} extract (latest ${g.latest.label}).`,
         take: {
           headline: `${Who} grew ${p1(g.netGrowthPct)} over the year to ${n0(g.members)}: ${n0(g.joined)} joined and ${n0(g.left)} left, an attrition rate of ${p1(g.attritionPct)}${g.attritionPct >= lo && g.attritionPct <= hi ? `, within the usual ${lo}–${hi}%` : ''}. ${p1(x.firstYearPct)} of those who left had joined within a year. ${youngest && peak ? `${who[0]!.toUpperCase()}${who.slice(1)} aged ${youngest.band} hold ${youngest.productsPerMember.toFixed(2)} products against ${peak.productsPerMember.toFixed(2)} at ${peak.band}.` : ''}`,
-          action: { label: `Why are ${who} leaving?`, ask: `Why are ${who} leaving?` },
+          // The next step is keeping people (D6, F3): follow-ups for those the model says may leave next.
+          action: deps.modules.includes('predictive') ? { label: 'Follow up with those at risk', ask: `Find ${who} at risk of leaving and draft follow-ups` } : { label: `Why are ${who} leaving?`, ask: `Why are ${who} leaving?` },
         },
         tiles: [
           { label: `Net ${deps.person === 'customer' ? 'customer' : 'member'} growth, 12 months`, value: p1(g.netGrowthPct), detail: `${g.net >= 0 ? '+' : '−'}${n0(Math.abs(g.net))} ${who}` },
@@ -509,7 +538,12 @@ export function createAppViews(deps: ViewDeps) {
           lede: `${form.edition}, for the quarter ending ${new Date(`${q.current}T00:00:00Z`).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}. Due ${due} in ${form.filedIn}. DI prepares and checks it; a person submits it with the officer’s attestation.`,
           take: {
             headline: ready.ready && !ready.warnings.length ? `${q.label} is ready to review and submit by ${due}.` : `${q.label} isn’t ready: ${[...ready.errors, ...ready.warnings].map((c) => c.detail).join(' ')}`,
-            action: { label: 'Are we ready to file?', ask: 'Are we ready to file the Call Report?' },
+            // The fix leads (F3, E4): map what blocks filing, then draft what needs explaining.
+            action: ready.uncategorized.length
+              ? { label: 'Map the GL accounts', ask: `Map the ${ready.uncategorized.length} uncategorized GL accounts to their likely items` }
+              : needed.length
+                ? { label: 'Draft the explanations', ask: `Draft the explanations for ${needed.map((e) => e.code).join(' and ')}` }
+                : { label: 'Are we ready to file?', ask: 'Are we ready to file the Call Report?' },
           },
           tiles: [
             { label: 'Due in CDR', value: due },
@@ -521,8 +555,28 @@ export function createAppViews(deps: ViewDeps) {
           prompts: ['Are we ready to file the Call Report?', ...(ready.uncategorized.length ? ['Which GL accounts are uncategorized?'] : []), ...(needed.length ? ['Which items need an explanation?'] : []), 'How is RCON2122 built?', 'What’s our CRE concentration?', 'Show capital'],
           blocks: [
             table('Edits', 'dq.status_report', [text('name', 'Edit'), text('severity', 'Type'), text('result', 'Result'), text('detail', 'Detail')], ready.checks.map((c) => ({ name: c.editCode ? `${c.editCode}: ${c.name}` : c.name, severity: c.severity === 'Error' ? 'Validity' : 'Quality', result: c.passed ? 'Passed' : 'Failed', detail: c.detail }))),
-            ...(ready.uncategorized.length ? [table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), text('name', 'Name'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('lastPosted', 'Last posted'), text('likely', 'Likely schedule'), text('note', 'Why it is open')], ready.uncategorized.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' })))] : []),
-            ...(moved.length ? [table(`Moved more than 10% since ${q.priorLabel}`, 'callreport.variance', [...cols, text('explanation', 'Explanation')], moved.map((l) => ({ ...rowsOf([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' })))] : []),
+            ...(ready.uncategorized.length
+              ? [
+                  withList(
+                    withRows(
+                      table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), text('name', 'Name'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('lastPosted', 'Last posted'), text('likely', 'Likely schedule'), text('note', 'Why it is open')], ready.uncategorized.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' }))),
+                      ready.uncategorized.map((g) => {
+                        const item = lines.find((l) => l.kind === 'input' && l.name.toLowerCase() === (g.likelyLine ?? '').toLowerCase());
+                        return item ? { actions: [{ label: `Map to ${item.code}`, link: askLink(`Map GL ${g.glNumber} to ${item.code}`) }] } : {};
+                      }),
+                    ),
+                    [{ label: 'Map them all to their likely items', ask: `Map the ${ready.uncategorized.length} uncategorized GL accounts to their likely items` }],
+                  ),
+                ]
+              : []),
+            ...(moved.length
+              ? [
+                  withRows(
+                    table(`Moved more than 10% since ${q.priorLabel}`, 'callreport.variance', [...cols, text('explanation', 'Explanation')], moved.map((l) => ({ ...rowsOf([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' }))),
+                    moved.map((l) => ({ link: askLink(`How is ${l.code} built?`), ...(l.explanation?.status === 'Needed' ? { actions: [{ label: 'Draft explanation', link: askLink(`Draft the explanation for ${l.code}`) }] } : {}) })),
+                  ),
+                ]
+              : []),
             table('RC-R Part I: regulatory capital (community bank leverage ratio)', 'callreport.capital', cols, rowsOf(sched('RC-R'))),
             table('RC: balance sheet', 'callreport.rc', cols, rowsOf(sched('RC'))),
             table('RI: income statement (year to date)', 'callreport.ri', cols, rowsOf(sched('RI'))),

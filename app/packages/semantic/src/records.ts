@@ -27,6 +27,8 @@ export interface RecordsResult {
   count: number;
   total: number | null;
   rows: Record<string, string | number | null>[];
+  /** Each row's member, by position: for opening the record, never for display. */
+  partyIds?: number[];
   limit: number;
 }
 
@@ -92,5 +94,7 @@ export async function listRecords(pool: Pool, env: CompileEnv, req: { metric: st
     if (kind === 'accounts') return { ...base, balance: Number(r.balance), rate: Number(r.rate), matures: day(r.matures), opened: day(r.opened) };
     return { ...base, opened: day(r.opened) };
   });
-  return { metric: req.metric, label: m.label, kind, conditions, count: Number(agg[0]?.n ?? 0), total: cols.balance ? Number(agg[0]?.total ?? 0) : null, rows, limit };
+  // Whose each row is, by position, so a row can open the member's record. Never shown as a column.
+  const partyIds = found.map((r) => Number(r.member_id));
+  return { metric: req.metric, label: m.label, kind, conditions, count: Number(agg[0]?.n ?? 0), total: cols.balance ? Number(agg[0]?.total ?? 0) : null, rows, partyIds, limit };
 }

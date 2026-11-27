@@ -5,7 +5,10 @@
 // is DI's estimate from core data, not the ALM model of record.
 import { z } from 'zod';
 import { CoreError, RAMPS_BP, SHOCKS_BP, type AlcoService, type IrrService, type PerShareService } from '@dinext/di-core';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+
+/** "How do we get EVE back inside its limit?", "fix the breach": the breach response (E1). */
+export const BREACH_REQUEST = /\bback (?:inside|within|under) (?:the |its |our )?limits?\b|\b(?:fix|cure|resolve|close|address) (?:the |our |this )?(?:breach|limit breach)\b|\bbreach(?:ed)? (?:response|limit)\b|\bbring\b[^.?!]*\b(?:back )?(?:inside|within) (?:the |its |our )?limits?\b|\boutside (?:of )?(?:the |its |our )?(?:limit|policy)\b[^.?!]*\b(?:what|how)\b|\bhow (?:do|can|could) we (?:get|bring)\b[^.?!]*\b(?:inside|within)\b|\bmore room\b[^.?!]*\b(?:limits?|eve|nev)\b/i;
 
 const NO_ACCESS = 'Interest rate risk isn’t part of your DI access. It is for the finance team and executives.';
 const guard = (ctx: ModuleContext) => {
@@ -60,7 +63,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
     id: 'irr',
     prefix: 'irr',
     agent: 'Interest Rate Risk',
-    request: /^(?![\s\S]*\b(?:leave|leaving|left|outflows?|run ?off|runoff|flight|uninsured|deposit mix|unrealized|aoci|accumulated other comprehensive|underwater|bond portfolio|securities portfolio|fee income|non-?interest income|noninterest income|mortgage banking|diversif\w*)\b)[\s\S]*(?:\bfixed (?:vs\.?|versus|or|and) variable\b|\bvariable[- ]rate (?:loans?|share|balances?)\b|\bfloating[- ]rate loans?\b|\badjustable[- ]rate loans?\b|\b(?:next|upcoming) rate changes?\b|\bdeposit betas?\b|\bbetas? on (deposits|shares)\b|\bdeposit pricing\b|\bpassed on (the|rate)|\byield on new loans\b|\bnew loan yield\b|\binterest rate risk\b|\birr\b|\bnev\b|\beve\b|economic value of equity|net economic value|\bnii at risk\b|net interest income at risk|rate shocks?|\bif rates (rise|fall|go up|go down|drop|increase|decrease)|repricing gap|\brate sensitivity\b|\b(alm|asset.liability)\b|\bthe fed\b[^.?!]*\b(?:hikes?|hiking|raises?|raising|cuts?|cutting|lowers?|eases?|moves?)\b|\bfed (?:hikes?|raises?|cuts?|lowers?|eases?)\b|\brate (?:hikes?|cuts?|ramps?)\b|\brates? (?:go|goes|went|move|moves|moved) (?:up|down)\b|\b(?:nii|eve|nev|earnings) sensitivity\b|\bwhat happens to (?:our|the bank'?s?|the credit union'?s?) value\b|\brate risk\b)/i,
+    request: /^(?![\s\S]*\b(?:leave|leaving|left|outflows?|run ?off|runoff|flight|uninsured|deposit mix|unrealized|aoci|accumulated other comprehensive|underwater|bond portfolio|securities portfolio|fee income|non-?interest income|noninterest income|mortgage banking|diversif\w*)\b)[\s\S]*(?:\b(?:eve|nev)\b[^.?!]*\b(?:back (?:inside|within|under)|inside (?:the |its )?limit)|\bmore room\b[^.?!]*\b(?:eve|nev)\b|\b(?:fix|cure|resolve) the (?:eve |nev )?breach\b|\bfixed (?:vs\.?|versus|or|and) variable\b|\bvariable[- ]rate (?:loans?|share|balances?)\b|\bfloating[- ]rate loans?\b|\badjustable[- ]rate loans?\b|\b(?:next|upcoming) rate changes?\b|\bdeposit betas?\b|\bbetas? on (deposits|shares)\b|\bdeposit pricing\b|\bpassed on (the|rate)|\byield on new loans\b|\bnew loan yield\b|\binterest rate risk\b|\birr\b|\bnev\b|\beve\b|economic value of equity|net economic value|\bnii at risk\b|net interest income at risk|rate shocks?|\bif rates (rise|fall|go up|go down|drop|increase|decrease)|repricing gap|\brate sensitivity\b|\b(alm|asset.liability)\b|\bthe fed\b[^.?!]*\b(?:hikes?|hiking|raises?|raising|cuts?|cutting|lowers?|eases?|moves?)\b|\bfed (?:hikes?|raises?|cuts?|lowers?|eases?)\b|\brate (?:hikes?|cuts?|ramps?)\b|\brates? (?:go|goes|went|move|moves|moved) (?:up|down)\b|\b(?:nii|eve|nev|earnings) sensitivity\b|\bwhat happens to (?:our|the bank'?s?|the credit union'?s?) value\b|\brate risk\b)/i,
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Loans, deposits and certificates', ref: 'table:cdm_loan' }],
     prompt: ({ tenant, user, title }) => `You are the Interest Rate Risk agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reviews interest rate risk for the ALCO. DI estimates it from core data: 12-month net interest income (NII) at risk and economic value under parallel shocks of ${SHOCKS_BP.filter((s) => s).join(', ')} bp, gradual ramps over 12 months with NII for two years, and the repricing gap. A bank's economic value is EVE (economic value of equity), judged against a limit for each shock; a credit union's is NEV (net economic value) with the NEV ratio. The ALM vendor's model remains the one of record; say so when asked about filing or exams.
@@ -72,9 +75,11 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
 - "How much of our loans are fixed vs variable?", "which loans reprice next quarter?": irr_rate_types.
 - "What assumptions does the model use?": irr_assumptions.
 - "What's our deposit beta?", "how much of the rate cuts did we pass on?", "what do new loans yield against the book?": irr_pricing.
+- "How do we get EVE back inside its limit?", "fix the breach": irr_breach_response. It sizes standard balance-sheet moves with the model; present them as options for the committee, never as a recommendation.
 - You are read-only and do not give investment or hedging advice; describe the exposure and let the ALCO decide.`,
     plan: (text) => {
       const t = text.toLowerCase();
+      if (BREACH_REQUEST.test(t)) return { tool: 'irr_breach_response', args: {} };
       if (pricing && !/assum|model/.test(t) && /\bbetas?\b|deposit pricing|passed on|pass[- ]through|cost of (deposits|shares)|new loan yield|yield on new loans|new loans (yield|price)/.test(t)) return { tool: 'irr_pricing', args: {} };
       if (/assumption|how (is|does) (this|it|the model)|prepay|beta|decay/.test(t)) return { tool: 'irr_assumptions', args: {} };
       if (RATE_TYPE_REQUEST.test(t)) return { tool: 'irr_rate_types', args: {} };
@@ -110,6 +115,35 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
             },
           ]
         : []),
+      {
+        name: 'irr_breach_response',
+        description: 'For an economic-value limit that is breached: the shock, what loses most value there, and three balance-sheet moves (selling or no longer booking the fixed-rate loans losing most value, five-year fixed funding, shorter investments), each sized by the model to bring that shock just inside the limit, with its cost in NII. DI’s estimates; the ALCO decides.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const r = await irr.breachResponse();
+          if (!r) return { text: 'Economic value is well inside its limit at every shock: none uses as much as 85% of its limit, so there’s nothing to bring back.', suggestions: ['What’s our interest rate risk?'] };
+          const at = bp(r.shockBp);
+          const reach = r.options.filter((o) => o.reaches);
+          const where = r.breached ? `just inside the limit` : `to ${pc(r.targetPct)}, three quarters of the limit`;
+          const lead = `${r.ev} at ${at} is **${pc(r.nowPct)}**, ${r.breached ? `against a limit of −${r.limitPct}%` : `inside its −${r.limitPct}% limit but using ${Math.round(r.usedPct)}% of it`}. What loses most value there: ${r.drivers.map((d) => `${d.name.toLowerCase()} (${m(d.nevChange)})`).join(', ')}.`;
+          const opts = reach.length
+            ? ` ${reach.length === 1 ? 'One move' : `${reach.length} moves`} the committee could weigh, each sized by DI’s model to bring ${r.ev} at ${at} ${where}: ${reach.map((o) => `${o.title.toLowerCase()}, about **${m(o.amount)}** (NII ${o.niiChange >= 0 ? 'up' : 'down'} ${m(Math.abs(o.niiChange)).replace('−', '')} a year)`).join('; ')}.`
+            : ` None of the three moves gets it ${where} on its own at a sensible size.`;
+          const rows = r.options.map((o) => ({ option: o.title, size: Math.round(o.amount), after: pc(o.evPct), nii: Math.round(o.niiChange), all: o.withinAll ? 'Yes' : 'No', how: o.detail }));
+          return {
+            text: `${lead}${opts} These are DI’s estimates on a static balance sheet; the ALM vendor’s model is the one of record, and the choice is the ALCO’s.`,
+            blocks: [
+              withRowActions(
+                moduleTable(spec, r.breached ? `Bringing ${r.ev} at ${at} back inside its limit` : `More room under the ${r.ev} limit at ${at}`, ctx.runId, 'irr.breach_response', [{ field: 'option', headerName: 'Move', type: 'text' }, { field: 'size', headerName: 'Size', type: 'currency' }, { field: 'after', headerName: `${r.ev} at ${at} after`, type: 'text' }, { field: 'nii', headerName: 'NII, next 12 months', type: 'currency' }, { field: 'all', headerName: 'Every limit met', type: 'text' }, { field: 'how', headerName: 'How it works', type: 'text' }], rows, r.asOf),
+                r.options.map((o) => (o.reaches ? { actions: [{ label: 'Propose to ALCO', link: askLink(`Create a task to propose to ALCO: ${o.title.toLowerCase()}, about ${m(o.amount)}`) }] } : undefined)),
+              ),
+              moduleTable(spec, `What loses most value at ${at}`, ctx.runId, 'irr.drivers', [{ field: 'name', headerName: 'Position', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'rate', headerName: 'Rate', type: 'text' }, { field: 'change', headerName: `Value change at ${at}`, type: 'currency' }], r.drivers.map((d) => ({ name: d.name, balance: Math.round(d.balance), rate: `${d.rate.toFixed(2)}%`, change: Math.round(d.nevChange) })), r.asOf),
+            ],
+            suggestions: [`What drives our interest rate risk at ${r.shockBp > 0 ? 'plus' : 'minus'} ${Math.abs(r.shockBp)} basis points?`, 'What assumptions does the model use?'],
+          };
+        },
+      },
       {
         name: 'irr_summary',
         description: 'NII at risk and economic value (EVE for a bank, NEV for a credit union) under every rate shock, against the board’s limits, with the worst case for each; for a bank, NII over two years with rates moving at once or gradually.',

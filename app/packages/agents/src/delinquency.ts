@@ -2,8 +2,9 @@
 // segments, the largest delinquent loans and losses. The ratio itself, its trend and "where does it
 // come from" stay with Analytics; this agent answers the collections and credit-risk questions.
 import { z } from 'zod';
-import { CoreError, DQ_BUCKETS, type DelinquencyService } from '@dinext/di-core';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { CoreError, DQ_BUCKETS, type CollectionsService, type DelinquencyService, type OperationsService } from '@dinext/di-core';
+import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import type { MemberLink } from './records.ts';
 
 const NO_ACCESS = 'Delinquency detail isn’t part of your DI access.';
 const guard = (ctx: ModuleContext) => {
@@ -12,22 +13,44 @@ const guard = (ctx: ModuleContext) => {
 const m = (n: number) => (Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : `$${Math.round(n / 1e3).toLocaleString('en-US')}K`);
 const p2 = (n: number) => `${n.toFixed(2)}%`;
 const p1 = (n: number) => `${n.toFixed(1)}%`;
-const CATEGORY = /\b(auto|mortgage|heloc|home equity|credit cards?|personal|business|consumer|commercial)\b/i;
+const CATEGORY = /\b(auto|mortgage|heloc|home equity|credit cards?|personal|business|consumer|commercial real estate|commercial)\b/i;
 const toCategory = (t: string) => {
   const c = CATEGORY.exec(t)?.[1]?.toLowerCase();
-  return c ? ({ auto: 'Auto', mortgage: 'Mortgage', heloc: 'HELOC', 'home equity': 'HELOC', 'credit card': 'Credit Card', 'credit cards': 'Credit Card', personal: 'Personal', business: 'Business', consumer: 'Consumer', commercial: 'Commercial & Industrial' } as Record<string, string>)[c] : undefined;
+  return c ? ({ auto: 'Auto', mortgage: 'Mortgage', heloc: 'HELOC', 'home equity': 'HELOC', 'credit card': 'Credit Card', 'credit cards': 'Credit Card', personal: 'Personal', business: 'Business', consumer: 'Consumer', 'commercial real estate': 'Commercial Real Estate', commercial: 'Commercial & Industrial' } as Record<string, string>)[c] : undefined;
 };
 
 /** Charge-offs loan by loan rather than the ratio: which loans, by type, the largest, and recoveries. */
 const CHARGE_OFF_DETAIL = /\brecover(y|ies|ed)\b|\b(which|what) loans (were |did we |have we |got )?charged? ?off\b|\bloans? (we )?charged off\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (this year|year to date|ytd)\b|\bcharge-?off (detail|list)\b|\bcharge-?offs? and recoveries\b/i;
 
-export function delinquencyModule(dq: DelinquencyService): ModuleSpec {
+/** What the delinquency agent can act with: the collections team's queue, the staff directory, members' records. */
+export interface DelinquencyActions {
+  collections?: CollectionsService;
+  people?: OperationsService;
+  memberLink?: MemberLink | null;
+}
+
+/** "Assign the 60+ loans at Eastgate to collections", "assign loan 1234 to collections". */
+export const ASSIGN_COLLECTIONS = /\b(?:assign|send|give|hand|queue)\b[^.?!]*\bto (?:the )?collections?\b(?: team| queue)?/i;
+/** "Is Eastgate's 60+ new loans or older ones?", "underwriting or collections?" (D2). */
+export const NEW_OR_OLDER = /\bnew(?:ly)?\b[^.?!]*\b(?:or|vs\.?|versus|against)\b[^.?!]*\b(?:old|older|existing|seasoned)\b|\bunderwriting or collections\b|\bcollections or underwriting\b|\bnewly (?:60|delinquent|past due)\b|\bnew to 60\b/i;
+/** How many loans one approval sends to the collections team. */
+const ASSIGN_CAP = 100;
+
+export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActions = {}): ModuleSpec {
   const scope = (ctx: ModuleContext) => ({ purviewBranches: ctx.purviewBranches });
+  const canCollect = (ctx: ModuleContext) => Boolean(acts.collections) && ctx.modules.includes('collections');
+  /** A loan row: it opens the member's record, and goes to collections in one step. */
+  const loanRow = (ctx: ModuleContext, l: { loanId: number; partyId: number }) => ({
+    ...(acts.memberLink && ctx.modules.includes('records-members') ? { link: acts.memberLink(l.partyId) } : {}),
+    ...(canCollect(ctx) ? { actions: [{ label: 'Assign to collections', link: askLink(`Assign loan ${l.loanId} to collections`) }] } : {}),
+  });
+  /** The branch's manager, to ask for a plan. */
+  const managerOf = async (branch: string) => (acts.people ? (await acts.people.users(`Manager ${branch}`)).find((u) => u.userClass === 'Manager' && u.branch === branch && u.status === 'Active') ?? null : null);
   const spec: ModuleSpec = {
     id: 'delinquency',
     prefix: 'dq',
     agent: 'Delinquency',
-    request: /\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/i,
+    request: new RegExp(`${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}`, 'i'),
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Delinquency history (month-end)', ref: 'table:hist_loan_dq_month' }],
     prompt: ({ tenant, user, title }) => `You are the Delinquency agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) manages credit quality. Buckets are the 5300's: Current, 30–59, 60–89, 90–179, 180–359 and 360+ days; 60+ is reportable delinquency. Roll rates are the share of last month's balance in a status that moved to each status this month.
@@ -36,13 +59,22 @@ export function delinquencyModule(dq: DelinquencyService): ModuleSpec {
 - "What are our roll rates?", "how much rolled from 30 to 60?", "what's the cure rate?": dq_rolls.
 - "How are recent vintages performing?": dq_vintages.
 - "Which branches and products are worst?": dq_segments.
-- "Show the largest delinquent loans", "which auto loans are 90+ days?": dq_loans with min_days and category.
+- "Show the largest delinquent loans", "which auto loans are 90+ days?", "60+ loans at Eastgate": dq_loans with min_days, category and branch.
+- "Is Eastgate's 60+ delinquency new loans or older ones?", "underwriting or collections?": dq_new_vs_older, optionally a branch and category.
+- "Assign the 60+ loans at Eastgate to collections", "assign loan 1234 to collections": dq_assign. It hands them to the collections team's queue, for approval; nobody is contacted by DI.
 - "What's our net charge-off ratio?", "allowance coverage?", "what's our NPL ratio?": dq_losses.
 - "Show charge-offs and recoveries by loan type", "which loans were charged off this year?", "largest charge-offs": dq_chargeoffs, optionally one category.
-- You only read. Working a loan is the collector's action; offer the early-warning list for outreach.`,
+- Apart from dq_assign you only read. Working a loan is the collector's action: you never contact a borrower or change a loan.`,
     plan: (text) => {
       const t = text.toLowerCase();
       const category = toCategory(t);
+      const branch = /\b(?:at|for|in) ([A-Z][a-z]+)(?:'s|’s)?\b/.exec(text.replace(/\b(?:at|for|in) (?:the |our )?(?:collections?|Auto|Mortgage|HELOC|Personal|Business|Consumer|Commercial)\b/g, ''))?.[1];
+      if (NEW_OR_OLDER.test(text)) return { tool: 'dq_new_vs_older', args: { ...(category ? { category } : {}), ...(branch ? { branch } : {}) } };
+      if (ASSIGN_COLLECTIONS.test(text)) {
+        const ids = [...text.matchAll(/\bloans? #?(\d{3,})\b/gi)].map((x) => Number(x[1]));
+        const days = /\b(30|60|90|180|360)\s*\+|\b(30|60|90|180|360) days/.exec(t);
+        return { tool: 'dq_assign', args: { ...(ids.length ? { loan_ids: ids } : {}), min_days: days ? Number(days[1] ?? days[2]) : 60, ...(category ? { category } : {}), ...(branch ? { branch } : {}) } };
+      }
       if (CHARGE_OFF_DETAIL.test(t)) return { tool: 'dq_chargeoffs', args: category ? { category } : {} };
       if (/charge-?off|allowance|coverage|\bnco\b|loss|\bnpl\b|non-?performing/.test(t)) return { tool: 'dq_losses', args: {} };
       if (/roll|cure|migrat/.test(t)) return { tool: 'dq_rolls', args: {} };
@@ -50,7 +82,7 @@ export function delinquencyModule(dq: DelinquencyService): ModuleSpec {
       if (/worst|segments?|hot ?spots?|drive|driving|drivers?/.test(t)) return { tool: 'dq_segments', args: {} };
       if (/\bloans\b.*(largest|biggest|top|work|list|which|show)|(largest|biggest|top|most) delinquent/.test(t)) {
         const days = /\b(30|60|90|180|360)\s*\+|\b(30|60|90|180|360) days/.exec(t);
-        return { tool: 'dq_loans', args: { min_days: days ? Number(days[1] ?? days[2]) : 60, ...(category ? { category } : {}) } };
+        return { tool: 'dq_loans', args: { min_days: days ? Number(days[1] ?? days[2]) : 60, ...(category ? { category } : {}), ...(branch ? { branch } : {}) } };
       }
       return { tool: 'dq_aging', args: category ? { category } : {} };
     },
@@ -130,23 +162,104 @@ export function delinquencyModule(dq: DelinquencyService): ModuleSpec {
           return {
             text: `The highest 60+ ratio is **${s[0]!.category} at ${s[0]!.branch}**, ${p2(s[0]!.ratio60)} of ${m(s[0]!.balance)}.${rising ? ` The fastest rise over three months is ${rising.category} at ${rising.branch}, up ${rising.changeBp} bp.` : ''}`,
             blocks: [moduleTable(spec, 'Highest 60+ by branch and product', ctx.runId, 'dq.segments', [{ field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'r60', headerName: '60+', type: 'text' }, { field: 'change', headerName: 'Change, 3 months', type: 'text' }], s.map((x) => ({ branch: x.branch, category: x.category, balance: Math.round(x.balance), r60: p2(x.ratio60), change: `${x.changeBp > 0 ? '+' : x.changeBp < 0 ? '−' : ''}${Math.abs(x.changeBp)} bp` })))],
-            suggestions: [`Show the largest delinquent ${s[0]!.category.toLowerCase()} loans`],
+            suggestions: [`Show the largest delinquent ${s[0]!.category.toLowerCase()} loans`, `Is the 60+ delinquency at ${s[0]!.branch} new loans or older ones?`],
           };
         },
       },
       {
         name: 'dq_loans',
-        description: 'The largest open loans at least min_days past due, optionally one category: borrower, product, branch, balance, days and bucket.',
-        input: z.object({ min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).default(20) }).strict(),
-        run: async (a: { min_days: number; category?: string; limit: number }, ctx) => {
+        description: 'The largest open loans at least min_days past due, optionally one category or branch: borrower, product, branch, balance, days and bucket.',
+        input: z.object({ min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), branch: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).default(20) }).strict(),
+        run: async (a: { min_days: number; category?: string; branch?: string; limit: number }, ctx) => {
           guard(ctx);
-          const list = await dq.loans({ ...scope(ctx), minDays: a.min_days, category: a.category, limit: a.limit });
-          if (!list.length) return { text: `No ${a.category ? `${a.category} ` : ''}loans are ${a.min_days}+ days past due in your view.` };
+          const list = await dq.loans({ ...scope(ctx), minDays: a.min_days, category: a.category, branch: a.branch, limit: a.limit });
+          const at = a.branch ? ` at ${a.branch}` : '';
+          if (!list.length) return { text: `No ${a.category ? `${a.category} ` : ''}loans${at} are ${a.min_days}+ days past due in your view.` };
           const total = list.reduce((s, l) => s + l.balance, 0);
+          const kind = a.category ? `${a.category} ` : '';
           return {
-            text: `The ${list.length} largest ${a.category ? `${a.category.toLowerCase()} ` : ''}loans ${a.min_days}+ days past due total **${m(total)}**. The largest is ${list[0]!.name}’s ${list[0]!.category.toLowerCase()} at ${list[0]!.branch}, ${m(list[0]!.balance)}, ${list[0]!.days} days past due. Working them is the collector’s step; DI can queue outreach from the early-warning list.`,
-            blocks: [moduleTable(spec, `Largest loans ${a.min_days}+ days past due`, ctx.runId, 'dq.loans', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'member', headerName: 'Member', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }, { field: 'bucket', headerName: 'Bucket', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }], list.map((l) => ({ name: l.name, member: `…${l.last4}`, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days, bucket: l.bucket, channel: l.channel })))],
-            suggestions: ['Queue outreach tasks for the early-warning list'],
+            text: `The ${list.length} largest ${kind.toLowerCase()}loans${at} ${a.min_days}+ days past due total **${m(total)}**. The largest is ${list[0]!.name}’s ${list[0]!.category.toLowerCase()} at ${list[0]!.branch}, ${m(list[0]!.balance)}, ${list[0]!.days} days past due.${canCollect(ctx) ? ' Open a loan to see the member’s record, or send them to the collections team; DI contacts nobody.' : ''}`,
+            blocks: [withTableActions(withRowActions(moduleTable(spec, `Largest ${kind.toLowerCase()}loans${at} ${a.min_days}+ days past due`, ctx.runId, 'dq.loans', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'member', headerName: 'Member', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }, { field: 'bucket', headerName: 'Bucket', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }], list.map((l) => ({ name: l.name, member: `…${l.last4}`, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days, bucket: l.bucket, channel: l.channel }))), list.map((l) => loanRow(ctx, l))), canCollect(ctx) ? [{ label: 'Assign them all to collections', ask: `Assign the ${a.min_days}+ ${kind.toLowerCase()}loans${at} to collections` }] : [])],
+            suggestions: canCollect(ctx) ? [`Assign the ${a.min_days}+ ${kind.toLowerCase()}loans${at} to collections`] : [],
+          };
+        },
+      },
+      {
+        name: 'dq_new_vs_older',
+        description: 'Of the loans 60+ days past due at the latest month-end, those that reached 60 days in the last quarter against those already 60+ three months before, with who made the new ones (officer, channel, year made, loan type) and their credit score at origination against the book. Says whether it points to underwriting or to collections. Optionally a branch and category.',
+        input: z.object({ branch: z.string().max(40).optional(), category: z.string().max(40).optional() }).strict(),
+        run: async (a: { branch?: string; category?: string }, ctx) => {
+          guard(ctx);
+          const r = await dq.newVsOlder({ ...scope(ctx), ...(a.branch ? { branch: a.branch } : {}), ...(a.category ? { category: a.category } : {}) });
+          const at = a.branch ? ` at ${a.branch}` : '';
+          const kind = a.category ? `${a.category.toLowerCase()} ` : '';
+          if (!r || !(r.fresh.count + r.older.count)) return { text: `No ${kind}loans${at} are 60+ days past due in your view.` };
+          const total = r.fresh.balance + r.older.balance;
+          const share = (r.fresh.balance / total) * 100;
+          const when = new Date(`${r.priorMonth}T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' });
+          const top = r.byOfficer[0];
+          const reads = share >= 50
+            ? `Most of it is new: that points to **underwriting**, or to fresh stress in the loans made lately, more than to collections.`
+            : `Most of it was already 60+ in ${when} and hasn’t cured: that points to **collections** more than to underwriting.`;
+          const score = r.fresh.avgScore && r.bookScore ? ` The new ones averaged a ${r.fresh.avgScore} credit score at origination, against ${r.bookScore} for the ${kind}book${at}.` : '';
+          const lead = top && r.fresh.count ? ` ${top.key} made the most of the new ones (${top.count}, ${m(top.balance)}); ${r.byChannel.map((c) => `${c.key.toLowerCase()} ${c.count}`).join(', ')}.` : '';
+          const row = (g: { key: string; count: number; balance: number }) => ({ key: g.key, count: g.count, balance: Math.round(g.balance) });
+          const cols = (first: string) => [{ field: 'key', headerName: first, type: 'text' as const }, { field: 'count', headerName: 'Loans newly 60+', type: 'count' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }];
+          return {
+            text: `Of **${m(total)}** in ${kind}loans${at} 60+ days past due, **${m(r.fresh.balance)}** (${share.toFixed(0)}%, ${r.fresh.count} loans) reached 60 days since ${when}, and **${m(r.older.balance)}** (${r.older.count}) was already there. ${reads}${score}${lead} The data says who and when, not why a borrower fell behind.`,
+            blocks: [
+              moduleTable(spec, `New and older 60+${at}`, ctx.runId, 'dq.new_vs_older', [{ field: 'group', headerName: 'Loans 60+', type: 'text' }, { field: 'count', headerName: 'Loans', type: 'count' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'score', headerName: 'Score at origination', type: 'text' }], [
+                { group: `Reached 60 days since ${when}`, count: r.fresh.count, balance: Math.round(r.fresh.balance), score: r.fresh.avgScore ? String(r.fresh.avgScore) : '—' },
+                { group: `Already 60+ in ${when}`, count: r.older.count, balance: Math.round(r.older.balance), score: r.older.avgScore ? String(r.older.avgScore) : '—' },
+              ]),
+              ...(r.fresh.count ? [moduleTable(spec, 'Newly 60+, by who made them', ctx.runId, 'dq.new_vs_older.officer', cols('Loan officer'), r.byOfficer.slice(0, 10).map(row)), moduleTable(spec, 'Newly 60+, by year made', ctx.runId, 'dq.new_vs_older.year', cols('Year made'), r.byYear.slice(0, 8).map(row))] : []),
+            ],
+            suggestions: canCollect(ctx) ? [`Assign the 60+ ${kind}loans${at} to collections`] : [],
+          };
+        },
+      },
+      {
+        name: 'dq_assign',
+        description: `Prepare handing loans at least min_days past due to the collections team's queue, for approval: one loan or several by loan_ids, or all of them for a branch and category (up to ${ASSIGN_CAP}, largest first). Loans already with the team are left out. DI contacts nobody and changes no loan.`,
+        input: z.object({ loan_ids: z.array(z.number().int().positive()).min(1).max(ASSIGN_CAP).optional(), min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), branch: z.string().max(40).optional() }).strict(),
+        run: async (a: { loan_ids?: number[]; min_days: number; category?: string; branch?: string }, ctx) => {
+          guard(ctx);
+          if (!canCollect(ctx) || !acts.collections) throw new CoreError('NO_ACCESS', 'Sending loans to the collections team isn’t part of your DI access.');
+          // A loan named by number is assigned whatever its days past due, as long as it's late at all.
+          const found = await dq.loans({ ...scope(ctx), minDays: a.loan_ids ? 1 : a.min_days, category: a.category, branch: a.branch, loanIds: a.loan_ids, limit: ASSIGN_CAP });
+          const at = a.branch ? ` at ${a.branch}` : '';
+          const kind = a.category ? `${a.category.toLowerCase()} ` : '';
+          if (!found.length) throw new CoreError('NOT_FOUND', a.loan_ids ? 'That loan isn’t past due in your view.' : `No ${kind}loans${at} are ${a.min_days}+ days past due in your view.`);
+          const already = await acts.collections.queued(found.map((l) => l.loanId));
+          const open = found.filter((l) => !already.has(l.loanId));
+          if (!open.length) throw new CoreError('NOT_FOUND', found.length === 1 ? 'That loan is already with the collections team.' : `All ${found.length} are already with the collections team.`);
+          const total = open.reduce((s, l) => s + l.balance, 0);
+          const one = open.length === 1 ? open[0]! : null;
+          const what = one ? `${one.name}’s ${one.category.toLowerCase()} loan` : `${open.length} ${kind}loans${at}`;
+          const skipped = already.size ? ` ${already.size} already with the team ${already.size === 1 ? 'is' : 'are'} left out.` : '';
+          return {
+            change: {
+              summary: `Send ${what} to the collections team`,
+              changes: [
+                ...open.slice(0, 7).map((l) => ({ label: `${l.name}, ${l.category} (…${l.last4})`, before: `${l.days} days past due, ${m(l.balance)}`, after: 'Collections queue' })),
+                ...(open.length > 7 ? [{ label: `${open.length - 7} more`, before: m(open.slice(7).reduce((s, l) => s + l.balance, 0)), after: 'Collections queue' }] : []),
+              ],
+              text: `I’ve prepared sending ${what}, **${m(total)}** in all, to the collections team.${skipped} DI contacts nobody, and no loan changes.`,
+              done: `Sent ${what}, ${m(total)}, to the collections team.`,
+              risk: 'medium',
+              records: open.length,
+              apply: { loanIds: open.map((l) => l.loanId), branches: [...new Set(open.map((l) => l.branch))], total, what },
+              blocks: open.length > 7 ? [moduleTable(spec, `Going to the collections team`, ctx.runId, 'dq.assign', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }], open.map((l) => ({ name: l.name, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days })))] : [],
+            },
+          };
+        },
+        apply: async (p: { loanIds: number[]; branches: string[]; total: number; what: string }, meta, ctx) => {
+          await acts.collections!.queue(p.loanIds, { approvalId: meta.approvalId, actor: ctx.user.name });
+          // The follow-through: the branch's manager is asked for a plan, so the loans have an owner at the branch too.
+          const manager = p.branches.length === 1 ? await managerOf(p.branches[0]!) : null;
+          return {
+            text: `Sent ${p.what}, ${m(p.total)}, to the collections team. They’ll see ${p.loanIds.length === 1 ? 'it' : 'them'} in their queue; DI contacted nobody.${manager ? ` ${manager.name} manages ${p.branches[0]}; you can ask for a recovery plan.` : ''}`,
+            ...(manager && manager.name !== ctx.user.name ? { suggestions: [`Create a task for ${manager.name} to send ${ctx.user.name} a recovery plan for ${p.branches[0]}’s 60+ loans`] } : {}),
           };
         },
       },

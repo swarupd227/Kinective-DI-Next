@@ -45,3 +45,35 @@
   min-height: 240px;
 }
 
+/* A row's name opens the record it stands for. */
+.open {
+  color: var(--color-accent-text);
+  font-weight: var(--weight-medium);
+  text-decoration: underline;
+  text-decoration-color: var(--color-border-default);
+  text-underline-offset: 2px;
+}
+
+.open:hover {
+  text-decoration-color: currentcolor;
+}
+
+.rowActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.rowAction {
+  color: var(--color-accent-text);
+  font-size: var(--type-caption-size);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.rowAction:hover,
+.open:focus-visible,
+.rowAction:focus-visible {
+  text-decoration: underline;
+}
+

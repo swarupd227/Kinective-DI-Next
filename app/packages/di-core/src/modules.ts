@@ -352,10 +352,28 @@ export class OnboardingService {
     await this.pool.query("UPDATE onb_task SET assignee_employee_id = ? WHERE task_id = ? AND status = 'Open'", [employeeId, taskId]);
   }
 
+  /**
+   * Who at the branch could take a touch point: the member services rep with the fewest open ones,
+   * other than whoever has it now. For offering "Reassign to …" on an overdue row (M2).
+   */
+  async lightestColleague(branch: string, exceptEmployeeId: number | null) {
+    const [rows] = await this.pool.query(
+      `SELECT e.employee_id, e.display_name, COUNT(t.task_id) AS open FROM cdm_employee e JOIN cdm_location b ON b.int_id = e.branch_id
+         LEFT JOIN onb_task t ON t.assignee_employee_id = e.employee_id AND t.status = 'Open'
+        WHERE b.name = ? AND e.role = 'MSR' AND e.employee_id <> ? GROUP BY e.employee_id, e.display_name ORDER BY open, e.display_name LIMIT 1`,
+      [branch, exceptEmployeeId ?? 0],
+    );
+    const hit = (rows as { employee_id: number; display_name: string }[])[0];
+    return hit ? { employeeId: hit.employee_id, name: hit.display_name } : null;
+  }
+
   /** A colleague at the same branch, by name. */
   async colleague(name: string, branch: string) {
     const [rows] = await this.pool.query('SELECT e.employee_id, e.display_name FROM cdm_employee e JOIN cdm_location b ON b.int_id = e.branch_id WHERE b.name = ? AND e.display_name LIKE ?', [branch, `%${name.trim().split(/\s+/).at(-1)}%`]);
-    const hits = rows as { employee_id: number; display_name: string }[];
+    const all = rows as { employee_id: number; display_name: string }[];
+    // A full name settles a shared surname ("Sofia Ruiz", not Ana Ruiz).
+    const exact = all.filter((h) => h.display_name.toLowerCase() === name.trim().toLowerCase());
+    const hits = exact.length === 1 ? exact : all;
     if (hits.length !== 1) throw new CoreError('NOT_FOUND', `There’s no one person called “${name}” at ${branch}.`);
     return { employeeId: hits[0]!.employee_id, name: hits[0]!.display_name };
   }

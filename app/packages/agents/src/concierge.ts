@@ -831,7 +831,7 @@ export class Concierge {
     const wf = turn.tenant.workflow;
     const people = wf?.relationship ? { gateway: wf.gateway, relationship: wf.relationship, members: this.membersFor(turn.threadId) } : null;
     const chip = await this.memberFromContext(turn);
-    const input = { runId: turn.runId, threadId: turn.threadId, text, user: turn.user, tenant: { name: turn.tenant.name, institutionType: turn.tenant.institutionType }, apps: turn.apps, purviewBranches: turn.purviewBranches, canViewSql: turn.canViewSql, focus: chip ? { ref: chip.ref, name: chip.name } : undefined, earlier: describeRecent((this.recent.get(turn.threadId) ?? []).filter((x) => x.said || x.shown.length || x.people.length)) || undefined };
+    const input = { runId: turn.runId, threadId: turn.threadId, text, user: turn.user, tenant: { name: turn.tenant.name, institutionType: turn.tenant.institutionType }, apps: turn.apps, modules: turn.modules ?? [], purviewBranches: turn.purviewBranches, canViewSql: turn.canViewSql, focus: chip ? { ref: chip.ref, name: chip.name } : undefined, earlier: describeRecent((this.recent.get(turn.threadId) ?? []).filter((x) => x.said || x.shown.length || x.people.length)) || undefined };
     let r: GoalOutcome;
     try {
       r = this.deps.model ? await runGoal(input, { model: this.deps.model, gateway, people, alm: turn.tenant.alm }, state, sink) : await runGoalOffline(input, { gateway, beatMs: this.deps.beatMs, people, alm: turn.tenant.alm }, state, sink);

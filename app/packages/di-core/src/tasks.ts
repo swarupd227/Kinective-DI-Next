@@ -74,6 +74,21 @@ export class TaskService {
     await this.pool.query("INSERT IGNORE INTO tsk_task (title, notes, owner_user_id, owner_name, due, status, created_by, created_at, approval_id) VALUES (?, ?, ?, ?, ?, 'Open', ?, ?, ?)", [p.title.slice(0, 160), p.notes, p.owner.userId, p.owner.name, p.due, meta.actor, meta.on, meta.approvalId]);
   }
 
+  /**
+   * The follow-through on work handed to someone else (F4): tasks this person gave others, open ones
+   * first, and those finished in the last 30 days with what the owner noted.
+   */
+  async delegated(who: { userId: string; name: string }) {
+    const today = await workToday(this.pool);
+    const found = await rows<Record<string, unknown>>(
+      this.pool,
+      "SELECT task_id, title, owner_name, due, status, done_note FROM tsk_task WHERE created_by = ? AND owner_user_id <> ? AND (status = 'Open' OR created_at >= DATE_SUB(?, INTERVAL 30 DAY)) ORDER BY status = 'Open' DESC, due IS NULL, due, task_id DESC LIMIT 50",
+      [who.name, who.userId, today],
+    );
+    const items = found.map((t) => ({ taskId: Number(t.task_id), title: t.title as string, owner: t.owner_name as string, due: t.due ? day(t.due) : null, open: t.status === 'Open', late: t.status === 'Open' && !!t.due && day(t.due) < today, note: (t.done_note as string | null) ?? null }));
+    return { today, open: items.filter((i) => i.open), done: items.filter((i) => !i.open) };
+  }
+
   async complete(taskId: number, note: string | null) {
     await this.pool.query("UPDATE tsk_task SET status = 'Done', done_note = ? WHERE task_id = ? AND status = 'Open'", [note, taskId]);
   }

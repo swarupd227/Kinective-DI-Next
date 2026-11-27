@@ -379,10 +379,18 @@ export class CallReportService {
   }
 
   async readiness() {
-    const checks: CallReportCheck[] = (await rows<Record<string, unknown>>(this.pool, "SELECT * FROM cr_check ORDER BY status = 'Pass', severity, name")).map((c) => ({ name: c.name as string, passed: c.status === 'Pass', detail: c.detail as string, severity: (c.severity as 'Error' | 'Warning') ?? 'Error', editCode: (c.edit_code as string | null) ?? null, codes: String(c.codes ?? '').split(',').filter(Boolean) }));
+    const uncategorized = await this.uncategorized();
+    // The "GL accounts categorized" edit runs on the mapping as it is now, so an account mapped in DI
+    // stops blocking filing straight away rather than at the next build (E4).
+    const glOpen = uncategorized.reduce((s, g) => s + g.balance, 0);
+    const glCheck = (c: CallReportCheck): CallReportCheck =>
+      c.name !== 'GL accounts categorized' ? c : { ...c, passed: !uncategorized.length, detail: uncategorized.length ? `${uncategorized.length} uncategorized GL ${uncategorized.length === 1 ? 'account' : 'accounts'}, totalling ${new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(glOpen)}.` : 'Every GL account is mapped to a Call Report item.' };
+    const checks: CallReportCheck[] = (await rows<Record<string, unknown>>(this.pool, "SELECT * FROM cr_check ORDER BY status = 'Pass', severity, name"))
+      .map((c) => glCheck({ name: c.name as string, passed: c.status === 'Pass', detail: c.detail as string, severity: (c.severity as 'Error' | 'Warning') ?? 'Error', editCode: (c.edit_code as string | null) ?? null, codes: String(c.codes ?? '').split(',').filter(Boolean) }))
+      .sort((a, b) => Number(a.passed) - Number(b.passed));
     const failed = checks.filter((c) => !c.passed);
     const errors = failed.filter((c) => c.severity === 'Error');
-    return { quarter: await this.quarters(), checks, failed, errors, warnings: failed.filter((c) => c.severity === 'Warning'), ready: !errors.length, uncategorized: await this.uncategorized(), explanations: await this.explanations() };
+    return { quarter: await this.quarters(), checks, failed, errors, warnings: failed.filter((c) => c.severity === 'Warning'), ready: !errors.length, uncategorized, explanations: await this.explanations() };
   }
 
   /** GL accounts with no 5300 line: what the "GL accounts categorized" check counts. */
@@ -425,7 +433,7 @@ export class CallReportService {
   /** A GL account and where it can go: the line named, which must be an input line. */
   async glMapPreview(glNumber: string, code: string) {
     const [g] = await rows<Record<string, unknown>>(this.pool, 'SELECT * FROM cr_gl_account WHERE gl_number = ?', [glNumber]).catch(() => []);
-    if (!g) throw new CoreError('NOT_FOUND', `There’s no GL account ${glNumber} in the 5300 mapping.`);
+    if (!g) throw new CoreError('NOT_FOUND', `There’s no GL account ${glNumber} in the Call Report mapping.`);
     const p = await this.previewAdjustment(code, Number(g.balance));
     return { gl: { glNumber: g.gl_number as string, name: g.name as string, balance: Number(g.balance), from: (g.line_code as string | null) ?? null }, ...p };
   }
@@ -435,6 +443,11 @@ export class CallReportService {
     await this.pool.query('UPDATE cr_gl_account SET line_code = ? WHERE gl_number = ?', [p.code, p.glNumber]);
     await this.adjust({ code: p.code, amount: p.balance, reason: 'Mapping', note: `GL ${p.glNumber} mapped to ${p.code}.` }, { by: meta.by, approvalId: `${meta.approvalId}:to`.slice(0, 40) });
     if (p.from) await this.adjust({ code: p.from, amount: -p.balance, reason: 'Mapping', note: `GL ${p.glNumber} moved from ${p.from} to ${p.code}.` }, { by: meta.by, approvalId: `${meta.approvalId}:from`.slice(0, 40) });
+  }
+
+  /** An item's value at each quarter-end on file, oldest first: for writing an explanation of its change. */
+  async history(code: string) {
+    return (await rows<{ quarter_end: unknown; amount: unknown }>(this.pool, 'SELECT quarter_end, amount FROM cr_value WHERE code = ? AND amount IS NOT NULL ORDER BY quarter_end', [code]).catch(() => [])).map((r) => ({ quarter: day(r.quarter_end), amount: Number(r.amount) }));
   }
 
   /** A loan and the 5300 lines its category can sit on (Auto and Business split across two). */
@@ -625,6 +638,13 @@ export class CollectionsService {
     const counts = new Map<string, number>();
     for (const l of items) for (const s of l.signals) counts.set(s, (counts.get(s) ?? 0) + 1);
     return { count: items.length, dollars: Math.round(items.reduce((n, l) => n + l.balance, 0)), signals: [...counts].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count), items };
+  }
+
+  /** Which of these loans are already with the collections team. */
+  async queued(loanIds: number[]) {
+    if (!loanIds.length) return new Set<number>();
+    const found = await rows<{ loan_id: number }>(this.pool, 'SELECT loan_id FROM col_outreach WHERE loan_id IN (?)', [loanIds]);
+    return new Set(found.map((r) => Number(r.loan_id)));
   }
 
   async queue(loanIds: number[], meta: { approvalId: string; actor: string }) {
@@ -858,10 +878,10 @@ export class CampaignService {
       : by === 'branch' ? 'b.name' : by === 'segment' ? 'p.segment_code' : "DATE_FORMAT(a.opened, '%Y-%m')";
     const where: string[] = ['1 = 1'];
     const params: unknown[] = [];
-    if (f.campaignId) where.push('a.campaign_id = ?'), params.push(f.campaignId);
-    if (f.from) where.push('a.opened >= ?'), params.push(f.from);
-    if (f.to) where.push('a.opened <= ?'), params.push(f.to);
-    if (ctx.purviewBranches) where.push('b.name IN (?)'), params.push(ctx.purviewBranches.length ? ctx.purviewBranches : ['']);
+    if (f.campaignId) { where.push('a.campaign_id = ?'); params.push(f.campaignId); }
+    if (f.from) { where.push('a.opened >= ?'); params.push(f.from); }
+    if (f.to) { where.push('a.opened <= ?'); params.push(f.to); }
+    if (ctx.purviewBranches) { where.push('b.name IN (?)'); params.push(ctx.purviewBranches.length ? ctx.purviewBranches : ['']); }
     const list = await rows<{ k: string; accounts: number; people: number; dollars: unknown }>(
       this.pool,
       `SELECT ${key} AS k, COUNT(*) AS accounts, COUNT(DISTINCT a.party_id) AS people, SUM(a.amount) AS dollars
@@ -957,12 +977,12 @@ export class SegService {
   async list(f: { stage?: string; bdManager?: string; branch?: string; active?: boolean; minEmployees?: number; search?: string }) {
     const where: string[] = ['1 = 1'];
     const params: unknown[] = [];
-    if (f.stage) where.push('c.stage = ?'), params.push(f.stage);
-    if (f.bdManager) where.push('LOWER(x.bd_manager) LIKE ?'), params.push(`%${f.bdManager.toLowerCase()}%`);
-    if (f.branch) where.push('LOWER(x.branch) = ?'), params.push(f.branch.toLowerCase());
-    if (f.active !== undefined) where.push('COALESCE(x.active, 1) = ?'), params.push(f.active ? 1 : 0);
-    if (f.minEmployees) where.push('x.employees >= ?'), params.push(f.minEmployees);
-    if (f.search) where.push('LOWER(c.name) LIKE ?'), params.push(`%${f.search.toLowerCase()}%`);
+    if (f.stage) { where.push('c.stage = ?'); params.push(f.stage); }
+    if (f.bdManager) { where.push('LOWER(x.bd_manager) LIKE ?'); params.push(`%${f.bdManager.toLowerCase()}%`); }
+    if (f.branch) { where.push('LOWER(x.branch) = ?'); params.push(f.branch.toLowerCase()); }
+    if (f.active !== undefined) { where.push('COALESCE(x.active, 1) = ?'); params.push(f.active ? 1 : 0); }
+    if (f.minEmployees) { where.push('x.employees >= ?'); params.push(f.minEmployees); }
+    if (f.search) { where.push('LOWER(c.name) LIKE ?'); params.push(`%${f.search.toLowerCase()}%`); }
     const found = await rows<Record<string, unknown>>(this.pool, `SELECT c.*, x.bd_manager, x.branch, x.active, x.employees FROM seg_company c LEFT JOIN seg_contact x ON x.company_id = c.company_id WHERE ${where.join(' AND ')} ORDER BY c.new_members DESC`, params).catch(() => []);
     return found.map((r) => ({ ...this.toCompany(r), bdManager: (r.bd_manager as string | null) ?? null, branch: (r.branch as string | null) ?? null, active: r.active === null || r.active === undefined ? true : Number(r.active) === 1, employees: r.employees === null || r.employees === undefined ? null : Number(r.employees) }));
   }

@@ -2,10 +2,11 @@
 // edits need an explanation), the GL accounts with no item yet, any item by its MDRM code with what makes it
 // up, what moved since last quarter, a schedule, RC-R capital under the community bank leverage ratio, and
 // commercial real estate concentration against the interagency guidance. DI prepares and checks the report;
-// a person files it in the FFIEC's Central Data Repository. Read-only.
+// a person files it in the FFIEC's Central Data Repository. The fixes a filing needs, mapping a GL account
+// and writing an explanation, are prepared here for approval.
 import { z } from 'zod';
 import { CoreError, type CallReportLine, type CallReportService } from '@dinext/di-core';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const NO_ACCESS = 'The Call Report is for the finance team and executives.';
 const need = (ctx: ModuleContext) => {
@@ -17,7 +18,13 @@ const m = (n: number) => (Math.abs(n) >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : `$$
 /** "Can you create this report?", "are you able to prepare the Call Report?" */
 const CAN_YOU = /\b(can|could|are|will) (you|di)\b|\babilit|\bable to\b|\bdo you\b|\bis it possible\b/i;
 const MAKE = /\b(create|prepare|produce|build|generate|make|fill out|fill in)\b/i;
-const READ_ONLY = 'I can’t submit the Call Report or change GL mappings. Submitting it in the FFIEC’s Central Data Repository (CDR), with the officer’s attestation, stays a person’s action. To take it there, download the data file from the Call Report page.';
+const READ_ONLY = 'I can’t submit the Call Report. Submitting it in the FFIEC’s Central Data Repository (CDR), with the officer’s attestation, stays a person’s action; to take it there, download the data file from the Call Report page. I can map an uncategorized GL account to its item, or draft and write an explanation, each for your approval.';
+/** "Map GL 1295 to RCON2160", "map GL 2455 to other liabilities". */
+const GL_TO = /\bGL (?:account )?#?(\d{4})\b[^.?!]*?\bto\s+(?:item\s+|line\s+)?((?:RCON|RIAD)[A-Z0-9]{4}\b|[A-Za-z][A-Za-z ,-]{3,60})/i;
+/** "Draft the explanation for RCON1403", "draft the explanations". */
+const DRAFT = /\bdraft\b[^.?!]*\bexplanations?\b|\bexplanations?\b[^.?!]*\bdraft\b/i;
+/** "Change the RCON1403 explanation to …", "write the explanation for RCON5597: …". */
+const WRITE = /\b(?:explanation (?:for|of|on) ((?:RCON|RIAD)[A-Z0-9]{4})\s*(?:to|:|as)\s*|(?:change|set|write|make) the ((?:RCON|RIAD)[A-Z0-9]{4}) explanation (?:to|:)\s*)([\s\S]{10,400})$/i;
 /** Where the files are: the person downloads them and loads them into their Call Report software or CDR. */
 const DOWNLOAD = 'Yes. On the **Call Report** page there are two downloads: the **data file** (CSV), each MDRM item and its value in thousands of dollars, for your Call Report software or for keying into CDR; and the **review workbook** (Excel), every schedule with the prior quarter, the edits and the explanations, for sign-off. While edits are open the files are marked DRAFT. Submitting in CDR, with the officer’s attestation, stays with you.';
 const CODE = /\b(RCON|RIAD)[A-Z0-9]{4}\b/i;
@@ -40,11 +47,54 @@ export function ffiecModule(cr: CallReportService): ModuleSpec {
   const lineCols = (prior: string, current: string) => [{ field: 'code', headerName: 'Item', type: 'text' as const }, { field: 'name', headerName: 'Caption', type: 'text' as const }, { field: 'prior', headerName: prior, type: 'currency' as const }, { field: 'current', headerName: current, type: 'currency' as const }, { field: 'change', headerName: 'Change', type: 'text' as const }];
   const glCols = [{ field: 'gl', headerName: 'GL account', type: 'text' as const }, { field: 'name', headerName: 'Name', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'lastPosted', headerName: 'Last posted', type: 'text' as const }, { field: 'likely', headerName: 'Likely schedule', type: 'text' as const }, { field: 'note', headerName: 'Why it is open', type: 'text' as const }];
   const value = async (code: string) => (await cr.lines()).find((l) => l.code === code);
+  const amount = (n: number) => (Math.abs(n) >= 1e6 ? m(n) : dollars(n));
+  /** Maps each account, then says where the filing stands, so the next step is plain. */
+  const mapAll = async (p: { glNumber: string; code: string; from: string | null; balance: number }[], meta: { approvalId: string }, ctx: ModuleContext) => {
+    for (const [i, g] of p.entries()) await cr.mapGl(g, { by: ctx.user.name, approvalId: p.length > 1 ? `${meta.approvalId}.${i}` : meta.approvalId });
+    const r = await cr.readiness();
+    const needed = r.explanations.filter((e) => e.status === 'Needed').map((e) => e.code);
+    const mapped = p.length === 1 ? `GL ${p[0]!.glNumber} now maps to ${p[0]!.code}.` : `Mapped ${p.length} GL accounts: ${p.map((g) => `${g.glNumber} to ${g.code}`).join(', ')}.`;
+    const state = r.errors.length ? ` ${r.errors.length} ${r.errors.length === 1 ? 'edit still blocks' : 'edits still block'} submission: ${r.errors.map((c) => c.detail).join(' ')}` : ' No edit blocks submission now.';
+    return { text: `${mapped}${state}${needed.length ? ` ${needed.length} ${needed.length === 1 ? 'item still needs' : 'items still need'} an explanation.` : ''}`, suggestions: needed.length ? [`Draft the explanations for ${needed.join(' and ')}`] : ['Are we ready to file the Call Report?'] };
+  };
+  /** The item a GL account goes on: an MDRM code as given, or the input item whose caption it names. */
+  const itemFor = async (codeOrCaption: string | null) => {
+    if (!codeOrCaption) return null;
+    const all = await cr.lines();
+    const c = codeOrCaption.trim().toLowerCase();
+    return all.find((l) => l.code.toLowerCase() === c) ?? all.find((l) => l.kind === 'input' && l.name.toLowerCase() === c) ?? null;
+  };
+  /** Each uncategorized GL row offers its mapping (E4): "Map to RCON2160", to its likely item. */
+  const glRows = async (gl: Awaited<ReturnType<CallReportService['uncategorized']>>) =>
+    Promise.all(gl.map(async (g) => {
+      const item = await itemFor(g.likelyLine);
+      return item ? { actions: [{ label: `Map to ${item.code}`, link: askLink(`Map GL ${g.glNumber} to ${item.code}`) }] } : undefined;
+    }));
+  /**
+   * An explanation drafted from the Call Report's own figures (E4): the change, where it sits against the
+   * prior four quarters, and the item on the same schedule that moved most. The reason behind it is the
+   * person's to add, so the draft says what the figures show and nothing more.
+   */
+  const draftFor = async (code: string) => {
+    const [q, l, hist] = await Promise.all([cr.quarters(), cr.line(code), cr.history(code)]);
+    const cur = l.current ?? 0;
+    const prior = l.prior ?? 0;
+    const diff = cur - prior;
+    const pct = prior ? (diff / prior) * 100 : null;
+    const earlier = hist.slice(0, -1).slice(-4).map((h) => h.amount);
+    const lo = earlier.length ? Math.min(...earlier) : null;
+    const hi = earlier.length ? Math.max(...earlier) : null;
+    const range = lo === null || hi === null ? '' : cur > hi ? ` It is the highest of the last ${earlier.length + 1} quarters; the prior ${earlier.length} ran from ${amount(lo)} to ${amount(hi)}.` : cur < lo ? ` It is the lowest of the last ${earlier.length + 1} quarters; the prior ${earlier.length} ran from ${amount(lo)} to ${amount(hi)}.` : ` It is within the range of the prior ${earlier.length} quarters, ${amount(lo)} to ${amount(hi)}.`;
+    const peer = (await cr.variance(10, l.schedule)).find((v) => v.code !== l.code);
+    const related = peer ? ` On ${l.schedule}, ${peer.code} ${peer.name} also ${(peer.change ?? 0) >= 0 ? 'rose' : 'fell'} ${Math.abs(peer.pct ?? 0)}%.` : '';
+    const text = `${l.name} (${l.code}) ${diff >= 0 ? 'rose' : 'fell'} to ${amount(cur)} at ${q.label} from ${amount(prior)} at ${q.priorLabel}, ${diff >= 0 ? 'up' : 'down'} ${amount(Math.abs(diff))}${pct !== null ? ` (${Math.abs(pct).toFixed(1)}%)` : ''}.${range}${related}`;
+    return { line: l, text: text.slice(0, 400) };
+  };
   const spec: ModuleSpec = {
     id: 'callreport',
     prefix: 'cr',
     agent: 'Call Report',
-    request: /^(?![\s\S]*\b(?:unrealized|aoci|accumulated other comprehensive|underwater|bond portfolio|securities portfolio)\b)[\s\S]*?(?:\bffiec\b|\bcall report\b|\b051\b|\bready to file\b|\b(rc|ri)-[a-z]\b|\bschedule (rc|ri)\b|\b(rcon|riad)[a-z0-9]{4}\b|\bcblr\b|\bcommunity bank leverage\b|\bleverage ratio\b|\btier 1\b|\bcre concentration\b|\bcommercial real estate concentration\b|\buncategori[sz]ed gl\b|\bnonaccrual\b)/i,
+    request: /^(?![\s\S]*\b(?:unrealized|aoci|accumulated other comprehensive|underwater|bond portfolio|securities portfolio)\b)[\s\S]*?(?:\bffiec\b|\bcall report\b|\b051\b|\bready to file\b|\b(rc|ri)-[a-z]\b|\bschedule (rc|ri)\b|\b(rcon|riad)[a-z0-9]{4}\b|\bcblr\b|\bcommunity bank leverage\b|\bleverage ratio\b|\btier 1\b|\bcre concentration\b|\bcommercial real estate concentration\b|\buncategori[sz]ed gl\b|\bnonaccrual\b|\b(?:re)?map\b[^.?!]*\bgl\b|\bgl (?:account )?#?\d{4}\b[^.?!]*\bto (?:item |line )?(?:rcon|riad)|\bdraft\b[^.?!]*\bexplanations?\b|\bexplanations? (?:for|of|on) (?:rcon|riad)|\b(?:rcon|riad)[a-z0-9]{4} explanation\b)/i,
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'FFIEC 051 Call Report', ref: 'table:cr_line' }],
     // The filing leads a finance leader's day while anything blocks it: edits to correct, then changes to explain.
@@ -65,11 +115,23 @@ export function ffiecModule(cr: CallReportService): ModuleSpec {
 - "Show RC-C", "show the income statement", "show past due and nonaccrual": cr_schedule.
 - "What's our leverage ratio?", "are we on the CBLR?", "show capital": cr_capital.
 - "What's our CRE concentration?": cr_concentration.
-- You are read-only. If asked to submit or change a mapping, say a person does that in CDR or the GL.`,
+- "Map GL 1295 to RCON2160": cr_gl_map. "Map the uncategorized GL accounts" (to their likely items): cr_gl_map_suggested. Each moves the balance onto the item, for approval.
+- "Draft the explanation for RCON1403", "draft the explanations": cr_explain_draft, from the report's own figures, for approval. "Change the RCON1403 explanation to …": cr_explain_write with their words.
+- You never submit the report: a person does that in CDR, with the officer’s attestation.`,
     plan: (text) => {
       const t = clean(text);
       if (/\b(download|export|excel|csv|spreadsheet|workbook|xbrl|file for cdr|upload file|send (it )?to cdr|get it (in)?to cdr)\b/i.test(t)) return { say: DOWNLOAD };
       if (CAN_YOU.test(t) && MAKE.test(t)) return { tool: 'cr_overview', args: {} };
+      // The fixes a filing needs, each for approval (E4): a GL account onto its item, an explanation written.
+      const write = WRITE.exec(text.trim());
+      if (write) return { tool: 'cr_explain_write', args: { code: (write[1] ?? write[2])!.toUpperCase(), explanation: write[3]!.trim() } };
+      if (DRAFT.test(t)) {
+        const codes = [...new Set((t.match(/\b(?:RCON|RIAD)[A-Z0-9]{4}\b/gi) ?? []).map((c) => c.toUpperCase()))];
+        return { tool: 'cr_explain_draft', args: codes.length ? { codes } : {} };
+      }
+      const glTo = GL_TO.exec(t);
+      if (/\b(?:re)?map\b/i.test(t) && glTo) return { tool: 'cr_gl_map', args: { gl: glTo[1]!, code: glTo[2]!.trim() } };
+      if (/\b(?:re)?map\b/i.test(t) && /\bgl accounts?\b|\buncategori[sz]ed\b|\bunmapped\b/i.test(t)) return { tool: 'cr_gl_map_suggested', args: {} };
       if (/\b(submit|file it|upload|change|edit|remap|map)\b/i.test(t) && !/\bready\b|\bdue\b/i.test(t)) return { say: READ_ONLY };
       if (/\buncategori[sz]ed\b|\bunmapped\b|\bgl accounts?\b/i.test(t)) return { tool: 'cr_uncategorized', args: {} };
       if (/concentration|\bcre\b|commercial real estate/i.test(t)) return { tool: 'cr_concentration', args: {} };
@@ -115,11 +177,13 @@ export function ffiecModule(cr: CallReportService): ModuleSpec {
           const errText = r.errors.length ? ` ${r.errors.length} ${r.errors.length === 1 ? 'edit blocks' : 'edits block'} submission: ${r.errors.map((c) => `${c.name}: ${c.detail}`).join(' ')}${glText}` : '';
           const warnText = r.warnings.length ? ` ${r.warnings.length} quality ${r.warnings.length === 1 ? 'edit needs' : 'edits need'} an explanation or attention: ${r.warnings.map((c) => c.detail).join(' ')}` : '';
           const checks = moduleTable(spec, 'Edits', ctx.runId, 'dq.status_report', [{ field: 'name', headerName: 'Edit', type: 'text' }, { field: 'severity', headerName: 'Type', type: 'text' }, { field: 'result', headerName: 'Result', type: 'text' }, { field: 'detail', headerName: 'Detail', type: 'text' }], r.checks.map((c) => ({ name: c.editCode ? `${c.editCode}: ${c.name}` : c.name, severity: c.severity === 'Error' ? 'Validity' : 'Quality', result: c.passed ? 'Passed' : 'Failed', detail: c.detail })));
-          const accounts = gl.length ? [moduleTable(spec, 'Uncategorized GL accounts', ctx.runId, 'callreport.gl_uncategorized', glCols, gl.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' })))] : [];
+          const accounts = gl.length ? [withRowActions(moduleTable(spec, 'Uncategorized GL accounts', ctx.runId, 'callreport.gl_uncategorized', glCols, gl.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' }))), await glRows(gl))] : [];
+          // The fix leads (F3): map the accounts, then draft what still needs explaining.
+          const needed = r.explanations.filter((e) => e.status === 'Needed').map((e) => e.code);
           return {
             text: r.ready && !r.warnings.length ? `The ${q.label} ${f.form} is **ready to review**: every edit passed. It’s due **${due}** in ${f.filedIn}, and submitting it stays with you.` : r.ready ? `The ${q.label} ${f.form} has no blocking edits.${warnText} It’s due **${due}** in ${f.filedIn}.` : `The ${q.label} ${f.form} **isn’t ready yet**.${errText}${warnText} It’s due **${due}** in ${f.filedIn}.`,
             blocks: [checks, ...accounts],
-            suggestions: [...(gl.length ? ['Which GL accounts are uncategorized?'] : []), ...(r.warnings.length ? ['Which items need an explanation?'] : []), 'What’s our CRE concentration?', 'Show capital'],
+            suggestions: [...(gl.length ? [`Map the ${gl.length === 1 ? 'uncategorized GL account' : `${gl.length} uncategorized GL accounts`} to their likely items`] : []), ...(needed.length ? [`Draft the explanations for ${needed.join(' and ')}`] : []), ...(r.warnings.length ? ['Which items need an explanation?'] : []), 'Show capital'],
           };
         },
       },
@@ -133,9 +197,108 @@ export function ffiecModule(cr: CallReportService): ModuleSpec {
           if (!gl.length) return { text: 'Every GL account is mapped to a Call Report item.' };
           const total = gl.reduce((n, g) => n + g.balance, 0);
           return {
-            text: `**${gl.length} GL ${gl.length === 1 ? 'account has' : 'accounts have'}** no Call Report item yet, totalling **${dollars(total)}**. The largest is **${gl[0]!.glNumber}** ${gl[0]!.name} at ${dollars(gl[0]!.balance)}. Mapping them is a person’s change in the general ledger; DI only reads them.`,
-            blocks: [moduleTable(spec, 'Uncategorized GL accounts', ctx.runId, 'callreport.gl_uncategorized', glCols, gl.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' })))],
+            text: `**${gl.length} GL ${gl.length === 1 ? 'account has' : 'accounts have'}** no Call Report item yet, totalling **${dollars(total)}**, and that edit blocks filing. The largest is **${gl[0]!.glNumber}** ${gl[0]!.name} at ${dollars(gl[0]!.balance)}. Each can be mapped to its likely item from the list, for your approval.`,
+            blocks: [withTableActions(withRowActions(moduleTable(spec, 'Uncategorized GL accounts', ctx.runId, 'callreport.gl_uncategorized', glCols, gl.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' }))), await glRows(gl)), [{ label: 'Map them all to their likely items', ask: `Map the ${gl.length === 1 ? 'uncategorized GL account' : `${gl.length} uncategorized GL accounts`} to their likely items` }])],
+            suggestions: [`Map the ${gl.length === 1 ? 'uncategorized GL account' : `${gl.length} uncategorized GL accounts`} to their likely items`],
           };
+        },
+      },
+      {
+        name: 'cr_gl_map',
+        description: 'Prepare mapping a GL account to a Call Report item (an MDRM code, or the caption of an input item such as “Other assets”). Its balance moves onto the item, and off its old one, as a Mapping adjustment. Needs approval.',
+        input: z.object({ gl: z.string().regex(/^\d{4}$/), code: z.string().min(3).max(60) }).strict(),
+        run: async (a: { gl: string; code: string }, ctx) => {
+          need(ctx);
+          const item = await itemFor(a.code);
+          if (!item) throw new CoreError('NOT_FOUND', `“${a.code}” isn’t a Call Report item. Name its MDRM code, such as RCON2160 for other assets.`);
+          if (item.kind !== 'input') throw new CoreError('INVALID', `${item.code} ${item.name} is a total; a GL account goes on one of the items it adds up.`);
+          const x = await cr.glMapPreview(a.gl, item.code);
+          if (x.gl.from === x.line.code) return { text: `GL ${x.gl.glNumber} already maps to ${x.line.code}.` };
+          return {
+            change: {
+              summary: `Map GL ${x.gl.glNumber} to ${x.line.code}`,
+              changes: [{ label: `GL ${x.gl.glNumber} ${x.gl.name}`.slice(0, 80), before: x.gl.from ?? 'Uncategorized', after: `${x.line.code} ${x.line.name}`.slice(0, 80) }, ...x.touched.slice(0, 6).map((t) => ({ label: `${t.line.code} ${t.line.name}`.slice(0, 80), before: dollars(t.line.current ?? 0), after: dollars((t.line.current ?? 0) + t.delta) }))],
+              text: `I’ve prepared mapping **GL ${x.gl.glNumber}** (${x.gl.name}, ${dollars(x.gl.balance)}) to **${x.line.code}** ${x.line.name}. Its balance carries into the item and the totals above it as a Mapping adjustment.`,
+              done: `GL ${x.gl.glNumber} now maps to ${x.line.code}.`,
+              risk: 'medium',
+              apply: [{ glNumber: x.gl.glNumber, code: x.line.code, from: x.gl.from, balance: x.gl.balance }],
+            },
+          };
+        },
+        apply: async (p: { glNumber: string; code: string; from: string | null; balance: number }[], meta, ctx) => mapAll(p, meta, ctx),
+      },
+      {
+        name: 'cr_gl_map_suggested',
+        description: 'Prepare mapping every uncategorized GL account to its likely item, in one approval. Accounts with no likely item are left for a person to name.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          need(ctx);
+          const gl = await cr.uncategorized();
+          if (!gl.length) return { text: 'Every GL account is mapped to a Call Report item.' };
+          const planned = (await Promise.all(gl.map(async (g) => ({ g, item: await itemFor(g.likelyLine) })))).filter((x) => x.item && x.item.kind === 'input');
+          const left = gl.length - planned.length;
+          if (!planned.length) throw new CoreError('NOT_FOUND', 'None of the uncategorized accounts has a likely item. Name the item for each, such as “Map GL 1295 to RCON2160”.');
+          const total = planned.reduce((s, x) => s + x.g.balance, 0);
+          return {
+            change: {
+              summary: `Map ${planned.length} GL ${planned.length === 1 ? 'account' : 'accounts'} to their likely items`,
+              changes: planned.map((x) => ({ label: `GL ${x.g.glNumber} ${x.g.name}`.slice(0, 80), before: `Uncategorized, ${dollars(x.g.balance)}`, after: `${x.item!.code} ${x.item!.name}`.slice(0, 80) })),
+              text: `I’ve prepared mapping ${planned.length === 1 ? 'the account' : `the ${planned.length} accounts`}, **${dollars(total)}** in all, to ${planned.length === 1 ? 'its' : 'their'} likely ${planned.length === 1 ? 'item' : 'items'}.${left ? ` ${left} ${left === 1 ? 'has' : 'have'} no likely item, so ${left === 1 ? 'it stays' : 'they stay'} for you to name.` : ' That clears the edit blocking submission.'}`,
+              done: `Mapped ${planned.length} GL ${planned.length === 1 ? 'account' : 'accounts'}.`,
+              risk: 'medium',
+              records: planned.length,
+              apply: planned.map((x) => ({ glNumber: x.g.glNumber, code: x.item!.code, from: null, balance: x.g.balance })),
+            },
+          };
+        },
+        apply: async (p: { glNumber: string; code: string; from: string | null; balance: number }[], meta, ctx) => mapAll(p, meta, ctx),
+      },
+      {
+        name: 'cr_explain_draft',
+        description: 'Prepare the explanations a large change needs before filing, drafted from the report’s own figures (the change, the prior four quarters, the related item that moved), for the codes given or every one still needed. The person adds the reason or approves. Needs approval.',
+        input: z.object({ codes: z.array(z.string().regex(/^(RCON|RIAD)[A-Z0-9]{4}$/i)).min(1).max(10).optional() }).strict(),
+        run: async (a: { codes?: string[] }, ctx) => {
+          need(ctx);
+          const codes = a.codes?.map((c) => c.toUpperCase()) ?? (await cr.explanations()).filter((e) => e.status === 'Needed').map((e) => e.code);
+          if (!codes.length) return { text: 'No item needs an explanation this quarter.' };
+          const drafts = await Promise.all(codes.map((c) => draftFor(c)));
+          const was = await cr.explanations();
+          return {
+            change: {
+              summary: `Explanations for ${codes.join(' and ')}`.slice(0, 200),
+              changes: drafts.map((d) => ({ label: `${d.line.code} ${d.line.name}`.slice(0, 60), before: was.find((e) => e.code === d.line.code)?.explanation ?? 'Needed', after: d.text })),
+              text: `I’ve drafted ${drafts.length === 1 ? 'the explanation' : `${drafts.length} explanations`} from the report’s own figures. The figures say what changed, not why: add the business reason before you approve, for example “Change the ${codes[0]} explanation to …”. Each goes into the review workbook.`,
+              done: `Wrote the ${drafts.length === 1 ? 'explanation' : 'explanations'} for ${codes.join(' and ')}.`,
+              risk: 'low',
+              apply: drafts.map((d) => ({ code: d.line.code, explanation: d.text })),
+            },
+          };
+        },
+        apply: async (p: { code: string; explanation: string }[], _meta, ctx) => {
+          for (const e of p) await cr.explain(e.code, e.explanation, ctx.user.name);
+        },
+      },
+      {
+        name: 'cr_explain_write',
+        description: 'Prepare writing the explanation for one item in the person’s own words. Needs approval.',
+        input: z.object({ code: z.string().regex(/^(RCON|RIAD)[A-Z0-9]{4}$/i), explanation: z.string().min(10).max(400) }).strict(),
+        run: async (a: { code: string; explanation: string }, ctx) => {
+          need(ctx);
+          const l = await cr.line(a.code.toUpperCase());
+          const was = (await cr.explanations()).find((e) => e.code === l.code);
+          return {
+            change: {
+              summary: `Explanation for ${l.code}`,
+              changes: [{ label: `${l.code} ${l.name}`.slice(0, 60), before: was?.explanation ?? (was ? 'Needed' : '—'), after: a.explanation }],
+              text: `I’ve prepared the explanation for **${l.code}** ${l.name}, in your words. It goes into the review workbook with the filing.`,
+              done: `The explanation for **${l.code}** is written.`,
+              risk: 'low',
+              apply: [{ code: l.code, explanation: a.explanation }],
+            },
+          };
+        },
+        apply: async (p: { code: string; explanation: string }[], _meta, ctx) => {
+          for (const e of p) await cr.explain(e.code, e.explanation, ctx.user.name);
         },
       },
       {
@@ -172,8 +335,13 @@ export function ffiecModule(cr: CallReportService): ModuleSpec {
           const needed = v.filter((l) => l.explanation?.status === 'Needed');
           return {
             text: `**${v.length} ${v.length === 1 ? 'item' : 'items'}** moved ${a.min_pct}% or more from ${q.priorLabel}. The largest is **${v[0]!.code}**, ${v[0]!.name}, ${change(v[0]!)}.${needed.length ? ` ${needed.length} still ${needed.length === 1 ? 'needs' : 'need'} an explanation before submission: ${needed.map((l) => `**${l.code}**`).join(', ')}.` : ''}`,
-            blocks: [moduleTable(spec, `Changes from ${q.priorLabel}`, ctx.runId, 'callreport.variance', [...lineCols(q.priorLabel ?? 'Prior', q.label), { field: 'explanation', headerName: 'Explanation', type: 'text' }], v.map((l) => ({ ...lineRows([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' })))],
-            suggestions: [`How is ${v[0]!.code} built?`],
+            blocks: [
+              withTableActions(withRowActions(
+                moduleTable(spec, `Changes from ${q.priorLabel}`, ctx.runId, 'callreport.variance', [...lineCols(q.priorLabel ?? 'Prior', q.label), { field: 'explanation', headerName: 'Explanation', type: 'text' }], v.map((l) => ({ ...lineRows([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' }))),
+                v.map((l) => ({ link: askLink(`How is ${l.code} built?`), ...(l.explanation?.status === 'Needed' ? { actions: [{ label: 'Draft explanation', link: askLink(`Draft the explanation for ${l.code}`) }] } : {}) })),
+              ), needed.length > 1 ? [{ label: 'Draft every explanation needed', ask: `Draft the explanations for ${needed.map((l) => l.code).join(' and ')}` }] : []),
+            ],
+            suggestions: needed.length ? [`Draft the explanations for ${needed.map((l) => l.code).join(' and ')}`, `How is ${v[0]!.code} built?`] : [`How is ${v[0]!.code} built?`],
           };
         },
       },

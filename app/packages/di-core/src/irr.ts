@@ -423,4 +423,75 @@ export class IrrService {
       ] as [string, string][],
     };
   }
+
+  /**
+   * For an economic-value limit that is breached, or close (E1): the shock, what drives the loss of
+   * value there, and three balance-sheet moves the committee could weigh, each sized by re-running this
+   * model until the shock sits just inside the limit (a breach) or at three quarters of it (a limit
+   * being watched), with what it costs in net interest income. The moves are
+   * standard ALM levers, not advice: selling (or no longer booking) the fixed-rate asset losing most
+   * value, adding five-year fixed funding, and shortening the investment portfolio. Proceeds and new
+   * funding sit in cash. Gains or losses on a sale aren't included. DI's estimate, like the rest.
+   */
+  async breachResponse() {
+    const [a, loaded] = await Promise.all([this.analysis(), this.positions()]);
+    const used = (s: (typeof a.scenarios)[number]) => -s.nevPct / s.nevLimitPct;
+    // A breach first; otherwise a limit being watched (most of it used), where the question is more room.
+    const breach = a.scenarios.filter((s) => s.shockBp !== 0 && used(s) >= IRR_WATCH_SHARE).sort((x, y) => used(y) - used(x))[0];
+    if (!breach) return null;
+    const breached = used(breach) > 1;
+    const shock = breach.shockBp;
+    const limit = breach.nevLimitPct;
+    // A breach comes back just inside; a watched limit back to three quarters of it.
+    const target = -limit * (breached ? 0.97 : 0.75);
+    const drivers = (a.driversByShock[shock] ?? a.drivers).filter((d) => d.nevChange < 0).sort((x, y) => x.nevChange - y.nevChange).slice(0, 3);
+    const base = this.whatIf(loaded, undefined, [shock]);
+    const others = SHOCKS_BP.filter((s) => s !== 0);
+    type Change = (ps: Position[]) => Position[];
+    const cashName = 'Cash and overnight funds';
+    const withCash = (ps: Position[], add: number) => ps.map((p) => (p.name === cashName && p.balance > 0 ? scalePosition(p, (p.balance + add) / p.balance) : p));
+    // The largest amount needed, found by halving: economic value at the shock rises as the move grows.
+    const size = (move: (amount: number) => Change, max: number) => {
+      const at = (x: number) => this.whatIf(loaded, move(x), [shock]).shocks[0]!.evPct;
+      if (max <= 0) return null;
+      if (at(max) < target) return { amount: max, reaches: false };
+      let lo = 0;
+      let hi = max;
+      for (let i = 0; i < 30; i++) {
+        const mid = (lo + hi) / 2;
+        if (at(mid) >= target) hi = mid;
+        else lo = mid;
+      }
+      return { amount: Math.ceil(hi / 1e6) * 1e6, reaches: true };
+    };
+    const assets = loaded.positions.filter((p) => p.side === 'asset');
+    const totalAssets = loaded.totalAssets ?? assets.reduce((s, p) => s + p.balance, 0);
+    // The fixed-rate loan category losing the most value at the shock.
+    const fixedLoan = drivers.map((d) => assets.find((p) => p.name === d.name && p.name !== 'Investments' && p.name !== cashName && !p.floating)).find(Boolean) ?? null;
+    const invest = assets.find((p) => p.name === 'Investments' && p.balance > 0) ?? null;
+    const advanceRate = MARKET_RATE + 0.0025;
+    const advance = (amount: number): Position => {
+      const flows = new Array<number>(HORIZON).fill(0);
+      flows[59] = amount;
+      return { name: '5-year fixed FHLB advance', side: 'liability', balance: amount, rate: advanceRate, flows: () => flows, repriced: (m) => (m >= 60 ? 1 : 0), beta: 1, discount: advanceRate, floating: false };
+    };
+    const moves: { id: string; title: string; detail: string; move: (x: number) => Change; max: number }[] = [
+      ...(fixedLoan
+        ? [{ id: 'sell_fixed', title: `Sell or stop booking ${fixedLoan.name.toLowerCase()}`, detail: `Reduce ${fixedLoan.name.toLowerCase()} (${(fixedLoan.rate * 100).toFixed(2)}%, fixed) by selling loans or selling new production; the proceeds sit in cash. Gains or losses on a sale aren’t included.`, max: fixedLoan.balance * 0.5, move: (x: number): Change => (ps) => withCash(ps.map((p) => (p.name === fixedLoan.name ? scalePosition(p, (p.balance - x) / p.balance) : p)), x) }]
+        : []),
+      { id: 'term_funding', title: 'Add five-year fixed funding', detail: `Borrow five-year fixed FHLB advances at about ${(advanceRate * 100).toFixed(2)}%, held in cash: fixed funding gains value as rates rise, offsetting the assets.`, max: totalAssets * 0.15, move: (x: number): Change => (ps) => [...withCash(ps, x), advance(x)] },
+      ...(invest
+        ? [{ id: 'shorten_investments', title: 'Shorten the investment portfolio', detail: 'Sell longer securities and hold the proceeds in cash or overnight funds until they reinvest short. Gains or losses on a sale aren’t included.', max: invest.balance * 0.6, move: (x: number): Change => (ps) => withCash(ps.map((p) => (p.name === 'Investments' ? scalePosition(p, (p.balance - x) / p.balance) : p)), x) }]
+        : []),
+    ];
+    const options = moves.flatMap((mv) => {
+      const sized = size(mv.move, mv.max);
+      if (!sized) return [];
+      const after = this.whatIf(loaded, mv.move(sized.amount), others);
+      const at = after.shocks.find((s) => s.shockBp === shock)!;
+      const withinAll = after.shocks.every((s) => -s.evPct <= s.evLimitPct && -s.niiPct <= s.niiLimitPct);
+      return [{ id: mv.id, title: mv.title, detail: mv.detail, amount: sized.amount, reaches: sized.reaches, evPct: at.evPct, niiChange: after.nii - base.nii, withinAll }];
+    });
+    return { asOf: loaded.asOf, ev: a.ev, breached, usedPct: used(breach) * 100, targetPct: target, shockBp: shock, nowPct: breach.nevPct, limitPct: limit, drivers: drivers.map((d) => ({ name: d.name, side: d.side, balance: d.balance, rate: d.rate, nevChange: d.nevChange })), options };
+  }
 }

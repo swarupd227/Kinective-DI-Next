@@ -144,6 +144,23 @@ export const moduleTable = (spec: Pick<ModuleSpec, 'agent' | 'sources'>, title: 
   data: { columns, rows, rowCount: rows.length },
 });
 
+type RowAction = NonNullable<TableBlock['data']['rowActions']>[number];
+
+/** Gives a table's rows what they open and what can be done with them, by position (F1). */
+export const withRowActions = (block: Block, actions: (RowAction | undefined)[]): Block => {
+  if (block.type !== 'table' || !actions.some((a) => a?.link || a?.actions?.length)) return block;
+  return { ...block, data: { ...block.data, rowActions: actions.map((a) => a ?? {}) } };
+};
+
+/** What can be done with a whole table at once (F2): each a request to DI, which prepares one approval. */
+export const withTableActions = (block: Block, actions: { label: string; ask: string }[]): Block => {
+  if (block.type !== 'table' || !actions.length) return block;
+  return { ...block, data: { ...block.data, tableActions: actions.slice(0, 3).map((a) => ({ label: a.label.slice(0, 48), link: askLink(a.ask) })) } };
+};
+
+/** A request handed to DI from a row: "/c/new?q=…". */
+export const askLink = (question: string) => `/c/new?q=${encodeURIComponent(question)}`;
+
 /** Runs module tools. Writes are stored for approval, and run once from the approved payload. */
 export class ModuleGateway {
   constructor(

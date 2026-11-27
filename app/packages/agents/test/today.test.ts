@@ -156,12 +156,17 @@ describe.skipIf(!up)('the day against the warehouse', () => {
     expect(todayText(p)).toContain(`Start with **${p.items[0]!.title}**`);
     expect(validateBlock(todayList(p, 'R-1', { startsWork: true })).ok).toBe(true);
     expect(todayList(p, 'R-1', { startsWork: true }).data.items[0]!.link).toMatch(/^\/c\/new\?q=/);
+    // A stalled application's card carries its next steps (M3).
+    const app = todayList(p, 'R-1', { startsWork: true }).data.items.find((i) => i.id.startsWith('a'))!;
+    expect(app.actions!.map((a) => a.label)).toEqual(['Why is it stuck?', 'Create a follow-up']);
   });
 
   it('lines up follow-ups for a lead, for other people’s applications', async () => {
     const p = await buildToday(marcus, gateway);
     expect(p.followUps).toHaveLength(3);
     expect(p.items.find((i) => i.kind === 'application')!.why).toMatch(/With /);
+    // A lead chases the owner from the card.
+    expect(p.items.find((i) => i.kind === 'application')!.actions![0]!.label).toMatch(/^Follow up with [A-Z]/);
   });
 
   it('shows totals, with no names, to someone without Application Details', async () => {

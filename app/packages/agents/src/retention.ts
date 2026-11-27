@@ -8,11 +8,12 @@ import type { ApprovalCardBlock, Block, TableBlock } from '@dinext/block-schemas
 import { OFFER_RULES, usd, type ApprovalRecord as Approval, type Certificate, type MaturingCertificates, type OfferCost } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import type { ToolCallRecord } from './audit.ts';
-import { FOLLOW_UP_CAP, type BatchDraft, type GatewayContext, type GatewayResult, type ToolGateway } from './gateway.ts';
+import { RETENTION_CALL_CAP, type BatchDraft, type GatewayContext, type GatewayResult, type ToolGateway } from './gateway.ts';
 import { followUpCard } from './goal.ts';
 import type { ModelClient, Usage } from './model.ts';
 import { money } from './pipelineAgent.ts';
 import { grounded } from './reportAgent.ts';
+import { withTableActions } from './moduleAgent.ts';
 import type { RunSink } from './sink.ts';
 
 export const RETENTION_AGENT = 'Deposit/Certificate Retention';
@@ -133,7 +134,7 @@ How you work:
 - "What offer should we make on each?" or "the cheapest offer to keep them": deposit_certificates_maturing, then outcome "maturing". Code picks each certificate's lowest-cost offer from its attrition band and the offer rules, and shows it.
 - "What would it cost to match 4.5%?": deposit_offer_cost, then outcome "cost". Use the same filters as the question before if they refer to it.
 - "What can we offer?": deposit_offer_rules, then outcome "rules".
-- "Create call tasks": deposit_certificates_maturing with at_risk_only, then retention_follow_ups_create with the first ${FOLLOW_UP_CAP} member_refs, then outcome "approval".
+- "Create call tasks", "draft retention calls": deposit_certificates_maturing with at_risk_only, then retention_follow_ups_create with all its member_refs (up to ${RETENTION_CALL_CAP}), then outcome "approval".
 - Finish every turn with finish_turn, exactly once. Code writes every figure, so keep message empty unless it adds something they don't say.
 
 Rules:
@@ -160,9 +161,11 @@ async function show(kind: z.infer<typeof RetentionFinish>['outcome'], message: s
   if (kind === 'maturing' && s.maturing) {
     const { found, atRiskOnly } = s.maturing;
     await sink.text(`${maturingText(found, atRiskOnly)}${extra}`, RETENTION_AGENT);
-    if (found.count) await sink.block(maturingBlock(found, input.runId));
+    // The action first (F2, F3): one approval sends a call, with its offer, to each certificate's branch.
+    const calls = `Create retention calls for the ${found.atRisk.count === 1 ? 'at-risk certificate' : `${Math.min(found.atRisk.count, RETENTION_CALL_CAP)} at-risk certificates`} maturing in the next ${found.days} days`;
+    if (found.count) await sink.block(found.atRisk.count ? withTableActions(maturingBlock(found, input.runId), [{ label: found.atRisk.count === 1 ? 'Create the retention call' : `Create retention calls for the ${Math.min(found.atRisk.count, RETENTION_CALL_CAP)} at risk`, ask: calls }]) : maturingBlock(found, input.runId));
     if (found.atRisk.count) {
-      sink.suggestion('Create call tasks for the at-risk certificates');
+      sink.suggestion(calls);
       sink.suggestion(`What would it cost to offer 4.5% on the at-risk certificates in the next ${found.days} days?`);
     }
     return answer;
@@ -179,7 +182,7 @@ async function show(kind: z.infer<typeof RetentionFinish>['outcome'], message: s
   if (kind === 'approval' && s.batch) {
     const card = followUpCard(s.batch, input);
     const n = s.batch.payload.items.length;
-    await sink.text(`I’ve prepared call tasks for the ${n === 1 ? 'branch team on the top certificate' : `top ${n} at-risk certificates`}. Nobody is contacted until a person calls, and nothing is created until you approve it.`, RETENTION_AGENT);
+    await sink.text(`I’ve prepared ${n === 1 ? 'a retention call for the at-risk certificate' : `retention calls for the ${n} at-risk certificates`}, each to its branch with why it looks likely to leave and the lowest-cost offer the rules allow. Nobody is contacted until a person calls, and nothing is created until you approve it.`, RETENTION_AGENT);
     await sink.block(card);
     return { ...base, outcome: 'approval', approval: { record: s.batch.approval, card }, superseded: s.batch.superseded };
   }
@@ -288,7 +291,7 @@ export async function runRetentionOffline(input: RetentionInput, deps: { gateway
   if (p.intent === 'maturing') return done('maturing', await call('deposit_certificates_maturing', filter(p)));
   const list = await call('deposit_certificates_maturing', filter({ ...p, atRiskOnly: true }));
   if (!list.ok) return refused(list);
-  const refs = [...new Set(list.memberRefs ?? [])].slice(0, FOLLOW_UP_CAP);
+  const refs = [...new Set(list.memberRefs ?? [])].slice(0, RETENTION_CALL_CAP);
   if (!refs.length) return show('answer', 'Nothing at risk matures in that window, so there’s nothing to follow up.', {}, input, sink, base);
   return done('approval', await call('retention_follow_ups_create', { member_refs: refs }));
 }

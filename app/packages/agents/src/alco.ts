@@ -5,7 +5,7 @@
 import type { Block, DiTake, TableBlock } from '@dinext/block-schemas';
 import type { AlcoService } from '@dinext/di-core';
 import { RAMP_COLUMNS, rampRows } from './irr.ts';
-import { moduleTable } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions } from './moduleAgent.ts';
 import type { ReportAnalyses } from './report.ts';
 
 type Cols = TableBlock['data']['columns'];
@@ -41,10 +41,25 @@ export function alcoAnalyses(svc: AlcoService): ReportAnalyses {
           const order = { Breach: 0, Watch: 1, Within: 2 } as const;
           const lines = [...a.policy].sort((x, y) => order[x.status] - order[y.status] || y.closeness - x.closeness);
           const first = a.breaches[0];
-          const ask = first ? (/nev|net interest/i.test(first.measure) ? 'What drives our rate risk?' : /liquid/i.test(first.measure) ? 'How is our liquidity?' : /commercial real estate|business loans/i.test(first.measure) ? 'Show loan balance by loan category' : 'What changed since last month-end?') : 'What drives our rate risk?';
+          // An economic-value breach leads to what would bring it back inside (E1, F3); other breaches to their detail.
+          const evBreach = first && /\b(nev|eve)\b/i.test(first.measure);
+          const ev = a.bank ? 'EVE' : 'NEV';
+          const response = `How do we get ${ev} back inside its limit?`;
+          const ask = first ? (evBreach ? response : /net interest/i.test(first.measure) ? 'What drives our rate risk?' : /liquid/i.test(first.measure) ? 'How is our liquidity?' : /commercial real estate|business loans/i.test(first.measure) ? 'Show loan balance by loan category' : 'What changed since last month-end?') : 'What drives our rate risk?';
+          // The rate-risk model watches a limit once most of it is used, before the pack's tenth-of-the-limit mark.
+          const evWatched = a.irr.scenarios.some((s) => s.shockBp !== 0 && s.status !== 'Within');
+          const room = `How do we get more room under the ${ev} limit?`;
+          const askOf = (l: (typeof lines)[number]) => (/\b(nev|eve)\b/i.test(l.measure) && /closest|worst/i.test(l.measure) && (l.status === 'Breach' || evWatched) ? (l.status === 'Breach' ? response : room) : l.status === 'Within' ? null : /\b(nev|eve)\b/i.test(l.measure) ? 'What drives our rate risk?' : /net interest/i.test(l.measure) ? 'What drives our rate risk?' : /liquid|days covered/i.test(l.measure) ? 'How much could we borrow tomorrow?' : /loan-to|borrowings/i.test(l.measure) ? 'How is our liquidity?' : /commercial real estate|business loans/i.test(l.measure) ? 'Show loan balance by loan category' : null);
+          const table = withRowActions(
+            t('Policy compliance', 'alco.policy', [text('status', 'Status'), text('area', 'Area'), text('measure', 'Measure'), text('actual', 'Actual'), text('policy', 'Policy')], lines.map((l) => ({ status: l.status, area: l.area, measure: l.measure, actual: l.actual, policy: l.policy })), `Every board limit at the ${new Date(`${a.asOf}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })} build, breaches first. Rate risk and liquidity are DI’s estimates; the ALM vendor’s model is the one of record.`),
+            lines.map((l) => {
+              const q = askOf(l);
+              return q ? { actions: [{ label: q === response ? 'Bring it inside' : q === room ? 'Get more room' : 'Why?', link: askLink(q) }] } : undefined;
+            }),
+          );
           return {
-            block: t('Policy compliance', 'alco.policy', [text('status', 'Status'), text('area', 'Area'), text('measure', 'Measure'), text('actual', 'Actual'), text('policy', 'Policy')], lines.map((l) => ({ status: l.status, area: l.area, measure: l.measure, actual: l.actual, policy: l.policy })), `Every board limit at the ${new Date(`${a.asOf}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })} build, breaches first. Rate risk and liquidity are DI’s estimates; the ALM vendor’s model is the one of record.`),
-            take: { headline: a.headline, action: { label: first ? 'Why is it outside policy?' : 'What drives our rate risk?', ask } },
+            block: table,
+            take: { headline: a.headline, action: { label: evBreach ? 'How do we get back inside?' : first ? 'Why is it outside policy?' : 'What drives our rate risk?', ask } },
           };
         }
         case 'alco.earnings': {

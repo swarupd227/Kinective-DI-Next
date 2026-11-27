@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { CALL_REPORT_EDITION, CR_ADJUST_REASONS, CR_RESOLUTIONS, type CrAdjustReason, type CrResolution, CAPABILITIES, CLASSES, CoreError, SEG_STAGES, USER_CLASSES, type CallReportLine, type CallReportService, stampUtc, csvCells, type FileStore, type ApiService, type CampaignService, type EngagementService, type GeographyService, type CollectionsService, type WatchedLoan, type OperationsService, type SegService } from '@dinext/di-core';
 import { money } from './pipelineAgent.ts';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import type { Block } from '@dinext/block-schemas';
 import { newBlockId } from './answer.ts';
 
@@ -97,7 +97,20 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
           need(ctx);
           const c = await ops.checks(a.failed_only);
           const failed = c.items.filter((x) => !x.passed);
-          return { text: c.failed ? `**${c.failed} of ${c.total} checks failed**${a.failed_only ? `: ${failed.map((x) => `${x.name} in ${x.domain} (${x.rowsFailed.toLocaleString('en-US')} rows)`).join(', ')}` : ''}.` : `All ${c.total} checks passed.`, blocks: c.items.length ? [moduleTable(spec, 'Data quality checks', ctx.runId, 'dq.status_report', [{ field: 'domain', headerName: 'Domain', type: 'text' }, { field: 'dimension', headerName: 'Dimension', type: 'text' }, { field: 'name', headerName: 'Check', type: 'text' }, { field: 'result', headerName: 'Result', type: 'text' }], c.items.map((x) => ({ domain: x.domain, dimension: x.dimension, name: x.name, result: x.passed ? 'Passed' : `Failed, ${x.rowsFailed} rows` })))] : [] };
+          // A failed check gets an owner (P1): a task for the platform administrator to fix the rows,
+          // or for the person asking when that is them.
+          const admin = failed.length ? (await ops.users()).find((u) => u.userClass === 'Administrator' && u.status === 'Active') ?? null : null;
+          const raise = (x: (typeof failed)[number]) => {
+            const what = `fix the ${x.rowsFailed.toLocaleString('en-US')} ${x.domain} rows failing the check “${x.name}”`;
+            return admin && admin.name !== ctx.user.name ? { label: `Raise with ${admin.name.split(' ')[0]}`, ask: `Create a task for ${admin.name} to ${what}` } : { label: 'Make it a to-do', ask: `Create a task to ${what}` };
+          };
+          const table = moduleTable(spec, 'Data quality checks', ctx.runId, 'dq.status_report', [{ field: 'domain', headerName: 'Domain', type: 'text' }, { field: 'dimension', headerName: 'Dimension', type: 'text' }, { field: 'name', headerName: 'Check', type: 'text' }, { field: 'result', headerName: 'Result', type: 'text' }], c.items.map((x) => ({ domain: x.domain, dimension: x.dimension, name: x.name, result: x.passed ? 'Passed' : `Failed, ${x.rowsFailed} rows` })));
+          const withOwners = withRowActions(table, c.items.map((x) => (x.passed ? undefined : { actions: [{ label: raise(x).label, link: askLink(raise(x).ask) }] })));
+          return {
+            text: c.failed ? `**${c.failed} of ${c.total} checks failed**${a.failed_only ? `: ${failed.map((x) => `${x.name} in ${x.domain} (${x.rowsFailed.toLocaleString('en-US')} rows)`).join(', ')}` : ''}.${admin ? ` Each failed check can go to ${admin.name === ctx.user.name ? 'your to-dos' : admin.name} as a task from the list.` : ''}` : `All ${c.total} checks passed.`,
+            blocks: c.items.length ? [withOwners] : [],
+            ...(failed[0] ? { suggestions: [raise(failed[0]).ask] } : {}),
+          };
         },
       },
       {

@@ -137,11 +137,70 @@ export class DelinquencyService {
     return pairs.filter((p) => p.balance >= 1_000_000).sort((a, b) => b.ratio60 - a.ratio60).slice(0, limit);
   }
 
+  /**
+   * Underwriting or collections (D2): of the loans 60+ days past due at the latest month-end, those that
+   * reached 60 days in the last quarter against those already there three months before, with who made
+   * the new ones (officer, channel, year made) and their credit score at origination against the book's.
+   * New loans going bad points to underwriting; older ones not curing, to collections.
+   */
+  async newVsOlder(scope: DqScope & { branch?: string; category?: string } = {}) {
+    const [m] = await rows<{ last: unknown }>(this.pool, 'SELECT MAX(month_end) AS last FROM hist_loan_account_month');
+    if (!m?.last) return null;
+    const last = day(m.last);
+    const prior = new Date(Date.UTC(Number(last.slice(0, 4)), Number(last.slice(5, 7)) - 3, 0)).toISOString().slice(0, 10);
+    const w = await this.where(scope, 'l');
+    const params: unknown[] = [prior, last];
+    let extra = '';
+    if (scope.branch) {
+      extra += ' AND loc.name = ?';
+      params.push(scope.branch);
+    }
+    if (scope.category) {
+      extra += ' AND l.loan_category = ?';
+      params.push(scope.category);
+    }
+    const LATE60 = "('60–89 days','90–179 days','180–359 days','360+ days')";
+    const found = await rows<Record<string, unknown>>(
+      this.pool,
+      `SELECT l.loan_id, l.loan_category, l.is_indirect, YEAR(l.open_date) AS made, l.credit_score, h.balance, p0.delinquency_status AS before_status, e.display_name AS officer
+         FROM hist_loan_account_month h JOIN cdm_loan l ON l.loan_id = h.loan_id JOIN cdm_location loc ON loc.int_id = l.branch_id
+         LEFT JOIN hist_loan_account_month p0 ON p0.loan_id = h.loan_id AND p0.month_end = ?
+         LEFT JOIN cdm_employee e ON e.employee_id = l.officer_id
+        WHERE h.month_end = ? AND h.delinquency_status IN ${LATE60}${w.sql}${extra}`,
+      params,
+    );
+    const isNew = (r: Record<string, unknown>) => !r.before_status || !(LATE60.includes(`'${String(r.before_status)}'`));
+    const sum = (rs: Record<string, unknown>[]) => ({ count: rs.length, balance: rs.reduce((s, r) => s + Number(r.balance), 0) });
+    const fresh = found.filter(isNew);
+    const older = found.filter((r) => !isNew(r));
+    const by = (rs: Record<string, unknown>[], key: (r: Record<string, unknown>) => string) => [...rs.reduce((acc, r) => acc.set(key(r), [...(acc.get(key(r)) ?? []), r]), new Map<string, Record<string, unknown>[]>())].map(([k, v]) => ({ key: k, ...sum(v) })).sort((a, b) => b.balance - a.balance);
+    const avgScore = (rs: Record<string, unknown>[]) => {
+      const s = rs.map((r) => Number(r.credit_score)).filter((x) => x > 0);
+      return s.length ? Math.round(s.reduce((a, b) => a + b, 0) / s.length) : null;
+    };
+    const [book] = await rows<{ s: unknown }>(this.pool, `SELECT AVG(NULLIF(l.credit_score, 0)) AS s FROM cdm_loan l JOIN cdm_location loc ON loc.int_id = l.branch_id WHERE l.close_date IS NULL AND l.charge_off_date IS NULL${w.sql}${scope.branch ? ' AND loc.name = ?' : ''}${scope.category ? ' AND l.loan_category = ?' : ''}`, [...(scope.branch ? [scope.branch] : []), ...(scope.category ? [scope.category] : [])]);
+    return {
+      month: last,
+      priorMonth: prior,
+      fresh: { ...sum(fresh), avgScore: avgScore(fresh) },
+      older: { ...sum(older), avgScore: avgScore(older) },
+      bookScore: book?.s ? Math.round(Number(book.s)) : null,
+      byOfficer: by(fresh, (r) => (r.officer as string | null) ?? 'No officer on file'),
+      byChannel: by(fresh, (r) => (Number(r.is_indirect) ? 'Indirect' : 'Direct')),
+      byYear: by(fresh, (r) => String(r.made ?? '—')),
+      byCategory: by(fresh, (r) => r.loan_category as string),
+    };
+  }
+
   /** The largest delinquent loans today, to work: borrower, product, branch, days and balance. */
-  async loans(scope: DqScope & { minDays?: number; category?: string; branch?: string; limit?: number } = {}) {
+  async loans(scope: DqScope & { minDays?: number; category?: string; branch?: string; loanIds?: number[]; limit?: number } = {}) {
     const w = await this.where(scope, 'l');
     const params: unknown[] = [scope.minDays ?? 60];
     let extra = '';
+    if (scope.loanIds?.length) {
+      extra += ' AND l.loan_id IN (?)';
+      params.push(scope.loanIds);
+    }
     if (scope.category) {
       extra += ' AND l.loan_category = ?';
       params.push(scope.category);

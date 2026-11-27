@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { CoreError, checklistFrom, type FileStore, type OnbChecklist, type OnboardingDeskService, type OnboardingService, type TouchPoint } from '@dinext/di-core';
 import { onboardingDeskPlan, onboardingDeskTools } from './onboardingDesk.ts';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const need = (ctx: ModuleContext) => {
   if (!ctx.modules.includes('onboarding')) throw new CoreError('NO_ACCESS', 'Onboarding isn’t part of your DI access.');
@@ -140,7 +140,25 @@ export function onboardingModule(onboarding: OnboardingService, desk?: Onboardin
           if (!f.count) return { text: a.overdue_only ? 'No touch points are overdue.' : 'Nothing is due in the next week.' };
           const missed = !f.missed ? '' : f.missed === f.overdue ? `${f.overdue === 1 ? 'It’s' : 'All are'} past the 7-day mark, so ${f.overdue === 1 ? 'it counts' : 'they count'} as missed. ` : `${f.missed} of the overdue ${f.missed === 1 ? 'is' : 'are'} past the 7-day mark and counted as missed. `;
           const first = f.items[0]!;
-          return { text: `**${f.count} ${f.count === 1 ? 'touch point' : 'touch points'}** ${a.overdue_only ? (f.count === 1 ? 'is overdue' : 'are overdue') : `to work, ${f.overdue} overdue`}. ${missed}Start with **${first.member}**, ${first.touch.toLowerCase()}. ${talkingPoint(first)}`, blocks: [list(ctx, a.overdue_only ? 'Overdue touch points' : 'Touch points', f.items, f.asOf)], suggestions: [`Mark the ${first.member} ${first.touch.toLowerCase()} done`] };
+          // Each row can be worked where it is (M2): done, snoozed, or given to whoever at the branch has the fewest.
+          const shown = f.items.slice(0, 25);
+          const takers = new Map<string, { name: string } | null>();
+          for (const t of shown) {
+            const key = `${t.branch}|${t.assigneeId ?? ''}`;
+            if (!takers.has(key)) takers.set(key, await onboarding.lightestColleague(t.branch, t.assigneeId).catch(() => null));
+          }
+          const rowActions = shown.map((t) => {
+            const to = takers.get(`${t.branch}|${t.assigneeId ?? ''}`);
+            const label = to ? (`Reassign to ${to.name}`.length <= 30 ? `Reassign to ${to.name}` : `Reassign to ${to.name.split(' ')[0]}`) : '';
+            return {
+              actions: [
+                { label: 'Mark done', link: askLink(`Mark the ${t.member} touch point done`) },
+                { label: 'Snooze 2 days', link: askLink(`Snooze the ${t.member} touch point 2 days`) },
+                ...(to ? [{ label, link: askLink(`Reassign the ${t.member} touch point to ${to.name}`) }] : []),
+              ],
+            };
+          });
+          return { text: `**${f.count} ${f.count === 1 ? 'touch point' : 'touch points'}** ${a.overdue_only ? (f.count === 1 ? 'is overdue' : 'are overdue') : `to work, ${f.overdue} overdue`}. ${missed}Start with **${first.member}**, ${first.touch.toLowerCase()}. ${talkingPoint(first)} Each row can be marked done, snoozed or reassigned from the list.`, blocks: [withRowActions(list(ctx, a.overdue_only ? 'Overdue touch points' : 'Touch points', f.items, f.asOf), rowActions)], suggestions: [`Mark the ${first.member} touch point done`] };
         },
       },
       {

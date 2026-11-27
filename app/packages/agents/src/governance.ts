@@ -5,7 +5,7 @@ import type { AuditLogPage, AuditRunTrace, LineageGraphBlock } from '@dinext/blo
 import { CoreError, type ConceptView, type GovernanceService, type LineageService, type OntologyService, type UsageGroup } from '@dinext/di-core';
 import { ontology } from '@dinext/ontology';
 import { newBlockId } from './answer.ts';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import { WORDS_REQUEST, wordsPlan, wordsTools, type WordsDeps } from './words.ts';
 
 const clean = (t: string) => t.trim().replace(/[.!?]+$/, '').replace(/’/g, "'");
@@ -490,7 +490,9 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
           }
           const what = a.risk ? `${a.risk}-risk ` : '';
           if (!list.length) return { text: `No ${what}approvals were decided in ${monthLabel(shown)}.` };
-          return { text: `**${plural(list.length, `${what}approval`)}** decided in ${monthLabel(shown)}.`, blocks: [moduleTable(spec, 'Approvals through agents', ctx.runId, 'audit.approvals.list', [{ field: 'summary', headerName: 'Change', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }, { field: 'by', headerName: 'Decided by', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }, { field: 'at', headerName: 'When', type: 'text' }, { field: 'runId', headerName: 'Run', type: 'text' }], list)], suggestions: [`Open the trace for run ${list[0]!.runId}`] };
+          // Each decision opens the run behind it: the question, the tools called and what changed (T2).
+          const table = withRowActions(moduleTable(spec, 'Approvals through agents', ctx.runId, 'audit.approvals.list', [{ field: 'summary', headerName: 'Change', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }, { field: 'by', headerName: 'Decided by', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }, { field: 'at', headerName: 'When', type: 'text' }, { field: 'runId', headerName: 'Run', type: 'text' }], list), list.map((x) => (x.runId ? { link: `/audit/runs/${encodeURIComponent(String(x.runId))}` } : undefined)));
+          return { text: `**${plural(list.length, `${what}approval`)}** decided in ${monthLabel(shown)}. Open one to see the run behind it.`, blocks: [table], suggestions: [`Open the trace for run ${list[0]!.runId}`] };
         },
       },
       {

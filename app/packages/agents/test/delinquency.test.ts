@@ -1,6 +1,7 @@
 // Delinquency in depth: the questions it answers, and the history behaving like a real loan book.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DelinquencyService } from '@dinext/di-core';
+import { CollectionsService, DelinquencyService, OperationsService } from '@dinext/di-core';
+import type { TableBlock } from '@dinext/block-schemas';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { delinquencyModule } from '../src/delinquency.ts';
 
@@ -16,6 +17,20 @@ describe('delinquency questions', () => {
     expect(plan('What is our net charge-off ratio?')).toEqual({ tool: 'dq_losses', args: {} });
     expect(plan('What is our NPL ratio?')).toEqual({ tool: 'dq_losses', args: {} });
     expect(plan('Show delinquency by aging bucket for HELOC')).toEqual({ tool: 'dq_aging', args: { category: 'HELOC' } });
+  });
+
+  it('hands late loans to the collections team, by segment or one at a time (D1)', () => {
+    expect(plan('Assign the 60+ Auto loans at Eastgate to collections')).toEqual({ tool: 'dq_assign', args: { min_days: 60, category: 'Auto', branch: 'Eastgate' } });
+    expect(plan('Assign loan 1234 to collections')).toEqual({ tool: 'dq_assign', args: { loan_ids: [1234], min_days: 60 } });
+    expect(plan('Assign the 60+ loans at Eastgate to collections')).toEqual({ tool: 'dq_assign', args: { min_days: 60, branch: 'Eastgate' } });
+    expect(plan('Show the largest delinquent Mortgage loans at Eastgate')).toEqual({ tool: 'dq_loans', args: { min_days: 60, category: 'Mortgage', branch: 'Eastgate' } });
+    expect(spec.request.test('Assign the 60+ loans at Eastgate to collections')).toBe(true);
+  });
+
+  it('asks whether late loans are new or older, underwriting or collections (D2)', () => {
+    expect(plan('Is the 60+ delinquency at Eastgate new loans or older ones?')).toEqual({ tool: 'dq_new_vs_older', args: { branch: 'Eastgate' } });
+    expect(plan('Is our 60+ delinquency new loans or older ones?')).toEqual({ tool: 'dq_new_vs_older', args: {} });
+    expect(spec.request.test('Is it an underwriting or collections problem?')).toBe(true);
   });
 
   it('leaves the ratio and its lineage to Analytics', () => {
@@ -58,6 +73,39 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     expect(row('30–59 days')['Current']).toBeGreaterThan(20);
     expect(row('60–89 days')['90–179 days']).toBeGreaterThan(35);
     for (const x of r.matrix) expect(Object.values(x.to).reduce((s, v) => s + v, 0)).toBeCloseTo(100, 0);
+  });
+
+  it('turns the late loans into a worklist: each opens the member, and one approval sends them to collections (D1)', async () => {
+    const svc = new DelinquencyService(pool);
+    const spec = delinquencyModule(svc, { collections: new CollectionsService(pool), people: new OperationsService(pool), memberLink: (id) => `/members/tok${id}` });
+    const ctx = { user: { id: 'u_dana', name: 'Dana Lee' }, modules: ['delinquency', 'collections', 'records-members'], runId: 'R-dq', threadId: 't' };
+    const tool = (n: string) => spec.tools.find((t) => t.name === n)!;
+    const shown = (await tool('dq_loans').run({ min_days: 60, branch: 'Eastgate', limit: 20 } as never, ctx as never)) as { text: string; blocks: TableBlock[]; suggestions: string[] };
+    const table = shown.blocks[0]!;
+    expect(table.data.rowActions?.length).toBe(table.data.rows!.length);
+    expect(table.data.rowActions![0]!.link).toMatch(/^\/members\/tok\d+$/);
+    expect(table.data.rowActions![0]!.actions![0]).toMatchObject({ label: 'Assign to collections', link: expect.stringMatching(/^\/c\/new\?q=Assign%20loan%20\d+%20to%20collections$/) });
+    expect(shown.suggestions).toEqual(['Assign the 60+ loans at Eastgate to collections']);
+    // Without collections access the rows still open the member, but offer no assignment.
+    const reader = (await tool('dq_loans').run({ min_days: 60, branch: 'Eastgate', limit: 5 } as never, { ...ctx, modules: ['delinquency', 'records-members'] } as never)) as { blocks: TableBlock[]; suggestions: string[] };
+    expect(reader.blocks[0]!.data.rowActions![0]!.actions).toBeUndefined();
+    expect(reader.suggestions).toEqual([]);
+    const draft = (await tool('dq_assign').run({ min_days: 60, branch: 'Eastgate' } as never, ctx as never)) as { change: { summary: string; records: number; risk: string; apply: { loanIds: number[]; branches: string[] } } };
+    expect(draft.change.summary).toMatch(/^Send \d+ loans at Eastgate to the collections team$/);
+    expect(draft.change.risk).toBe('medium');
+    expect(draft.change.apply.branches).toEqual(['Eastgate']);
+    expect(draft.change.records).toBe(draft.change.apply.loanIds.length);
+    await expect(tool('dq_assign').run({ min_days: 60, branch: 'Eastgate' } as never, { ...ctx, modules: ['delinquency'] } as never)).rejects.toThrow(/collections team isn’t part of your DI access/);
+  });
+
+  it('splits 60+ into loans newly late and those already late, by who made them (D2)', async () => {
+    const svc = new DelinquencyService(pool);
+    const r = (await svc.newVsOlder({ branch: 'Eastgate' }))!;
+    expect(r.fresh.count + r.older.count).toBeGreaterThan(0);
+    expect(r.byOfficer.reduce((s, o) => s + o.count, 0)).toBe(r.fresh.count);
+    const out = (await delinquencyModule(svc).tools.find((t) => t.name === 'dq_new_vs_older')!.run({ branch: 'Eastgate' } as never, { user: { id: 'u', name: 'Dana Lee' }, modules: ['delinquency'], runId: 'R-nv', threadId: 't' } as never)) as { text: string };
+    expect(out.text).toMatch(/^Of \*\*\$[\d.]+[MK]\*\* in loans at Eastgate 60\+ days past due, \*\*\$[\d.]+[MK]\*\* \(\d+%, \d+ loans\) reached 60 days since June/);
+    expect(out.text).toMatch(/points to \*\*(underwriting|collections)\*\*/);
   });
 
   it('keeps a branch to its own loans', async () => {

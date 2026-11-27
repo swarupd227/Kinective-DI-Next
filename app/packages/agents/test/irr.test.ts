@@ -35,6 +35,15 @@ describe('the rate shock in a question', () => {
     // Book value and bond losses stay with their own agents.
     expect(spec.request.test('What are our unrealized losses on securities?')).toBe(false);
   });
+
+  it('hears how to get back inside a limit, or more room under it (E1)', () => {
+    const spec = irrModule({} as IrrService);
+    const plan = (t: string) => spec.plan!(t, {} as never);
+    for (const q of ['How do we get EVE back inside its limit?', 'How do we get more room under the EVE limit?', 'How do we get NEV back inside its limit?']) {
+      expect(spec.request.test(q), q).toBe(true);
+      expect(plan(q)).toEqual({ tool: 'irr_breach_response', args: {} });
+    }
+  });
 });
 
 describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s EVE and NII sensitivity', () => {
@@ -78,6 +87,20 @@ describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s E
       expect(sum.text).toMatch(/economic value of equity \(EVE\)/);
       expect(sum.text).not.toMatch(/NEV ratio/);
       expect(sum.blocks).toHaveLength(2);
+
+      // +400 bp uses most of its EVE limit, so DI sizes three moves with the same model to win back room (E1).
+      const room = (await svc.breachResponse())!;
+      expect(room).toMatchObject({ ev: 'EVE', breached: false, shockBp: 400, limitPct: 35 });
+      expect(room.options.map((o) => o.id)).toEqual(['sell_fixed', 'term_funding', 'shorten_investments']);
+      for (const o of room.options.filter((x) => x.reaches)) {
+        expect(o.evPct).toBeGreaterThanOrEqual(room.targetPct);
+        expect(o.evPct).toBeLessThan(room.targetPct + 1);
+      }
+      const shown = (await tool('irr_breach_response').run({} as never, ctx)) as { text: string; blocks: { title: string; data: { rowActions?: { actions?: { label: string; link: string }[] }[] } }[] };
+      expect(shown.text).toMatch(/^EVE at \+400 bp is \*\*−31\.\d%\*\*, inside its −35% limit but using \d+% of it\./);
+      expect(shown.text).toMatch(/the choice is the ALCO’s\.$/);
+      expect(shown.blocks[0]!.title).toBe('More room under the EVE limit at +400 bp');
+      expect(shown.blocks[0]!.data.rowActions![0]!.actions![0]!.link).toMatch(/^\/c\/new\?q=Create%20a%20task%20to%20propose%20to%20ALCO/);
     } finally {
       await pool.end();
     }

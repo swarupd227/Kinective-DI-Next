@@ -45,6 +45,8 @@ export interface TodayItem {
   amount?: number;
   /** Days past the threshold, or past the due date. */
   past?: number;
+  /** Next steps on the card itself (M3, F3): each a request to DI. */
+  actions?: { label: string; ask: string }[];
 }
 
 export interface TodayPlan {
@@ -79,6 +81,10 @@ function applicationItem(a: PipelineApplication, own: boolean): TodayItem {
     lead: money(a.amount),
     amount: a.amount,
     past: over,
+    // The card says who has it and what it waits on; its buttons chase it.
+    actions: own
+      ? [{ label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }, { label: 'Create a follow-up', ask: `Create a follow-up task for application #${a.applicationId}` }]
+      : [...(a.owner ? [{ label: `Follow up with ${a.owner.name.split(' ')[0]}`.slice(0, 30), ask: `Create a follow-up task for application #${a.applicationId}` }] : []), { label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }],
   };
 }
 
@@ -137,7 +143,7 @@ export async function buildToday(who: TodayWho, gateway: ToolGateway, now = Date
   const found30 = maturing?.ok ? maturing.maturing?.found : undefined;
   if (found30?.count) {
     const ask = 'Which certificates mature in the next 30 days and are at risk?';
-    items.push({ id: 'certificates', kind: 'certificates', title: `${found30.count} ${found30.count === 1 ? 'certificate' : 'certificates'} at risk`, why: `${money(found30.dollars)} maturing in the next 30 days, and ${found30.count === 1 ? 'it looks' : 'they look'} likely to leave.`, badge: 'At risk', link: `/c/new?q=${encodeURIComponent(ask)}`, ask, weight: 90 });
+    items.push({ id: 'certificates', kind: 'certificates', title: `${found30.count} ${found30.count === 1 ? 'certificate' : 'certificates'} at risk`, why: `${money(found30.dollars)} maturing in the next 30 days, and ${found30.count === 1 ? 'it looks' : 'they look'} likely to leave.`, badge: 'At risk', link: `/c/new?q=${encodeURIComponent(ask)}`, ask, weight: 90, actions: [{ label: 'Create retention calls', ask: `Create retention calls for the ${found30.count === 1 ? 'at-risk certificate' : `${found30.count} at-risk certificates`} maturing in the next 30 days` }, { label: 'See who', ask }] });
   }
   for (const w of (await who.moreWork?.()) ?? []) items.push({ ...w, kind: 'module', link: `/c/new?q=${encodeURIComponent(w.ask)}` });
   items.sort((a, b) => b.weight - a.weight);
@@ -186,7 +192,7 @@ export function todayList(p: TodayPlan, runId: string, opts: { startsWork?: bool
     ...(opts.label ? { output: { label: opts.label } } : {}),
     data: {
       layout: 'list',
-      items: p.items.map((i) => ({ id: i.id, title: i.title, subtitle: i.why, lead: i.lead ?? leadOf(i.why, i.title), link: opts.startsWork ? `/c/new?q=${encodeURIComponent(i.ask)}` : i.link, badge: { label: i.badge, tone: i.kind === 'payouts' || i.kind === 'certificates' || i.kind === 'module' ? ('warning' as const) : ('danger' as const) } })),
+      items: p.items.map((i) => ({ id: i.id, title: i.title, subtitle: i.why, lead: i.lead ?? leadOf(i.why, i.title), link: opts.startsWork ? `/c/new?q=${encodeURIComponent(i.ask)}` : i.link, badge: { label: i.badge, tone: i.kind === 'payouts' || i.kind === 'certificates' || i.kind === 'module' ? ('warning' as const) : ('danger' as const) }, ...(i.actions?.length ? { actions: i.actions.slice(0, 3).map((a) => ({ label: a.label.slice(0, 30), link: `/c/new?q=${encodeURIComponent(a.ask)}` })) } : {}) })),
     },
   };
 }

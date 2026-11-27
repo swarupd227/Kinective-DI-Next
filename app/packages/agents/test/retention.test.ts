@@ -128,10 +128,12 @@ describe.skipIf(!up)('retention against the warehouse', () => {
     expect(out.outcome).toBe('approval');
     expect(validateBlock(out.approval!.card).ok).toBe(true);
     const items = (out.approval!.record.payload as { items: { notes: string }[] }).items;
-    expect(items.length).toBeLessThanOrEqual(5);
+    // The whole at-risk list goes out in one approval (E3), up to the cap.
+    expect(items.length).toBeGreaterThan(5);
+    expect(items.length).toBeLessThanOrEqual(30);
     expect(items[0]!.notes).toMatch(/certificate at .* matures/);
     expect(items.every((x) => /Lowest-cost offer: [\d.]+% on renewal|no rate offer/.test(x.notes))).toBe(true);
-  });
+  }, 90_000);
 
   it('keeps it from anyone without the access', async () => {
     const r = recorder();

@@ -3,7 +3,7 @@
 // every branch side by side.
 import type { Block, DiTake, TableBlock } from '@dinext/block-schemas';
 import { averagePct, type BranchLine, type BranchScorecardService, type GoalsService } from '@dinext/di-core';
-import { moduleTable } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions } from './moduleAgent.ts';
 import type { ReportAnalyses } from './report.ts';
 
 type Cols = TableBlock['data']['columns'];
@@ -83,8 +83,17 @@ export function branchAnalyses(svc: BranchScorecardService, goals: GoalsService 
         ];
         const better = (x: number, y: number) => (x > y ? 'ahead of' : 'behind');
         const headline = `${b.branch}: loans ${signed(b.loanGrowthPct)} and ${persons === 'members' ? 'shares' : 'deposits'} ${signed(b.depositGrowthPct)} on the year, ${better(b.loanGrowthPct, network.loanGrowthPct)} the network on loans. ${n0(b.accountsOpened)} accounts opened in ${all.monthLabel}, ${b.accountsPerStaff.toFixed(0)} per person against ${network.accountsPerStaff.toFixed(0)}. Attrition is ${p1(b.attritionPct)} against ${p1(network.attritionPct)}${b.onboardingOverdue ? `, and ${n0(b.onboardingOverdue)} onboarding touchpoints are overdue` : ''}.`;
+        // A measure with work behind it opens that work (M2): the overdue touch points, the late loans.
+        const opens: Record<string, string> = {
+          'Onboarding touchpoints overdue': 'Show my overdue onboarding touch points',
+          'Delinquency 60+': `Show the largest delinquent loans at ${b.branch}`,
+        };
+        const table = withRowActions(
+          moduleTable(who, `${b.branch} against the network`, runId, 'branch.scorecard', [{ field: 'measure', headerName: 'Measure', type: 'text' }, { field: 'branch', headerName: b.branch, type: 'text' }, { field: 'network', headerName: 'Network average', type: 'text' }], rows.map(([measure, branch, net]) => ({ measure, branch, network: net })), all.end),
+          rows.map(([measure]) => (opens[measure] && !(measure.startsWith('Onboarding') && !b.onboardingOverdue) ? { link: askLink(opens[measure]!) } : undefined)),
+        );
         return {
-          block: { ...moduleTable(who, `${b.branch} against the network`, runId, 'branch.scorecard', [{ field: 'measure', headerName: 'Measure', type: 'text' }, { field: 'branch', headerName: b.branch, type: 'text' }, { field: 'network', headerName: 'Network average', type: 'text' }], rows.map(([measure, branch, net]) => ({ measure, branch, network: net })), all.end), subtitle: `Balances at the ${all.monthLabel} month-end; the network is the average of every branch.` } as Block,
+          block: { ...table, subtitle: `Balances at the ${all.monthLabel} month-end; the network is the average of every branch.` } as Block,
           take: { headline, action: { label: 'Who on my team is behind?', ask: 'Who on my team is behind on goals?' } },
         };
       }

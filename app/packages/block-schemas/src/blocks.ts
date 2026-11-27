@@ -108,6 +108,27 @@ export const tableData = z.strictObject({
   rows: z.array(z.record(z.string(), cell)).max(500).optional(),
   sort: z.array(z.strictObject({ field: z.string(), dir: z.enum(['asc', 'desc']) })).optional(),
   rowCount: z.number().int().nonnegative(),
+  /**
+   * What each row opens and what can be done with it, by position in `rows`: `link` opens the record
+   * the row stands for (a loan on the member's record, an application, a GL account), and up to three
+   * actions are DI Next links, where "/c/new?q=…" hands the request to DI. A row without an entry is
+   * plain. Links are relative paths only (spec 11.4).
+   */
+  rowActions: z
+    .array(
+      z.strictObject({
+        link: z.string().regex(/^\/[^/]/).optional(),
+        actions: z.array(z.strictObject({ label: z.string().max(30), link: z.string().regex(/^\/[^/]/) })).max(3).optional(),
+      }),
+    )
+    .max(500)
+    .optional(),
+  /**
+   * What can be done with the whole list at once (F2), shown above the table: "Assign all 45 to
+   * collections", "Create retention calls for all 28". Each is a DI Next link that hands the request to
+   * DI, which prepares one approval for the batch. Links are relative paths only.
+   */
+  tableActions: z.array(z.strictObject({ label: z.string().max(48), link: z.string().regex(/^\/[^/]/) })).max(3).optional(),
 });
 
 // ---- notice -----------------------------------------------------------------------------------

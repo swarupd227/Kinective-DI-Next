@@ -315,6 +315,18 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-CMPH-003', set: 'golden', persona: 'executive', q: 'Show profit by product hierarchy and channel', agent: 'Campaigns', contains: ['in profit', 'funds transfer pricing'], approval: 'none' },
   { id: 'GQ-CMPH-004', set: 'golden', persona: 'analyst', q: 'Campaign profit for Loans › Auto by channel', agent: 'Campaigns', contains: ['Loans › Auto'], approval: 'none' },
   { id: 'GQ-ONBJ-003', set: 'golden', persona: 'branch', q: 'Which welcome letters came back?', agent: 'Onboarding', contains: ['came back undeliverable'], approval: 'none' },
+  // Wave 1 of the persona review: each report leads to an action (F1, D1, M2, E1, E3, E4).
+  { id: 'GQ-ACT-DQ1', set: 'golden', persona: 'executive', q: 'Assign the 60+ loans at Eastgate to collections', agent: 'Delinquency', contains: ['to the collections team'], approval: 'medium' },
+  { id: 'GQ-ACT-DQ2', set: 'golden', persona: 'executive', q: 'Show the loans behind 60+ delinquency at Eastgate', agent: 'Records', contains: ['send them to the collections team'], approval: 'none' },
+  { id: 'GQ-ACT-ONB', set: 'golden', persona: 'branch', q: 'Show my overdue onboarding touch points', agent: 'Onboarding', contains: ['marked done, snoozed or reassigned'], approval: 'none' },
+  { id: 'GQ-ACT-CR1', set: 'golden', persona: 'bank_cfo', q: 'Map the 3 uncategorized GL accounts to their likely items', agent: 'Call Report', contains: ['likely items'], approval: 'medium' },
+  { id: 'GQ-ACT-CR2', set: 'golden', persona: 'bank_cfo', q: 'Draft the explanations for RCON1403 and RCON5597', agent: 'Call Report', contains: ['own figures'], approval: 'low' },
+  { id: 'GQ-ACT-IRR', set: 'golden', persona: 'bank_cfo', q: 'How do we get more room under the EVE limit?', agent: 'Interest Rate Risk', contains: ['the choice is the ALCO'], approval: 'none' },
+  { id: 'GQ-ACT-RET', set: 'golden', persona: 'bank_cfo', q: 'Create retention calls for the at-risk certificates maturing in the next 30 days', agent: 'Deposit/Certificate Retention', contains: ['retention calls for the'], approval: 'medium' },
+  // Wave 2: new or older delinquency (D2), work handed to others (F4), a failed check given an owner (P1).
+  { id: 'GQ-ACT-DQ3', set: 'golden', persona: 'executive', q: 'Is the 60+ delinquency at Eastgate new loans or older ones?', agent: 'Delinquency', contains: ['reached 60 days since'], approval: 'none' },
+  { id: 'GQ-ACT-TSK', set: 'golden', persona: 'executive', q: 'Show the tasks I gave others', agent: 'To-dos', contains: [], approval: 'none' },
+  { id: 'GQ-ACT-OPS', set: 'golden', persona: 'analyst', q: 'Which checks failed?', agent: 'Operations', contains: ['as a task from the list'], approval: 'none' },
   { id: 'GQ-CAL-LINK', set: 'golden', persona: 'msr', q: 'Schedule a follow-up with Suzanne Jackson on January 12 at 10 am', agent: 'Calendar', contains: ['Follow-up with Suzanne Jackson'], approval: 'low' },
   { id: 'GQ-SALES-001', set: 'golden', persona: 'executive', q: 'Show the loan score card', agent: 'Sales Scorecards', contains: ['year-to-date minimum'], approval: 'none' },
   { id: 'GQ-SALES-002', set: 'golden', persona: 'branch', q: 'How are the sales contests going?', agent: 'Sales Scorecards', contains: ['Prize'], approval: 'none' },

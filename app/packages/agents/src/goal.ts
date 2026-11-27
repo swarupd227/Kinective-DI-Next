@@ -47,6 +47,8 @@ export interface GoalInput {
   user: { id: string; name: string; title: string };
   tenant: { name: string; institutionType: 'credit_union' | 'bank' };
   apps: string[];
+  /** The DI modules the person may use, so next steps offer only what they can do. */
+  modules?: string[];
   purviewBranches?: string[];
   canViewSql: boolean;
   /** The member chip on the message, if any. */
@@ -856,6 +858,8 @@ async function prepareForMember(who: string | undefined, work: GoalWork, input: 
   await work.say(parts.filter(Boolean).join(' '));
   const offer = topics.find((x) => x.refer);
   if (offer && input.apps.includes('referrals')) sink.suggestion(`Refer ${p.name} for ${/^[aeiou]/i.test(offer.refer!.product) ? 'an' : 'a'} ${offer.refer!.product}`);
+  // After the meeting, its outcome goes on the record with the follow-up (S1), so the next brief knows.
+  if (input.modules?.includes('interactions')) sink.suggestion(`Log my branch visit with ${p.name}: talked about ${offer ? `the ${offer.refer!.product}` : lead ? lead.headline.charAt(0).toLowerCase() + lead.headline.slice(1).replace(/[.!]$/, '') : 'their accounts'}; follow up next week`);
   memberNextSteps(p.name, input, sink);
   state.status = 'closed';
   return { ...base, outcome: 'answer' };

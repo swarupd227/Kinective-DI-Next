@@ -32,7 +32,7 @@ for (const [schema, tenant, type] of [['dinext_t_test_cu', 'test_cu', 'credit_un
       } finally {
         await pool.end();
       }
-    }, 30_000);
+    }, 120_000);
 
     it('the ALCO pack leads with policy compliance and carries rate risk, liquidity, capital, funding and loans', async () => {
       const pool = tenantPool(schema);

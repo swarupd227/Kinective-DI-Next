@@ -12,6 +12,7 @@ import type { GatewayContext, GatewayResult, GiChangeDraft, GiPayoutDraft, ToolG
 import type { ModelClient, Usage } from './model.ts';
 import { grounded } from './reportAgent.ts';
 import type { RunSink } from './sink.ts';
+import { askLink, withRowActions, withTableActions } from './moduleAgent.ts';
 
 export const GI_AGENT = 'Goals & Incentives';
 const TURN_BUDGET_MS = 90_000;
@@ -137,7 +138,14 @@ export function teamText(cards: Scorecard[]) {
 export function teamBlock(cards: Scorecard[], runId: string, behindOnly = false) {
   const shown = behindOnly ? cards.filter((c) => c.behind) : cards;
   const columns: TableBlock['data']['columns'] = [{ field: 'name', headerName: 'Name', type: 'text' }, ...(branchesIn(cards) > 1 ? [{ field: 'branch', headerName: 'Branch', type: 'text' as const }] : []), { field: 'role', headerName: 'Role', type: 'text' }, { field: 'goals', headerName: behindOnly ? 'Behind on' : 'Goals', type: 'text' }, { field: 'earned', headerName: 'Earned', type: 'currency' }];
-  return table(behindOnly ? 'Behind on goals' : 'Team scorecards', runId, 'gi.scorecard.get', columns, shown.map((c) => ({ name: c.name, branch: c.branch, role: c.role, goals: (behindOnly ? shortfalls(c) : measured(c).map((g) => `${g.name} ${g.pct}%`)).join(', ') || 'None', earned: c.total })), cards[0]?.asOf);
+  const block = table(behindOnly ? 'Behind on goals' : 'Team scorecards', runId, 'gi.scorecard.get', columns, shown.map((c) => ({ name: c.name, branch: c.branch, role: c.role, goals: (behindOnly ? shortfalls(c) : measured(c).map((g) => `${g.name} ${g.pct}%`)).join(', ') || 'None', earned: c.total })), cards[0]?.asOf);
+  // Coaching starts from the list (M1): each person opens their own coaching answer, and one approval
+  // sends a note to everyone behind.
+  const behind = shown.filter((c) => c.behind).length;
+  return withTableActions(
+    withRowActions(block, shown.map((c) => ({ link: askLink(`How is ${c.name} doing?`) }))),
+    behind ? [{ label: `Send coaching notes to the ${behind} behind`, ask: 'Tell the people who are behind' }] : [],
+  );
 }
 
 /** "$10 per sold referral, cap $150. You have 4 sold..." (spec 24.17 example dialog). */

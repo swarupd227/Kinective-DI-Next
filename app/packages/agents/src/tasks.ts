@@ -25,7 +25,7 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
     id: 'tasks',
     prefix: 'tsk',
     agent: 'To-dos',
-    request: /\bmy tasks\b|\btasks? (for )?(today|this week)\b|\bcreate a task\b|\bmark (the |my )?.+ task (as )?done\b|\bmy to-?dos?\b|\bto-?dos? (for )?(today|this week)\b|\b(create|add) a to-?do\b|\bmark (the |my )?.+ to-?do (as )?done\b|\blog \d+(\.\d+)? hours?\b|\bmy hours\b|\bhours (this|last) month\b|\bmy time\b/i,
+    request: /\btasks? I (?:gave|assigned|handed)\b|\bwaiting on (?:others|other people|my team)\b|\bwhat (?:have|did) I (?:delegate|delegated|hand(?:ed)? off)\b|\bmy tasks\b|\btasks? (for )?(today|this week)\b|\bcreate a task\b|\bmark (the |my )?.+ task (as )?done\b|\bmy to-?dos?\b|\bto-?dos? (for )?(today|this week)\b|\b(create|add) a to-?do\b|\bmark (the |my )?.+ to-?do (as )?done\b|\blog \d+(\.\d+)? hours?\b|\bmy hours\b|\bhours (this|last) month\b|\bmy time\b/i,
     noAccess,
     sources: [{ kind: 'table', label: 'To-dos', ref: 'table:tsk_task' }],
     prompt: ({ tenant, user, title }) => `You are the To-dos agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) is managing their work.
@@ -33,9 +33,20 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
 - "What are my tasks today?": tsk_list. It includes referrals, touch points and the person's own tasks.
 - "Create a task for Maria to call the three Northgate members": tsk_create with owner Maria.
 - "Mark the board pack task done: sent to Dana": tsk_complete.
+- "Show the tasks I gave others", "what's waiting on others?": tsk_delegated, open first, with what was done.
 - "Log 2 hours to the Q4 board pack project for today": time_log. "Show my hours this month": time_summary.`,
+    // Follow-through (F4): what this person handed to others stays on their day until it's done.
+    today: async (ctx) => {
+      if (!ctx.modules.includes('tasks')) return null;
+      const d = await tasks.delegated(who(ctx));
+      const first = d.open[0];
+      if (!first) return null;
+      const late = d.open.filter((i) => i.late).length;
+      return { id: 'delegated', title: `${d.open.length} ${d.open.length === 1 ? 'task' : 'tasks'} waiting on others`, why: `${first.owner}: ${first.title}${first.due ? `, due ${dayLabel(first.due)}` : ''}.${late ? ` ${late} past due.` : ''}`, badge: late ? 'Past due' : 'Waiting', ask: 'Show the tasks I gave others', weight: late ? 70 : 40 };
+    },
     plan: (text) => {
       const t = clean(text);
+      if (/\btasks? I (?:gave|assigned|handed)\b|\bwaiting on (?:others|other people|my team)\b|\bwhat (?:have|did) I (?:delegate|delegated|hand(?:ed)? off)\b/i.test(t)) return { tool: 'tsk_delegated', args: {} };
       const log = /\blog (\d+(?:\.\d+)?) hours? (?:to|on|for) (?:the )?(.+?)(?: project)?(?: for today| today| yesterday)?$/i.exec(t);
       if (log) return { tool: 'time_log', args: { hours: Number(log[1]), project: log[2]!.trim(), ...(/\byesterday\b/i.test(t) ? { date: plusDays(today(), -1) } : {}) } };
       if (/\b(my hours|hours (this|last) month|my time)\b/i.test(t)) return { tool: 'time_summary', args: {} };
@@ -55,6 +66,22 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
           const m = await tasks.mine(who(ctx), ctx);
           if (!m.items.length) return { text: 'You have nothing open.' };
           return { text: `**${m.items.length} open**${m.late ? `, ${m.late} past due` : ''}: ${m.bySource.map((s) => `${s.count} ${s.source.toLowerCase()}${s.count === 1 ? '' : 's'}`).join(', ')}. Past due counts from today; onboarding work is as of the last build, ${dayLabel(m.asOf)}.`, blocks: [moduleTable(spec, 'My tasks', ctx.runId, 'task.list', [{ field: 'title', headerName: 'Task', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }, { field: 'due', headerName: 'Due', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }], m.items.slice(0, 30).map((i) => ({ title: i.title, source: i.source, due: i.due ? dayLabel(i.due) : '—', status: i.due && i.due < m.today ? 'Past due' : i.status })))] };
+        },
+      },
+      {
+        name: 'tsk_delegated',
+        description: 'Tasks the user gave to other people: the open ones (who has each, when it is due, which are past due) and those done in the last 30 days with the owner’s note.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          need(ctx);
+          const d = await tasks.delegated(who(ctx));
+          if (!d.open.length && !d.done.length) return { text: 'You haven’t given anyone a task in the last 30 days.' };
+          const late = d.open.filter((i) => i.late);
+          const rows = [...d.open, ...d.done].map((i) => ({ title: i.title, owner: i.owner, due: i.due ? dayLabel(i.due) : '—', status: i.open ? (i.late ? 'Past due' : 'Open') : 'Done', note: i.note ?? '' }));
+          return {
+            text: `**${d.open.length} open** with others${late.length ? `, ${late.length} past due (${late.map((i) => i.owner).join(', ')})` : ''}${d.done.length ? `; ${d.done.length} done in the last 30 days` : ''}.${d.done[0]?.note ? ` Latest done: ${d.done[0].owner}, “${d.done[0].note}”.` : ''}`,
+            blocks: [moduleTable(spec, 'Tasks you gave others', ctx.runId, 'task.delegated', [{ field: 'title', headerName: 'Task', type: 'text' }, { field: 'owner', headerName: 'With', type: 'text' }, { field: 'due', headerName: 'Due', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }, { field: 'note', headerName: 'Their note', type: 'text' }], rows)],
+          };
         },
       },
       {
