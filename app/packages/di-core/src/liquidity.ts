@@ -81,6 +81,20 @@ export class LiquidityService {
       return { label, inflows: i, outflows: o, net: i - o, cumulative: running };
     });
 
+    // ---- early warning (E2): liquid assets to total assets, month by month for six months, if the funding
+    // that runs off isn't replaced and loan payments are lent out again: when it would cross the policy
+    // minimum, and the FHLB draw that holds it there.
+    const projection: { month: number; runoff: number; ratio: number; below: boolean; drawToPolicy: number }[] = [];
+    let gone = 0;
+    for (let mth = 1; mth <= 6; mth++) {
+      gone += outflow(mth - 1, mth);
+      const left = liquid - gone;
+      const size = A - gone;
+      const ratio = (left / size) * 100;
+      const min = LIQUIDITY_POLICY.liquidToAssetsMinPct / 100;
+      projection.push({ month: mth, runoff: gone, ratio, below: ratio < LIQUIDITY_POLICY.liquidToAssetsMinPct, drawToPolicy: Math.max(0, (min * size - left) / (1 - min)) });
+    }
+
     // ---- contingent funding: borrowing capacity by source ----
     const [collateral] = await rows<Record<string, number>>(this.pool, `SELECT
         SUM(CASE WHEN loan_category IN ('Mortgage') AND days_delinquent < 60 THEN balance ELSE 0 END) AS mortgage,
@@ -161,6 +175,7 @@ export class LiquidityService {
       availableToShares: (available / shares) * 100,
       ratios,
       ladder,
+      projection,
       capacity,
       stress,
       policy: LIQUIDITY_POLICY,

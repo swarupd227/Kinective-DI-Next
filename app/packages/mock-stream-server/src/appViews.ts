@@ -298,7 +298,7 @@ export function createAppViews(deps: ViewDeps) {
           { label: 'Current to 30, monthly', value: p2(c30[c30.length - 1]!.rate) },
           ...(losses ? [{ label: 'Net charge-offs to average loans', value: p2(losses.ncoRatio), detail: 'annualized' }, { label: 'Allowance coverage of 60+', value: losses.coverage !== null ? `${losses.coverage.toFixed(2)}×` : '–' }] : []),
         ],
-        prompts: ['What are our roll rates?', 'Is our 60+ delinquency new loans or older ones?', 'Show the largest delinquent loans', 'Which branches and products are worst?'],
+        prompts: ['What are our roll rates?', 'Is our 60+ delinquency new loans or older ones?', 'Who makes our below-prime loans?', 'Which branches and products are worst?'],
         blocks: [
           trendChart,
           table(`Aging at ${g.label}`, 'dq.aging', [text('bucket', 'Days past due'), { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'count', headerName: 'Loans', type: 'number' }, text('pct', 'Share of loans')], g.buckets.map((b) => ({ bucket: b.bucket, balance: Math.round(b.balance), count: b.count, pct: p2(b.pct) }))),
@@ -396,7 +396,8 @@ export function createAppViews(deps: ViewDeps) {
         lede: `Liquidity ratios, the cash-flow ladder, borrowing capacity and survival under share runoff, from the balances as of ${asOf}. Capacity is DI’s estimate at typical lendable values; the FHLB’s and the Reserve Bank’s collateral rules set the real figures.`,
         take: {
           headline: `Available liquidity is ${m(a.available)}, ${p1(a.availableToShares)} of shares: ${m(a.liquid)} on the balance sheet and ${m(a.contingent)} of borrowing capacity. ${la.value < a.policy.liquidToAssetsMinPct ? `Liquid assets are ${pctAgainst(la.value, a.policy.liquidToAssetsMinPct)} of total assets, just below the ${a.policy.liquidToAssetsMinPct}% policy.` : `Liquid assets are ${p1(la.value)} of total assets, within policy.`} A 30% share run within 30 days would be covered ${s30.coverage.toFixed(1)} times.`,
-          action: { label: 'How much could we borrow tomorrow?', ask: 'How much could we borrow tomorrow?' },
+          // Close to the liquid-assets minimum, the next step is the early warning (E2): when it would cross, and the draw that holds it.
+          action: la.value < a.policy.liquidToAssetsMinPct * 1.2 ? { label: 'When could it fall below policy?', ask: 'When could liquid assets fall below policy?' } : { label: 'How much could we borrow tomorrow?', ask: 'How much could we borrow tomorrow?' },
         },
         tiles: [
           { label: 'Liquid assets to total assets', value: pctAgainst(la.value, a.policy.liquidToAssetsMinPct), detail: `policy ${a.policy.liquidToAssetsMinPct}%+`, tone: la.value < a.policy.liquidToAssetsMinPct ? 'warning' : 'neutral' },

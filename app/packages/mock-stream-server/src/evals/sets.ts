@@ -327,6 +327,10 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-ACT-DQ3', set: 'golden', persona: 'executive', q: 'Is the 60+ delinquency at Eastgate new loans or older ones?', agent: 'Delinquency', contains: ['reached 60 days since'], approval: 'none' },
   { id: 'GQ-ACT-TSK', set: 'golden', persona: 'executive', q: 'Show the tasks I gave others', agent: 'To-dos', contains: [], approval: 'none' },
   { id: 'GQ-ACT-OPS', set: 'golden', persona: 'analyst', q: 'Which checks failed?', agent: 'Operations', contains: ['as a task from the list'], approval: 'none' },
+  { id: 'GQ-ACT-LIQ', set: 'golden', persona: 'bank_cfo', q: 'When could liquid assets fall below policy?', agent: 'Liquidity', contains: ['FHLB draw'], approval: 'none' },
+
+  { id: 'GQ-ACT-DQ4', set: 'golden', persona: 'executive', q: 'Who makes our below-prime loans?', agent: 'Delinquency', contains: ['Below-prime (under 680) loans'], approval: 'none' },
+
   { id: 'GQ-CAL-LINK', set: 'golden', persona: 'msr', q: 'Schedule a follow-up with Suzanne Jackson on January 12 at 10 am', agent: 'Calendar', contains: ['Follow-up with Suzanne Jackson'], approval: 'low' },
   { id: 'GQ-SALES-001', set: 'golden', persona: 'executive', q: 'Show the loan score card', agent: 'Sales Scorecards', contains: ['year-to-date minimum'], approval: 'none' },
   { id: 'GQ-SALES-002', set: 'golden', persona: 'branch', q: 'How are the sales contests going?', agent: 'Sales Scorecards', contains: ['Prize'], approval: 'none' },

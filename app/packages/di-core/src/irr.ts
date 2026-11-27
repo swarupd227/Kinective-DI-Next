@@ -477,7 +477,7 @@ export class IrrService {
     };
     const moves: { id: string; title: string; detail: string; move: (x: number) => Change; max: number }[] = [
       ...(fixedLoan
-        ? [{ id: 'sell_fixed', title: `Sell or stop booking ${fixedLoan.name.toLowerCase()}`, detail: `Reduce ${fixedLoan.name.toLowerCase()} (${(fixedLoan.rate * 100).toFixed(2)}%, fixed) by selling loans or selling new production; the proceeds sit in cash. Gains or losses on a sale aren’t included.`, max: fixedLoan.balance * 0.5, move: (x: number): Change => (ps) => withCash(ps.map((p) => (p.name === fixedLoan.name ? scalePosition(p, (p.balance - x) / p.balance) : p)), x) }]
+        ? [{ id: 'sell_fixed', title: `Sell or stop booking ${fixedLoan.name.toLowerCase()}`, detail: `Reduce ${fixedLoan.name.toLowerCase()} (${(fixedLoan.rate * 100).toFixed(2)}%, fixed) by selling loans or booking fewer new ones; the proceeds sit in cash. Gains or losses on a sale aren’t included.`, max: fixedLoan.balance * 0.5, move: (x: number): Change => (ps) => withCash(ps.map((p) => (p.name === fixedLoan.name ? scalePosition(p, (p.balance - x) / p.balance) : p)), x) }]
         : []),
       { id: 'term_funding', title: 'Add five-year fixed funding', detail: `Borrow five-year fixed FHLB advances at about ${(advanceRate * 100).toFixed(2)}%, held in cash: fixed funding gains value as rates rise, offsetting the assets.`, max: totalAssets * 0.15, move: (x: number): Change => (ps) => [...withCash(ps, x), advance(x)] },
       ...(invest

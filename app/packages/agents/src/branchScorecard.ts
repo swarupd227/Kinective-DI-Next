@@ -87,6 +87,10 @@ export function branchAnalyses(svc: BranchScorecardService, goals: GoalsService 
         const opens: Record<string, string> = {
           'Onboarding touchpoints overdue': 'Show my overdue onboarding touch points',
           'Delinquency 60+': `Show the largest delinquent loans at ${b.branch}`,
+          // M4: losing people opens those likely to leave next, with follow-ups one approval away.
+          'Attrition, 12 months': `Find ${persons} at risk of leaving at ${b.branch} and draft follow-ups`,
+          [`${Persons} who left, ${all.monthLabel}`]: `Why are ${persons} leaving?`,
+          'Referrals sold this period': 'Show my team’s overdue referrals',
         };
         const table = withRowActions(
           moduleTable(who, `${b.branch} against the network`, runId, 'branch.scorecard', [{ field: 'measure', headerName: 'Measure', type: 'text' }, { field: 'branch', headerName: b.branch, type: 'text' }, { field: 'network', headerName: 'Network average', type: 'text' }], rows.map(([measure, branch, net]) => ({ measure, branch, network: net })), all.end),

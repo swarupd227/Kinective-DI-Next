@@ -2,7 +2,10 @@
 // source and survival under share runoff. Read-only, and honest that capacity is DI's estimate.
 import { z } from 'zod';
 import { CoreError, pctAgainst, type BalanceHistoryService, type CollateralService, type FundingRiskService, type LiquidityService } from '@dinext/di-core';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { moduleTable, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+
+/** "When could liquid assets fall below policy?", "liquidity early warning" (E2). */
+export const EARLY_WARNING = /\bearly warning\b[^.?!]*\bliquid|\bliquid\w*\b[^.?!]*\bearly warning\b|\b(?:when|could|will|would)\b[^.?!]*\bliquid assets?\b[^.?!]*\b(?:fall|drop|go|dip)\b[^.?!]*\b(?:below|under)\b|\bliquid assets?\b[^.?!]*\b(?:next|coming) (?:six|6|three|3) months\b/i;
 
 const NO_ACCESS = 'Liquidity isn’t part of your DI access. It is for the finance team and executives.';
 const guard = (ctx: ModuleContext) => {
@@ -75,6 +78,7 @@ export function liquidityModule(liq: LiquidityService, funding?: FundingRiskServ
     prompt: ({ tenant, user, title }) => `You are the Liquidity agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) manages liquidity for the ALCO and the contingency funding plan. DI estimates on-balance-sheet liquidity, a 30/90/180/365-day cash-flow ladder, borrowing capacity (FHLB, the Federal Reserve discount window, unpledged securities, the corporate or correspondent line) and survival under share runoff. Capacity uses typical lendable values; the FHLB's and Reserve Bank's own collateral rules set the real figures, so say it is an estimate unless the tool's answer already does.
 
 - "How is our liquidity?", "are we within policy?": liq_summary.
+- "When could liquid assets fall below policy?", "liquidity early warning": liq_early_warning.
 - "How much could we borrow tomorrow?", "what's our FHLB capacity?": liq_capacity.
 - "How much of our collateral is eligible for the FHLB?", "which loans can't be pledged?", "show our loan participations": liq_collateral.
 - "Who moved the most money out last month?", "where did our deposits go last quarter?": liq_outflows with months (1, or 3 for a quarter).
@@ -88,6 +92,7 @@ export function liquidityModule(liq: LiquidityService, funding?: FundingRiskServ
 - You only read, and give no investment advice.`,
     plan: (text) => {
       const t = text.toLowerCase();
+      if (EARLY_WARNING.test(text)) return { tool: 'liq_early_warning', args: {} };
       // Who moved money out, member by member, before the runoff test takes "outflow".
       if (OUTFLOW_REQUEST.test(text)) return { tool: 'liq_outflows', args: { months: /\bquarter\b|\b(?:3|three) months\b|\b90 days\b/.test(t) ? 3 : 1 } };
       // After SVB, a bank's board asks about the run, selling at a loss, and the LCR and NSFR.
@@ -120,6 +125,34 @@ export function liquidityModule(liq: LiquidityService, funding?: FundingRiskServ
       return { tool: 'liq_summary', args: {} };
     },
     tools: [
+      {
+        name: 'liq_early_warning',
+        description: 'Liquid assets to total assets month by month for six months, if the funding that runs off (non-maturity balances at their decay rates, certificates that don’t renew) isn’t replaced and loan payments are lent out again: the month it would cross the policy minimum, and the FHLB draw that holds it at policy, against capacity.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const a = await liq.analysis();
+          const min = a.policy.liquidToAssetsMinPct;
+          const now = a.ratios[0]!.value;
+          const cross = a.projection.find((p) => p.below);
+          const fhlb = a.capacity[0]!;
+          const word = funding ? 'deposits' : 'shares';
+          const lead = cross
+            ? `Liquid assets are ${pctAgainst(now, min)} of total assets today. If the ${word} that run off aren’t replaced and loan payments are lent out again, they’d fall below the ${min}% minimum in **month ${cross.month}** (${pctAgainst(cross.ratio, min)}), after ${m(cross.runoff)} has left. Holding it at ${min}% then takes an FHLB draw of about **${m(cross.drawToPolicy)}**, against ${m(fhlb.available)} of FHLB capacity available.`
+            : `Liquid assets are ${pctAgainst(now, min)} of total assets today and stay above the ${min}% minimum for the next six months, even if the ${word} that run off aren’t replaced (the lowest is ${pctAgainst(Math.min(...a.projection.map((p) => p.ratio)), min)}).`;
+          const steps = cross ? [{ label: 'Plan the FHLB draw', ask: `Create a task to arrange an FHLB advance of about ${m(cross.drawToPolicy)} before month ${cross.month}` }] : [];
+          return {
+            text: `${lead} Certificates that don’t renew are part of that runoff, and retention calls are the step DI can prepare now. These are DI’s estimates on today’s balances.`,
+            blocks: [
+              withTableActions(
+                moduleTable(spec, 'Liquid assets to total assets, the next six months', ctx.runId, 'liq.early_warning', [{ field: 'month', headerName: 'Month', type: 'text' }, { field: 'runoff', headerName: 'Funding gone, cumulative', type: 'currency' }, { field: 'ratio', headerName: 'Liquid to total assets', type: 'text' }, { field: 'state', headerName: `Against ${min}%`, type: 'text' }, { field: 'draw', headerName: 'FHLB draw to hold policy', type: 'currency' }], a.projection.map((p) => ({ month: `Month ${p.month}`, runoff: Math.round(p.runoff), ratio: pctAgainst(p.ratio, min), state: p.below ? 'Below' : 'Within', draw: Math.round(p.drawToPolicy) }))),
+                steps,
+              ),
+            ],
+            suggestions: [`Create retention calls for the at-risk certificates maturing in the next 30 days`, 'How much could we borrow tomorrow?'],
+          };
+        },
+      },
       {
         name: 'liq_summary',
         description: 'On-balance-sheet liquidity ratios against policy, total available liquidity (liquid assets plus borrowing capacity) as a share of shares, and survival under share runoff.',

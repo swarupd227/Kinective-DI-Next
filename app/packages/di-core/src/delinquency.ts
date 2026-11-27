@@ -192,6 +192,34 @@ export class DelinquencyService {
     };
   }
 
+  /**
+   * Credit quality by who made the loans (D4): open loans in a score band (below prime, under 680, by
+   * default), by originating officer and by channel, with each one's 60+ rate against the band's.
+   */
+  async byOriginator(scope: DqScope & { minScore?: number; maxScore?: number } = {}) {
+    const w = await this.where(scope, 'l');
+    const lo = scope.minScore ?? 300;
+    const hi = scope.maxScore ?? 679;
+    const found = await rows<Record<string, unknown>>(
+      this.pool,
+      `SELECT COALESCE(e.display_name, 'No officer on file') AS officer, l.is_indirect, COUNT(*) AS n, SUM(l.balance) AS bal, SUM(CASE WHEN l.days_delinquent >= 60 THEN l.balance ELSE 0 END) AS d60
+         FROM cdm_loan l LEFT JOIN cdm_employee e ON e.employee_id = l.officer_id
+        WHERE l.close_date IS NULL AND l.charge_off_date IS NULL AND l.credit_score BETWEEN ? AND ?${w.sql}
+        GROUP BY officer, l.is_indirect`,
+      [lo, hi],
+    );
+    const roll = (key: (r: Record<string, unknown>) => string) => [...found.reduce((acc, r) => {
+      const k = key(r);
+      const x = acc.get(k) ?? { key: k, loans: 0, balance: 0, d60: 0 };
+      x.loans += Number(r.n);
+      x.balance += Number(r.bal);
+      x.d60 += Number(r.d60);
+      return acc.set(k, x);
+    }, new Map<string, { key: string; loans: number; balance: number; d60: number }>()).values()].map((x) => ({ ...x, ratio60: x.balance ? (x.d60 / x.balance) * 100 : 0 })).sort((a, b) => b.d60 - a.d60);
+    const all = roll(() => 'all')[0] ?? { key: 'all', loans: 0, balance: 0, d60: 0, ratio60: 0 };
+    return { minScore: lo, maxScore: hi, total: all, byOfficer: roll((r) => r.officer as string), byChannel: roll((r) => (Number(r.is_indirect) ? 'Indirect' : 'Direct')) };
+  }
+
   /** The largest delinquent loans today, to work: borrower, product, branch, days and balance. */
   async loans(scope: DqScope & { minDays?: number; category?: string; branch?: string; loanIds?: number[]; limit?: number } = {}) {
     const w = await this.where(scope, 'l');

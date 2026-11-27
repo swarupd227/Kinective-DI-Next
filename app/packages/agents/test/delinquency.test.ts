@@ -33,6 +33,11 @@ describe('delinquency questions', () => {
     expect(spec.request.test('Is it an underwriting or collections problem?')).toBe(true);
   });
 
+  it('asks who makes the weaker-credit loans (D4)', () => {
+    expect(plan('Who makes our below-prime loans?')).toEqual({ tool: 'dq_by_originator', args: { band: 'below_prime' } });
+    expect(plan('Show subprime delinquency by loan officer')).toEqual({ tool: 'dq_by_originator', args: { band: 'subprime' } });
+  });
+
   it('leaves the ratio and its lineage to Analytics', () => {
     expect(spec.request.test('Where does delinquency come from?')).toBe(false);
     expect(spec.request.test('Show delinquency 60+ by branch')).toBe(false);
@@ -106,6 +111,13 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     const out = (await delinquencyModule(svc).tools.find((t) => t.name === 'dq_new_vs_older')!.run({ branch: 'Eastgate' } as never, { user: { id: 'u', name: 'Dana Lee' }, modules: ['delinquency'], runId: 'R-nv', threadId: 't' } as never)) as { text: string };
     expect(out.text).toMatch(/^Of \*\*\$[\d.]+[MK]\*\* in loans at Eastgate 60\+ days past due, \*\*\$[\d.]+[MK]\*\* \(\d+%, \d+ loans\) reached 60 days since June/);
     expect(out.text).toMatch(/points to \*\*(underwriting|collections)\*\*/);
+  });
+
+  it('breaks below-prime loans down by officer and channel (D4)', async () => {
+    const r = await new DelinquencyService(pool).byOriginator({ maxScore: 679 });
+    expect(r.total.loans).toBeGreaterThan(0);
+    expect(r.byOfficer.reduce((s, o) => s + o.loans, 0)).toBe(r.total.loans);
+    expect(r.byChannel.reduce((s, o) => s + o.balance, 0)).toBeCloseTo(r.total.balance, 0);
   });
 
   it('keeps a branch to its own loans', async () => {

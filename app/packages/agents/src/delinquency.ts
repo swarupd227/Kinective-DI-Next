@@ -33,6 +33,8 @@ export interface DelinquencyActions {
 export const ASSIGN_COLLECTIONS = /\b(?:assign|send|give|hand|queue)\b[^.?!]*\bto (?:the )?collections?\b(?: team| queue)?/i;
 /** "Is Eastgate's 60+ new loans or older ones?", "underwriting or collections?" (D2). */
 export const NEW_OR_OLDER = /\bnew(?:ly)?\b[^.?!]*\b(?:or|vs\.?|versus|against)\b[^.?!]*\b(?:old|older|existing|seasoned)\b|\bunderwriting or collections\b|\bcollections or underwriting\b|\bnewly (?:60|delinquent|past due)\b|\bnew to 60\b/i;
+/** "Who makes our subprime loans?", "near-prime delinquency by officer" (D4). */
+export const ORIGINATOR = /\b(?:near[- ]prime|sub-?prime|below[- ]prime)\b[^.?!]*\b(?:officers?|who (?:made|makes)|originat\w*|channel|indirect|dealers?)\b|\bwho (?:made|makes|originated|originates|books?)\b[^.?!]*\b(?:near[- ]prime|sub-?prime|below[- ]prime|weak(?:er)? credit|low(?:er)? scores?)\b/i;
 /** How many loans one approval sends to the collections team. */
 const ASSIGN_CAP = 100;
 
@@ -50,7 +52,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
     id: 'delinquency',
     prefix: 'dq',
     agent: 'Delinquency',
-    request: new RegExp(`${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}`, 'i'),
+    request: new RegExp(`${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}`, 'i'),
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Delinquency history (month-end)', ref: 'table:hist_loan_dq_month' }],
     prompt: ({ tenant, user, title }) => `You are the Delinquency agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) manages credit quality. Buckets are the 5300's: Current, 30–59, 60–89, 90–179, 180–359 and 360+ days; 60+ is reportable delinquency. Roll rates are the share of last month's balance in a status that moved to each status this month.
@@ -60,6 +62,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
 - "How are recent vintages performing?": dq_vintages.
 - "Which branches and products are worst?": dq_segments.
 - "Show the largest delinquent loans", "which auto loans are 90+ days?", "60+ loans at Eastgate": dq_loans with min_days, category and branch.
+- "Who makes our subprime loans?", "near-prime delinquency by officer": dq_by_originator with band.
 - "Is Eastgate's 60+ delinquency new loans or older ones?", "underwriting or collections?": dq_new_vs_older, optionally a branch and category.
 - "Assign the 60+ loans at Eastgate to collections", "assign loan 1234 to collections": dq_assign. It hands them to the collections team's queue, for approval; nobody is contacted by DI.
 - "What's our net charge-off ratio?", "allowance coverage?", "what's our NPL ratio?": dq_losses.
@@ -69,6 +72,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       const t = text.toLowerCase();
       const category = toCategory(t);
       const branch = /\b(?:at|for|in) ([A-Z][a-z]+)(?:'s|’s)?\b/.exec(text.replace(/\b(?:at|for|in) (?:the |our )?(?:collections?|Auto|Mortgage|HELOC|Personal|Business|Consumer|Commercial)\b/g, ''))?.[1];
+      if (ORIGINATOR.test(text)) return { tool: 'dq_by_originator', args: { band: /\bsub-?prime\b/i.test(text) ? 'subprime' : /\bnear[- ]prime\b/i.test(text) ? 'near_prime' : 'below_prime' } };
       if (NEW_OR_OLDER.test(text)) return { tool: 'dq_new_vs_older', args: { ...(category ? { category } : {}), ...(branch ? { branch } : {}) } };
       if (ASSIGN_COLLECTIONS.test(text)) {
         const ids = [...text.matchAll(/\bloans? #?(\d{3,})\b/gi)].map((x) => Number(x[1]));
@@ -185,6 +189,27 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
         },
       },
       {
+        name: 'dq_by_originator',
+        description: 'Open loans in a credit band (subprime under 620, near prime 620–679, or below prime under 680), by originating loan officer and by channel (direct or indirect), with each one’s 60+ delinquency against the band’s.',
+        input: z.object({ band: z.enum(['subprime', 'near_prime', 'below_prime']).default('below_prime') }).strict(),
+        run: async (a: { band: 'subprime' | 'near_prime' | 'below_prime' }, ctx) => {
+          guard(ctx);
+          const [lo, hi, name] = a.band === 'subprime' ? [300, 619, 'Subprime (under 620)'] : a.band === 'near_prime' ? [620, 679, 'Near-prime (620–679)'] : [300, 679, 'Below-prime (under 680)'];
+          const r = await dq.byOriginator({ ...scope(ctx), minScore: lo, maxScore: hi });
+          if (!r.total.loans) return { text: `There are no open ${name.toLowerCase()} loans in your view.` };
+          const worst = r.byOfficer.filter((o) => o.balance >= r.total.balance * 0.05).sort((x, y) => y.ratio60 - x.ratio60)[0];
+          const ind = r.byChannel.find((c) => c.key === 'Indirect');
+          const dir = r.byChannel.find((c) => c.key === 'Direct');
+          const cols = (first: string) => [{ field: 'key', headerName: first, type: 'text' as const }, { field: 'loans', headerName: 'Loans', type: 'count' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'r60', headerName: '60+', type: 'text' as const }];
+          const row = (x: { key: string; loans: number; balance: number; ratio60: number }) => ({ key: x.key, loans: x.loans, balance: Math.round(x.balance), r60: p2(x.ratio60) });
+          return {
+            text: `${name} loans are **${m(r.total.balance)}** (${r.total.loans.toLocaleString('en-US')} loans), **${p2(r.total.ratio60)}** 60+ past due.${worst ? ` Of those making at least 5% of them, **${worst.key}**’s run highest, ${p2(worst.ratio60)} of ${m(worst.balance)}.` : ''}${ind && dir ? ` Indirect ${p2(ind.ratio60)} against direct ${p2(dir.ratio60)}.` : ''} Who made a loan isn’t why it went bad; this says where to look first.`,
+            blocks: [moduleTable(spec, `${name} loans by loan officer`, ctx.runId, 'dq.originator.officer', cols('Loan officer'), r.byOfficer.slice(0, 15).map(row)), moduleTable(spec, `${name} loans by channel`, ctx.runId, 'dq.originator.channel', cols('Channel'), r.byChannel.map(row))],
+            suggestions: ['Show the largest delinquent loans', 'Is our 60+ delinquency new loans or older ones?'],
+          };
+        },
+      },
+      {
         name: 'dq_new_vs_older',
         description: 'Of the loans 60+ days past due at the latest month-end, those that reached 60 days in the last quarter against those already 60+ three months before, with who made the new ones (officer, channel, year made, loan type) and their credit score at origination against the book. Says whether it points to underwriting or to collections. Optionally a branch and category.',
         input: z.object({ branch: z.string().max(40).optional(), category: z.string().max(40).optional() }).strict(),
@@ -241,8 +266,9 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             change: {
               summary: `Send ${what} to the collections team`,
               changes: [
-                ...open.slice(0, 7).map((l) => ({ label: `${l.name}, ${l.category} (…${l.last4})`, before: `${l.days} days past due, ${m(l.balance)}`, after: 'Collections queue' })),
-                ...(open.length > 7 ? [{ label: `${open.length - 7} more`, before: m(open.slice(7).reduce((s, l) => s + l.balance, 0)), after: 'Collections queue' }] : []),
+                // The loan's state stays as it is; only who works it changes, so that is the before and after.
+                ...open.slice(0, 7).map((l) => ({ label: `${l.name} (…${l.last4}), ${l.days} days, ${m(l.balance)}`.slice(0, 60), before: 'Not assigned', after: 'Collections queue' })),
+                ...(open.length > 7 ? [{ label: `${open.length - 7} more, ${m(open.slice(7).reduce((s, l) => s + l.balance, 0))}`, before: 'Not assigned', after: 'Collections queue' }] : []),
               ],
               text: `I’ve prepared sending ${what}, **${m(total)}** in all, to the collections team.${skipped} DI contacts nobody, and no loan changes.`,
               done: `Sent ${what}, ${m(total)}, to the collections team.`,
