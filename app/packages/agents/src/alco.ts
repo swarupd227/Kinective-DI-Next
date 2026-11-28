@@ -57,9 +57,12 @@ export function alcoAnalyses(svc: AlcoService): ReportAnalyses {
               return q ? { actions: [{ label: q === response ? 'Bring it inside' : q === room ? 'Get more room' : 'Why?', link: askLink(q) }] } : undefined;
             }),
           );
+          // With nothing breached, the next step is the limit closest to its line.
+          const closest = !first ? a.watch[0] : undefined;
+          const watchAsk = closest ? askOf(closest) : null;
           return {
             block: table,
-            take: { headline: a.headline, action: { label: evBreach ? 'How do we get back inside?' : first ? 'Why is it outside policy?' : 'What drives our rate risk?', ask } },
+            take: { headline: a.headline, action: evBreach ? { label: 'How do we get back inside?', ask } : first ? { label: 'Why is it outside policy?', ask } : watchAsk ? { label: watchAsk === room ? 'Get more room under the EVE limit' : /^When could liquid/.test(watchAsk) ? 'When could it fall below policy?' : 'Why is it close to its limit?', ask: watchAsk } : { label: 'What drives our rate risk?', ask: 'What drives our rate risk?' } },
           };
         }
         case 'alco.earnings': {

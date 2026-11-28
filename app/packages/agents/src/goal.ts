@@ -858,15 +858,15 @@ async function prepareForMember(who: string | undefined, work: GoalWork, input: 
   await work.say(parts.filter(Boolean).join(' '));
   const offer = topics.find((x) => x.refer);
   if (offer && input.apps.includes('referrals')) sink.suggestion(`Refer ${p.name} for ${/^[aeiou]/i.test(offer.refer!.product) ? 'an' : 'a'} ${offer.refer!.product}`);
-  // After the meeting, its outcome goes on the record with the follow-up (S1), so the next brief knows.
-  if (input.modules?.includes('interactions')) sink.suggestion(`Log my branch visit with ${p.name}: talked about ${offer ? `the ${offer.refer!.product}` : lead ? lead.headline.charAt(0).toLowerCase() + lead.headline.slice(1).replace(/[.!]$/, '') : 'their accounts'}; follow up next week`);
-  memberNextSteps(p.name, input, sink);
+  memberNextSteps(p.name, input, sink, offer ? `the ${offer.refer!.product}` : lead ? lead.headline.charAt(0).toLowerCase() + lead.headline.slice(1).replace(/[.!]$/, '') : undefined);
   state.status = 'closed';
   return { ...base, outcome: 'answer' };
 }
 
 /** After a meeting prep: what the person would do next with this record. */
-function memberNextSteps(name: string, input: Pick<GoalInput, 'tenant'>, sink: RunSink) {
+function memberNextSteps(name: string, input: Pick<GoalInput, 'tenant' | 'modules'>, sink: RunSink, about?: string) {
+  // After the meeting, its outcome goes on the record with the follow-up (S1), so the next brief knows.
+  if (input.modules?.includes('interactions')) sink.suggestion(`Log my branch visit with ${name}: talked about ${about ?? 'the meeting brief'}; follow up next week`);
   sink.suggestion(`Why is this ${input.tenant.institutionType === 'bank' ? 'customer' : 'member'}’s attrition risk what it is?`);
   sink.suggestion(`What should I offer ${name}?`);
 }

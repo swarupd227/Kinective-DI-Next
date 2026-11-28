@@ -331,6 +331,8 @@ export const EVAL_ITEMS: EvalItem[] = [
 
   { id: 'GQ-ACT-DQ4', set: 'golden', persona: 'executive', q: 'Who makes our below-prime loans?', agent: 'Delinquency', contains: ['Below-prime (under 680) loans'], approval: 'none' },
 
+  { id: 'GQ-ACT-CRB', set: 'golden', persona: 'executive', q: 'Show delinquency 60+ by credit score band', agent: 'Analytics Q&A', contains: [], approval: 'none' },
+
   { id: 'GQ-CAL-LINK', set: 'golden', persona: 'msr', q: 'Schedule a follow-up with Suzanne Jackson on January 12 at 10 am', agent: 'Calendar', contains: ['Follow-up with Suzanne Jackson'], approval: 'low' },
   { id: 'GQ-SALES-001', set: 'golden', persona: 'executive', q: 'Show the loan score card', agent: 'Sales Scorecards', contains: ['year-to-date minimum'], approval: 'none' },
   { id: 'GQ-SALES-002', set: 'golden', persona: 'branch', q: 'How are the sales contests going?', agent: 'Sales Scorecards', contains: ['Prize'], approval: 'none' },

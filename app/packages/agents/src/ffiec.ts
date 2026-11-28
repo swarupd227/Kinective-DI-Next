@@ -270,6 +270,7 @@ export function ffiecModule(cr: CallReportService): ModuleSpec {
               text: `I’ve drafted ${drafts.length === 1 ? 'the explanation' : `${drafts.length} explanations`} from the report’s own figures. The figures say what changed, not why: add the business reason before you approve, for example “Change the ${codes[0]} explanation to …”. Each goes into the review workbook.`,
               done: `Wrote the ${drafts.length === 1 ? 'explanation' : 'explanations'} for ${codes.join(' and ')}.`,
               risk: 'low',
+              records: drafts.length,
               apply: drafts.map((d) => ({ code: d.line.code, explanation: d.text })),
             },
           };

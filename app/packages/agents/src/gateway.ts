@@ -133,7 +133,7 @@ const retentionWindow = {
 
 /** Deposit/Certificate Retention agent tools (spec 24.23). Reading needs no approval. */
 export const RETENTION_TOOLS = [
-  { name: 'deposit_certificates_maturing', operation: 'deposit.certificates.maturing', description: 'Certificates maturing in a window, at risk first: amount, rate, maturity, attrition score and the signals behind it. Returns member_refs for tasks.', input: z.object(retentionWindow).strict(), sideEffect: 'read', riskTier: 'none', requiredApp: 'rm', purviewScope: 'report_viewer', maxResultRowsToModel: 25, agents: ['retention'] },
+  { name: 'deposit_certificates_maturing', operation: 'deposit.certificates.maturing', description: 'Certificates maturing in a window, at risk first: amount, rate, maturity, attrition score and the signals behind it. Returns member_refs for tasks.', input: z.object(retentionWindow).strict(), sideEffect: 'read', riskTier: 'none', requiredApp: 'rm', purviewScope: 'report_viewer', maxResultRowsToModel: RETENTION_CALL_CAP, agents: ['retention'] },
   { name: 'deposit_offer_rules', operation: 'deposit.offer_rules.get', description: 'The most a renewal may offer, by balance. No rate outside these can be offered.', input: z.object({}).strict(), sideEffect: 'read', riskTier: 'none', requiredApp: 'rm', purviewScope: 'none', maxResultRowsToModel: 8, agents: ['retention'] },
   { name: 'deposit_offer_cost', operation: 'deposit.offer_cost.calculate', description: 'What offering a rate on a group of maturing certificates would cost over a year, with each held to its offer rule. A rate above the rules is refused.', input: z.object({ rate: z.number().min(0).max(25).describe('The rate in percent, such as 4.5'), ...retentionWindow }).strict(), sideEffect: 'read', riskTier: 'none', requiredApp: 'rm', purviewScope: 'report_viewer', maxResultRowsToModel: 1, agents: ['retention'] },
 ] satisfies ToolDef[];
@@ -530,7 +530,7 @@ export class ToolGateway {
             return { ok: true, content: offerCost, offerCost };
           }
           const found = await this.deps.retention!.maturing(filter, ctx);
-          const top = found.items.slice(0, 25).map((c) => ({ member_ref: this.refFor(c.partyId, ctx), name: c.name, branch: c.branch, amount: c.amount, rate: c.rate, matures: c.matures, score: c.score, band: c.band, signals: c.signals, lowest_cost_offer: c.offer }));
+          const top = found.items.slice(0, RETENTION_CALL_CAP).map((c) => ({ member_ref: this.refFor(c.partyId, ctx), name: c.name, branch: c.branch, amount: c.amount, rate: c.rate, matures: c.matures, score: c.score, band: c.band, signals: c.signals, lowest_cost_offer: c.offer }));
           return { ok: true, content: { as_of: found.asOf, days: found.days, count: found.count, dollars: found.dollars, at_risk: found.atRisk, high: found.high, signals: found.signals, offers: found.offers, certificates: top }, maturing: { found, atRiskOnly: filter.atRiskOnly }, memberRefs: found.items.filter((c) => c.atRisk).slice(0, RETENTION_CALL_CAP).map((c) => this.refFor(c.partyId, ctx)) };
         }
         case 'gi.scorecard.get': {
