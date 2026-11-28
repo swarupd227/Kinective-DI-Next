@@ -866,6 +866,7 @@ async function prepareForMember(who: string | undefined, work: GoalWork, input: 
 /** After a meeting prep: what the person would do next with this record. */
 function memberNextSteps(name: string, input: Pick<GoalInput, 'tenant' | 'modules'>, sink: RunSink, about?: string) {
   // After the meeting, its outcome goes on the record with the follow-up (S1), so the next brief knows.
+  if (input.modules?.includes('trail')) sink.suggestion(`Where is ${name}’s money going?`);
   if (input.modules?.includes('interactions')) sink.suggestion(`Log my branch visit with ${name}: talked about ${about ?? 'the meeting brief'}; follow up next week`);
   sink.suggestion(`Why is this ${input.tenant.institutionType === 'bank' ? 'customer' : 'member'}’s attrition risk what it is?`);
   sink.suggestion(`What should I offer ${name}?`);

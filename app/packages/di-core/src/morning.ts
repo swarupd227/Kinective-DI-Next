@@ -117,6 +117,43 @@ export class MorningService {
     return { asOf, days: WINDOW_DAYS, count: items.length, deposits: items.reduce((n, m) => n + m.deposits, 0), items };
   }
 
+  /** One member of these branches by name: exactly one, or a question back. */
+  async member(name: string, branches: string[] | undefined) {
+    const words = name.trim().split(/\s+/);
+    const found = await rows<{ party_id: number; first_name: string; last_name: string; branch: string }>(
+      this.pool,
+      `SELECT p.party_id, p.first_name, p.last_name, l.name AS branch FROM cdm_party p JOIN cdm_location l ON l.int_id = p.primary_branch_id WHERE p.last_name = ?${words.length > 1 ? ' AND p.first_name = ?' : ''}${branches ? ' AND l.name IN (?)' : ''} LIMIT 5`,
+      [words.at(-1), ...(words.length > 1 ? [words[0]] : []), ...(branches ? [branches.length ? branches : ['']] : [])],
+    );
+    return found.map((r) => ({ partyId: Number(r.party_id), name: `${r.first_name} ${r.last_name}`, branch: r.branch }));
+  }
+
+  /**
+   * Where a member's money goes (S2): direct deposits by who pays them and whether they stopped,
+   * regular payments out by payee, and the last 30 days of transfers and withdrawals by kind.
+   */
+  async moneyTrail(partyId: number) {
+    const asOf = await this.asOf();
+    if (!asOf) return null;
+    const feed = await rows<{ txn_type: string; counterparty: string; n: number; total: unknown; first: unknown; last: unknown; avg: unknown }>(
+      this.pool,
+      `SELECT txn_type, counterparty, COUNT(*) AS n, SUM(amount) AS total, MIN(post_date) AS first, MAX(post_date) AS last, AVG(amount) AS avg FROM cdm_transaction
+        WHERE party_id = ? AND post_date > DATE_SUB(?, INTERVAL 180 DAY) GROUP BY txn_type, counterparty ORDER BY ABS(SUM(amount)) DESC`,
+      [partyId, asOf],
+    ).catch(() => []);
+    const recent = await rows<{ code: string; description: string; channel: string; n: number; total: unknown }>(
+      this.pool,
+      `SELECT t.code, c.description, t.channel, COUNT(*) AS n, -SUM(t.amount) AS total FROM cdm_share_transaction t JOIN cdm_transaction_code c ON c.code = t.code
+        WHERE t.party_id = ? AND t.amount < 0 AND t.posted > DATE_SUB(?, INTERVAL ${WINDOW_DAYS} DAY) GROUP BY t.code, c.description, t.channel ORDER BY total DESC LIMIT 8`,
+      [partyId, asOf],
+    ).catch(() => []);
+    const stoppedBy = (last: string) => (Date.parse(asOf) - Date.parse(last)) / 86_400_000 > 35;
+    const deposits = feed.filter((f) => f.txn_type === 'DD').map((f) => ({ from: f.counterparty, each: Math.round(Number(f.avg)), last: day(f.last), stopped: stoppedBy(day(f.last)) }));
+    const payments = feed.filter((f) => f.txn_type === 'ACH' && Number(f.total) < 0).map((f) => ({ to: f.counterparty, each: Math.round(-Number(f.avg)), times: Number(f.n), last: day(f.last), monthly: Number(f.n) >= 3 }));
+    const out30 = recent.map((r) => ({ kind: r.description, channel: r.channel, count: Number(r.n), amount: Math.round(Number(r.total)) }));
+    return { asOf, deposits, payments, out30 };
+  }
+
   /** Member appointments on a day at these branches, earliest first, with whether each member has checking. */
   async appointments(branches: string[], on: string) {
     if (!branches.length) return [];

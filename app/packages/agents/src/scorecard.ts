@@ -5,7 +5,7 @@
 import type { Block, DiTake, TableBlock } from '@dinext/block-schemas';
 import type { SemanticService } from '@dinext/semantic';
 import type { Pool } from '@dinext/tenant-db';
-import { moduleTable } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions } from './moduleAgent.ts';
 import type { ReportAnalyses } from './report.ts';
 
 type Good = 'up' | 'down' | 'target';
@@ -119,6 +119,18 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   return { rows, headline, behind, asOf: end };
 }
 
+/** What drives each board measure (E5): the answers to open when it is behind plan. */
+const DRIVERS: Record<string, { label: string; ask: string }[]> = {
+  return_on_assets: [{ label: 'Profit by product', ask: 'Which products are most profitable?' }, { label: 'Short of plan in dollars', ask: 'Are we short of plan in dollars?' }],
+  net_interest_margin: [{ label: 'Why NII changed', ask: 'Why did net interest income change?' }, { label: 'Rates to change', ask: 'Which deposit rates should we change?' }],
+  efficiency_ratio: [{ label: 'Profit by branch', ask: 'Which branches contribute the most?' }],
+  loan_growth: [{ label: 'What will close', ask: 'What will close in the next 30 days?' }, { label: 'Loans by category', ask: 'Show loan balances by category' }],
+  deposit_growth: [{ label: 'Certificates at risk', ask: 'Which certificates mature in the next 30 days and are at risk?' }, { label: 'Rates to change', ask: 'Which deposit rates should we change?' }],
+  member_growth: [{ label: 'Why members leave', ask: 'Why are members leaving?' }],
+  loan_to_share_ratio: [{ label: 'Loans by category', ask: 'Show loan balances by category' }],
+  delinquency_ratio_60_plus: [{ label: 'What drives it', ask: 'What drives our delinquency?' }],
+  net_charge_off_ratio: [{ label: 'Charge-offs', ask: 'Which loans were charged off this year?' }],
+};
 export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType: 'credit_union' | 'bank'): ReportAnalyses {
   return {
     keys: ['board.scorecard'],
@@ -143,8 +155,10 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
         `${s.asOf.slice(0, 10)}`,
       );
       const first = s.behind[0];
+      // A measure behind plan opens what drives it (E5).
+      const acted = withRowActions(block, s.rows.map((r) => (r.vsPlan === 'Behind' && DRIVERS[r.key] ? { actions: DRIVERS[r.key]!.map((d) => ({ label: d.label, link: askLink(d.ask) })) } : undefined)));
       return {
-        block: { ...block, subtitle: `Plan: the 2026 budget. Peers: ${institutionType === 'bank' ? 'commercial banks $1–3B' : 'credit unions over $1B'}, Q2 2026 medians (illustrative).` } as Block,
+        block: { ...acted, subtitle: `Plan: the 2026 budget. Peers: ${institutionType === 'bank' ? 'commercial banks $1–3B' : 'credit unions over $1B'}, Q2 2026 medians (illustrative).` } as Block,
         take: { headline: s.headline, action: first ? { label: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?`, ask: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?` } : { label: 'What changed since last quarter?', ask: 'What changed since last quarter-end?' } },
       };
     },

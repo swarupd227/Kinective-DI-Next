@@ -1,0 +1,127 @@
+// The rest of the persona review's proposals: every report ends in an action, and DI says later
+// whether it worked. Routing for each new request, the arithmetic behind the what-ifs, and the
+// warehouse reads they rely on.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AlcoService, FollowThroughService, MorningService, depositRateMoves, type CampaignService, type DelinquencyService, type GovernanceService, type IrrService, type OperationsService } from '@dinext/di-core';
+import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
+import { campaignModule, delinquencyModule, followThroughModule, governanceModule, irrModule, moneyTrailModule, operationsModule, referralTypeFor, tierPath } from '../src/index.ts';
+
+const pricing = {
+  start: '2025-08-31', end: '2026-09-30', fedFundsThen: 4.33, fedFundsNow: 3.64, marketMoveBp: -69,
+  products: [
+    { category: 'Certificates', balance: 100_000_000, rateThen: 4.4, rateNow: 4.2, changeBp: -20, beta: 0.29 },
+    { category: 'Money Market', balance: 50_000_000, rateThen: 2.0, rateNow: 1.5, changeBp: -50, beta: 0.72 },
+  ],
+  total: { rateThen: 3.6, rateNow: 3.3, changeBp: -30, beta: 0.43, repricingBp: -30, repricingBeta: 0.43 },
+} as unknown as NonNullable<Awaited<ReturnType<AlcoService['pricing']>>>;
+
+describe('which deposit rates to change (E6, D5)', () => {
+  it('finds the products paying above where the beta says, and sizes the cut and its break-even', () => {
+    const r = depositRateMoves(pricing);
+    const cd = r.moves.find((m) => m.category === 'Certificates')!;
+    // The beta says 4.40 − 0.43 × 0.69 = 4.10; it pays 4.20, so 10 bp above.
+    expect(cd.implied).toBeCloseTo(4.1033, 3);
+    expect(cd.excessBp).toBe(10);
+    expect(cd.niiGain).toBe(100_000);
+    // Money market passed on more than the beta: nothing to cut.
+    expect(r.moves.find((m) => m.category === 'Money Market')!.cutBp).toBe(0);
+    // Break-even: 0.10 / (0.10 + (3.89 − 4.10)) is floored at a 0.01 replacement gap, so most could leave.
+    expect(cd.breakEvenPct).toBeGreaterThan(50);
+  });
+
+  it('prices a what-if cut for one product', () => {
+    const r = depositRateMoves(pricing, { category: 'certificates', cutBp: 25 });
+    expect(r.moves).toHaveLength(1);
+    expect(r.moves[0]).toMatchObject({ category: 'Certificates', cutBp: 25, niiGain: 250_000 });
+    expect(r.moves[0]!.newRate).toBeCloseTo(3.95);
+  });
+
+  it('routes both questions to rate risk', () => {
+    const spec = irrModule({} as IrrService, async () => pricing);
+    expect(spec.plan('Which deposit rates should we change?', {} as never)).toEqual({ tool: 'irr_rate_moves', args: {} });
+    expect(spec.plan('What if certificate renewals were priced 25 bp lower?', {} as never)).toEqual({ tool: 'irr_rate_moves', args: { product: 'certificate', cut_bp: 25 } });
+    expect(spec.request.test('What if certificate renewals were priced 25 bp lower?')).toBe(true);
+  });
+});
+
+describe('the requests that act', () => {
+  it('routes an officer’s late loans to delinquency (A2)', () => {
+    const spec = delinquencyModule({} as DelinquencyService);
+    expect(spec.plan('Which loans made by Ana Ruiz are 30+ days past due?', {} as never)).toEqual({ tool: 'dq_loans', args: { min_days: 30, officer: 'Ana Ruiz' } });
+  });
+
+  it('refers campaign clickers, and builds an age-band audience (R1, D6)', () => {
+    const spec = campaignModule({} as CampaignService);
+    expect(spec.request.test('Refer the clickers who haven’t applied')).toBe(true);
+    expect(spec.plan('Refer the clickers who haven’t applied', {} as never)).toEqual({ tool: 'cmp_refer_clickers', args: {} });
+    expect(spec.plan('Build an audience of members aged 18–24 without a loan', {} as never)).toEqual({ tool: 'cmp_audience_prepare', args: { without_category: 'any loan', age_band: '18–24' } });
+    expect(referralTypeFor('Auto loan Spring auto rate special')).toBe('auto_loan');
+    expect(referralTypeFor('Home equity HELOC offer')).toBe('heloc');
+  });
+
+  it('tells users the data is stale (T1), and sets an AI budget (T3)', () => {
+    const ops = operationsModule({} as OperationsService);
+    expect(ops.request.test('Tell everyone the data is stale')).toBe(true);
+    expect(ops.plan('Tell everyone the data is stale', {} as never)).toEqual({ tool: 'ops_notice_users', args: {} });
+    const gov = governanceModule({} as GovernanceService, () => 2026);
+    expect(gov.plan('Set the AI budget for Report Builder to $50 a month', {} as never)).toEqual({ tool: 'gov_budget_set', args: { agent: 'Report Builder', monthly_usd: 50 } });
+    expect(gov.request.test('Show the AI budgets')).toBe(true);
+  });
+
+  it('asks where a member’s money goes (S2) and whether an action worked (F4, E3)', () => {
+    const trail = moneyTrailModule({ morning: {} as MorningService });
+    expect(trail.plan('Where is Aaron Ibrahim’s money going?', {} as never)).toEqual({ tool: 'trail_member', args: { member: 'Aaron Ibrahim' } });
+    const ft = followThroughModule({} as FollowThroughService);
+    expect(ft.plan('How are the loans we sent to collections doing?', {} as never)).toEqual({ tool: 'ft_collections', args: {} });
+    expect(ft.plan('Did the retention calls work?', {} as never)).toEqual({ tool: 'ft_renewals', args: {} });
+  });
+
+  it('shows the path to the next referral tier, or says new referrals are needed (S3)', () => {
+    // A period still open: once it ends there is no next tier to chase.
+    const card = { periodEnd: '2099-12-31', asOf: '2099-12-20', period: 'December 2099', goals: [{ goalId: 'REF', name: 'Referrals sold', unit: 'count', actual: 4, target: 6, pct: 67, pending: 0, qualifier: false, rule: { kind: 'tiered' }, next: { need: 2, amount: 50, pct: 100 } }] } as never;
+    expect(tierPath(card, [], 'R-t')!.text).toContain('needs 2 new referrals');
+    const open = [{ comId: 1, name: 'Ann Lee', typeLabel: 'Auto loan', stage: 'Loan App Taken', ageDays: 3, assignee: { employeeId: 2, name: 'Tom Walsh' }, queueName: 'Lending' }, { comId: 2, name: 'Bo Kim', typeLabel: 'HELOC', stage: 'Left Message', ageDays: 1, assignee: null, queueName: 'Lending' }] as never;
+    const p = tierPath(card, open, 'R-t')!;
+    expect(p.text).toContain('Ann Lee’s auto loan, at loan app taken with Tom Walsh');
+    expect(p.block!.data.items.map((i) => i.id)).toEqual(['c1', 'c2']);
+  });
+});
+
+const SCHEMA = 'dinext_t_test_cu';
+const up = await warehouseAvailable(SCHEMA);
+
+describe.skipIf(!up)('the warehouse behind them', () => {
+  let pool: Pool;
+  beforeAll(() => {
+    pool = tenantPool(SCHEMA);
+  });
+  afterAll(async () => pool.end());
+
+  it('follows a member’s money: direct deposits and regular payments by payee', async () => {
+    const m = new MorningService(pool);
+    const [hit] = await m.member('Aaron Ibrahim', ['Westport']);
+    expect(hit).toBeDefined();
+    const t = (await m.moneyTrail(hit!.partyId))!;
+    expect(Array.isArray(t.deposits) && Array.isArray(t.payments) && Array.isArray(t.out30)).toBe(true);
+    for (const d of t.deposits) expect(typeof d.stopped).toBe('boolean');
+  });
+
+  it('says nothing has been measured until a build runs after the action', async () => {
+    const f = new FollowThroughService(pool);
+    const c = await f.collections();
+    if (c) expect(c.cured + c.paidOff + c.chargedOff + c.still).toBe(c.count);
+    const r = await f.renewals();
+    if (r) expect(r.renewed + r.left + r.items.filter((i) => i.state === 'Not matured yet').length).toBe(r.calls);
+  });
+
+  it('measures deposit rates against the beta on the real history', async () => {
+    const pr = await new AlcoService(pool, 'credit_union').pricing();
+    if (!pr) return;
+    const r = depositRateMoves(pr);
+    for (const m of r.moves) {
+      expect(m.cutBp).toBeGreaterThanOrEqual(0);
+      expect(m.breakEvenPct).toBeGreaterThanOrEqual(0);
+      expect(m.breakEvenPct).toBeLessThanOrEqual(100);
+    }
+  });
+});

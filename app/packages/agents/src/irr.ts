@@ -4,7 +4,7 @@
 // does to tangible book value; a credit union hears NEV and the NEV ratio. Read-only, and honest that it
 // is DI's estimate from core data, not the ALM model of record.
 import { z } from 'zod';
-import { CoreError, RAMPS_BP, SHOCKS_BP, type AlcoService, type IrrService, type PerShareService } from '@dinext/di-core';
+import { CoreError, RAMPS_BP, REPLACEMENT_SPREAD_PCT, SHOCKS_BP, depositRateMoves, type AlcoService, type IrrService, type PerShareService } from '@dinext/di-core';
 import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 /** "How do we get EVE back inside its limit?", "fix the breach": the breach response (E1). */
@@ -54,6 +54,11 @@ const pct1 = (n: number) => `${n.toFixed(1)}%`;
 /** Deposit pricing through the rate cycle, from the ALCO service: betas and new-loan yield. */
 type Pricing = () => ReturnType<AlcoService['pricing']>;
 
+/** "Which deposit rates should we change?" (E6), or "What if certificate renewals were priced 25 bp lower?" (D5). */
+export const RATE_MOVES = /\bwhich (?:deposit )?(?:rates?|products?)\b[^.?!]*\b(?:change|lower|cut|reprice|too high|above)\b|\b(?:are we|we['’]re) (?:paying|overpaying) too much\b|\bwhat if\b[^.?!]*\b(?:renewals?|certificates?|money market|savings|checking|deposits?|share)\b[^.?!]*\b\d{1,3} ?(?:bp|basis points?) lower\b|\bpriced \d{1,3} ?(?:bp|basis points?) lower\b|\bdeposit rates? to change\b/i;
+const CUT_BP = /\b(\d{1,3}) ?(?:bp|basis points?) lower\b/i;
+const PRODUCT_WORD = /\b(certificates?|money market|savings|checking|share savings|IRAs?)\b/i;
+
 /** "Gradually", "over a year", "step by step", "next year": the shock as a ramp over 12 months, with NII for two years. */
 const RAMP = /\bgradual\w*|\bramps?\b|\bover (?:the next |a |one )?(?:12 months|year)\b|\bstep by step\b|\bslowly\b|\bsecond year\b|\byear two\b|\b24 months\b|\btwo years\b/i;
 
@@ -79,6 +84,11 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
 - You are read-only and do not give investment or hedging advice; describe the exposure and let the ALCO decide.`,
     plan: (text) => {
       const t = text.toLowerCase();
+      if (pricing && RATE_MOVES.test(text)) {
+        const cut = CUT_BP.exec(text);
+        const product = PRODUCT_WORD.exec(text)?.[1] ?? (/\brenewals?\b/i.test(text) ? 'Certificates' : undefined);
+        return { tool: 'irr_rate_moves', args: { ...(product ? { product } : {}), ...(cut ? { cut_bp: Number(cut[1]) } : {}) } };
+      }
       if (BREACH_REQUEST.test(t)) return { tool: 'irr_breach_response', args: {} };
       if (pricing && !/assum|model/.test(t) && /\bbetas?\b|deposit pricing|passed on|pass[- ]through|cost of (deposits|shares)|new loan yield|yield on new loans|new loans (yield|price)/.test(t)) return { tool: 'irr_pricing', args: {} };
       if (/assumption|how (is|does) (this|it|the model)|prepay|beta|decay/.test(t)) return { tool: 'irr_assumptions', args: {} };
@@ -95,6 +105,36 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
       ...(pricing
         ? [
             {
+              name: 'irr_rate_moves',
+              description: 'Which deposit rates to change: each product against the rate the deposit beta says it would pay now, the NII a cut gains in a year, and the break-even runoff (how much could leave, replaced at wholesale cost, before the cut stops paying). Pass product and cut_bp for a what-if, such as certificate renewals 25 bp lower.',
+              input: z.object({ product: z.string().max(40).optional(), cut_bp: z.number().int().min(1).max(300).optional() }).strict(),
+              run: async (a: { product?: string; cut_bp?: number }, ctx: ModuleContext) => {
+                guard(ctx);
+                const pr = await pricing();
+                if (!pr) return { text: 'No market rate history is loaded, so DI can’t say where deposit rates should be yet.' };
+                const r = depositRateMoves(pr, { category: a.product, cutBp: a.cut_bp });
+                if (!r.moves.length) throw new CoreError('NOT_FOUND', `There’s no deposit product called ${a.product}.`);
+                const k = (n: number) => (Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : `$${Math.round(n / 1e3).toLocaleString('en-US')}K`);
+                const pct = (n: number) => `${n.toFixed(2)}%`;
+                const above = r.moves.filter((m) => m.cutBp > 0);
+                const what = a.cut_bp !== undefined;
+                const lead = above[0];
+                const assume = `Lost balances are assumed replaced at the federal funds rate plus ${REPLACEMENT_SPREAD_PCT.toFixed(2)}% (${pct(r.replacementPct)}); DI’s estimate, not a forecast of who leaves.`;
+                const text = !lead
+                  ? `Every deposit product pays at or under where our deposit beta of ${r.beta?.toFixed(2) ?? 'n/a'} says it would now, so there’s no rate to lower on that basis. ${assume}`
+                  : what
+                    ? `Pricing **${lead.category.toLowerCase()}** ${lead.cutBp} bp lower (${pct(lead.rateNow)} to ${pct(lead.newRate)}) would add about **${k(lead.niiGain)} a year** to net interest income on ${k(lead.balance)}. It pays as long as fewer than **${lead.breakEvenPct}%** (${k(lead.breakEvenDollars)}) of those balances leave because of it.${lead.excessBp > 0 ? ` Our beta says it pays ${lead.excessBp} bp above where it would be now.` : lead.implied !== null ? ` It already pays ${Math.abs(lead.excessBp)} bp under where our beta says it would.` : ''} ${assume}`
+                    : `${above.length} of ${r.moves.length} deposit products pay above where our deposit beta of ${r.beta?.toFixed(2)} says they would now. Lowering **${lead.category.toLowerCase()}** ${lead.cutBp} bp to ${pct(lead.newRate)} adds about **${k(lead.niiGain)} a year**, and pays as long as fewer than **${lead.breakEvenPct}%** (${k(lead.breakEvenDollars)}) leave because of it.${above[1] ? ` Next: ${above[1].category.toLowerCase()}, ${above[1].cutBp} bp for ${k(above[1].niiGain)}.` : ''} ${assume}`;
+                const shown = what ? r.moves.slice(0, 1) : r.moves;
+                const table = moduleTable(spec, what ? 'The what-if' : 'Deposit rates against the beta', ctx.runId, 'alco.rate.moves', [{ field: 'product', headerName: 'Product', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'now', headerName: 'Pays now', type: 'text' }, { field: 'beta', headerName: 'Beta says', type: 'text' }, { field: 'cut', headerName: 'Cut', type: 'text' }, { field: 'gain', headerName: 'NII a year', type: 'currency' }, { field: 'even', headerName: 'Pays unless more than', type: 'text' }], shown.map((m) => ({ product: m.category, balance: Math.round(m.balance), now: pct(m.rateNow), beta: m.implied === null ? '—' : pct(m.implied), cut: m.cutBp ? `${m.cutBp} bp` : '—', gain: m.niiGain, even: m.cutBp ? `${m.breakEvenPct}% leave` : '—' })));
+                return {
+                  text,
+                  blocks: [withRowActions(table, shown.map((m) => (m.cutBp ? { actions: [{ label: 'Add to the ALCO agenda', link: askLink(`Create a task to propose pricing ${m.category.toLowerCase()} ${m.cutBp} bp lower at the next ALCO: about ${k(m.niiGain)} a year, pays unless more than ${m.breakEvenPct}% leave`) }, { label: 'Try 25 bp', link: askLink(`What if ${m.category.toLowerCase()} were priced 25 bp lower?`) }] } : undefined)))],
+                  suggestions: what ? ['Which deposit rates should we change?', 'What’s our deposit beta?'] : lead ? [`What if ${lead.category.toLowerCase()} were priced 25 bp lower?`, 'What’s our deposit beta?'] : ['What’s our deposit beta?'],
+                };
+              },
+            },
+            {
               name: 'irr_pricing',
               description: 'Deposit pricing through the rate cycle: each product’s rate paid then and now, its beta against the federal funds rate, the effect of the mix, and the yield on new loans against the book.',
               input: z.object({}).strict(),
@@ -109,7 +149,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
                 return {
                   text: `Since ${when(pr.start)} the federal funds rate has moved **${bps(pr.marketMoveBp)}**. Rates paid repriced **${bps(pr.total.repricingBp)}**, a deposit beta of **${b2(pr.total.repricingBeta)}**: ${top.map((p) => `${p.category.toLowerCase()} ${b2(p.beta)}`).join(', ')}. The shift toward higher-rate products ${pr.total.mixBp > 0 ? 'took back' : 'added'} ${Math.abs(pr.total.mixBp)} bp, so the all-in cost moved ${bps(pr.total.changeBp)}, to ${pr.total.rateNow.toFixed(2)}%.${pr.newYield !== null && pr.likeForLikeBp !== null ? ` New loans over the last three months yield ${pr.newYield.toFixed(2)}% against ${pr.bookYield.toFixed(2)}% on the book; type for type they price ${bps(pr.likeForLikeBp)} against it, so the gap is mix.` : ''} The market path is illustrative; the betas are DI’s measure from rates paid, not the ALM model’s assumptions.`,
                   blocks: [moduleTable(spec, 'Deposit pricing and beta', ctx.runId, 'alco.pricing', [{ field: 'item', headerName: 'Product', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'then', headerName: `Rate, ${when(pr.start)}`, type: 'text' }, { field: 'now', headerName: `Rate, ${when(pr.end)}`, type: 'text' }, { field: 'beta', headerName: 'Beta', type: 'text' }], pr.products.map((p) => ({ item: p.category, balance: Math.round(p.balance), then: `${p.rateThen.toFixed(2)}%`, now: `${p.rateNow.toFixed(2)}%`, beta: b2(p.beta) })))],
-                  suggestions: ['What’s our interest rate risk?', 'What assumptions does the model use?'],
+                  suggestions: ['Which deposit rates should we change?', 'What’s our interest rate risk?', 'What assumptions does the model use?'],
                 };
               },
             },
@@ -300,5 +340,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
       },
     ],
   };
+  // "Which deposit rates should we change?" is rate risk's too (E6, D5).
+  if (pricing) spec.request = new RegExp(`${RATE_MOVES.source}|${spec.request.source}`, spec.request.flags);
   return spec;
 }

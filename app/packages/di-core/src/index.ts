@@ -44,6 +44,7 @@ export { BalanceHistoryService, type FeeReversalRep, type Outflow } from './bala
 export { addOnName, LoanServicesService, type AddOn, type AddOnRow } from './loanServices.ts';
 export { MemberProfitService, type MemberProfitRow } from './memberProfit.ts';
 export { EngagementService } from './engagement.ts';
+export { CURED_UNDER_DAYS, FollowThroughService } from './followThrough.ts';
 export { MorningService, OUTFLOW_FLOOR, OUTFLOW_SHARE, type MoneyLeaving, type Appointment } from './morning.ts';
 export { GeographyService } from './geography.ts';
 export { OntologyService, type ConceptView } from './ontologyService.ts';
@@ -62,7 +63,7 @@ export { CONCENTRATION_LIMITS, CONCENTRATION_STRESS, CONCENTRATION_WATCH, Concen
 export { LG_RULES, LG_SEGMENTS, LoanGrowthService, type LgProspect, type LgSegment } from './loanGrowth.ts';
 export { CeclService, CECL_DEFAULT_WEIGHTS, CECL_FORECAST_YEARS, CECL_HEAVY, CECL_LIGHT, CECL_REVERSION_YEARS, CECL_SHORT, type CeclPool, type CeclSettings, type CeclWeights } from './cecl.ts';
 export { MEMBER_AGE_BANDS, MEMBERSHIP_BENCHMARKS, MembershipService, type MembershipScope } from './membership.ts';
-export { ALCO_POLICY, AlcoService, type PolicyLine, type PolicyStatus } from './alco.ts';
+export { ALCO_POLICY, AlcoService, REPLACEMENT_SPREAD_PCT, depositRateMoves, type PolicyLine, type PolicyStatus } from './alco.ts';
 export { ProfitabilityService, FTP_CURVE, LOSS_RATE, type ProfitLine } from './profitability.ts';
 export { BudgetService, type BudgetLine, type BudgetEvent } from './budget.ts';
 export { BranchScorecardService, type BranchLine } from './branchScorecard.ts';
@@ -96,4 +97,4 @@ export { NEXT_PRODUCT_BANDS, NEXT_PRODUCT_MIN_AUC, NextProductModelService, type
 export { DecisionTableService, PRICING_EXCEPTION_BP, compileTable, parseCell, validateTable, type CellValue, type Decision, type DecisionTable, type TableEdit } from './decisionTables.ts';
 export { SURVIVAL_FEATURES, SURVIVAL_LABELS, SurvivalModelService, fitCox, outlook, type SurvivalRecord } from './survivalModel.ts';
 export { ActivityService } from './activity.ts';
-export { AiConnectionStore, ANTHROPIC_KEY, settingsKeyFrom, type AiConnectionStatus } from './aiSettings.ts';
+export { AiBudgetStore, AiConnectionStore, ANTHROPIC_KEY, settingsKeyFrom, type AiConnectionStatus } from './aiSettings.ts';

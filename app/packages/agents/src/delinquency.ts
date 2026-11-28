@@ -34,6 +34,8 @@ export const ASSIGN_COLLECTIONS = /\b(?:assign|send|give|hand|queue)\b[^.?!]*\bt
 /** "Is Eastgate's 60+ new loans or older ones?", "underwriting or collections?" (D2). */
 export const NEW_OR_OLDER = /\bnew(?:ly)?\b[^.?!]*\b(?:or|vs\.?|versus|against)\b[^.?!]*\b(?:old|older|existing|seasoned)\b|\bunderwriting or collections\b|\bcollections or underwriting\b|\bnewly (?:60|delinquent|past due)\b|\bnew to 60\b/i;
 /** "Who makes our subprime loans?", "near-prime delinquency by officer" (D4). */
+/** "Which loans made by Ana Ruiz are 30+ days past due?": one officer's late loans (A2). */
+export const MADE_BY = /\bloans? (?:made|booked|originated|written) by ((?:[A-Z][\w.'’-]*)(?: [A-Z][\w.'’-]+)?)/;
 export const ORIGINATOR = /\b(?:near[- ]prime|sub-?prime|below[- ]prime)\b[^.?!]*\b(?:officers?|who (?:made|makes)|originat\w*|channel|indirect|dealers?)\b|\bwho (?:made|makes|originated|originates|books?)\b[^.?!]*\b(?:near[- ]prime|sub-?prime|below[- ]prime|weak(?:er)? credit|low(?:er)? scores?)\b/i;
 /** How many loans one approval sends to the collections team. */
 const ASSIGN_CAP = 100;
@@ -72,6 +74,11 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       const t = text.toLowerCase();
       const category = toCategory(t);
       const branch = /\b(?:at|for|in) ([A-Z][a-z]+)(?:'s|’s)?\b/.exec(text.replace(/\b(?:at|for|in) (?:the |our )?(?:collections?|Auto|Mortgage|HELOC|Personal|Business|Consumer|Commercial)\b/g, ''))?.[1];
+      const by = MADE_BY.exec(text);
+      if (by) {
+        const days = /\b(30|60|90|180|360)\s*\+|\b(30|60|90|180|360) days/.exec(t);
+        return { tool: 'dq_loans', args: { min_days: days ? Number(days[1] ?? days[2]) : 30, officer: by[1] } };
+      }
       if (ORIGINATOR.test(text)) return { tool: 'dq_by_originator', args: { band: /\bsub-?prime\b/i.test(text) ? 'subprime' : /\bnear[- ]prime\b/i.test(text) ? 'near_prime' : 'below_prime' } };
       if (NEW_OR_OLDER.test(text)) return { tool: 'dq_new_vs_older', args: { ...(category ? { category } : {}), ...(branch ? { branch } : {}) } };
       if (ASSIGN_COLLECTIONS.test(text)) {
@@ -172,12 +179,12 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       },
       {
         name: 'dq_loans',
-        description: 'The largest open loans at least min_days past due, optionally one category or branch: borrower, product, branch, balance, days and bucket.',
-        input: z.object({ min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), branch: z.string().max(40).optional(), limit: z.number().int().min(1).max(50).default(20) }).strict(),
-        run: async (a: { min_days: number; category?: string; branch?: string; limit: number }, ctx) => {
+        description: 'The largest open loans at least min_days past due, optionally one category, branch or loan officer who made them: borrower, product, branch, balance, days and bucket.',
+        input: z.object({ min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), branch: z.string().max(40).optional(), officer: z.string().max(80).optional().describe('The loan officer who made the loans, by full name'), limit: z.number().int().min(1).max(50).default(20) }).strict(),
+        run: async (a: { min_days: number; category?: string; branch?: string; officer?: string; limit: number }, ctx) => {
           guard(ctx);
-          const list = await dq.loans({ ...scope(ctx), minDays: a.min_days, category: a.category, branch: a.branch, limit: a.limit });
-          const at = a.branch ? ` at ${a.branch}` : '';
+          const list = await dq.loans({ ...scope(ctx), minDays: a.min_days, category: a.category, branch: a.branch, officer: a.officer, limit: a.limit });
+          const at = `${a.branch ? ` at ${a.branch}` : ''}${a.officer ? ` made by ${a.officer}` : ''}`;
           if (!list.length) return { text: `No ${a.category ? `${a.category} ` : ''}loans${at} are ${a.min_days}+ days past due in your view.` };
           const total = list.reduce((s, l) => s + l.balance, 0);
           const kind = a.category ? `${a.category} ` : '';
@@ -285,7 +292,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
           const manager = p.branches.length === 1 ? await managerOf(p.branches[0]!) : null;
           return {
             text: `Sent ${p.what}, ${m(p.total)}, to the collections team. They’ll see ${p.loanIds.length === 1 ? 'it' : 'them'} in their queue; DI contacted nobody.${manager ? ` ${manager.name} manages ${p.branches[0]}; you can ask for a recovery plan.` : ''}`,
-            ...(manager && manager.name !== ctx.user.name ? { suggestions: [`Create a task for ${manager.name} to send ${ctx.user.name} a recovery plan for ${p.branches[0]}’s 60+ loans`] } : {}),
+            suggestions: [...(manager && manager.name !== ctx.user.name ? [`Create a task for ${manager.name} to send ${ctx.user.name} a recovery plan for ${p.branches[0]}’s 60+ loans`] : []), ...(ctx.modules.includes('followthrough') ? ['How are the loans we sent to collections doing?'] : [])],
           };
         },
       },

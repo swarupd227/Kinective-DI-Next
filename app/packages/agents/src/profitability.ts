@@ -139,7 +139,8 @@ export function profitabilityModule(svc: ProfitabilityService, nii?: NiiService 
           return {
             text: `Products contribute **${m(a.total)} a year** before overhead: ${m(loans.reduce((s, l) => s + l.contribution, 0))} from loans and ${m(deps.reduce((s, l) => s + l.contribution, 0))} from deposits. **${best.name}** contributes the most, ${m(best.contribution)}.${bestMargin ? ` Among loans, ${bestMargin.name.toLowerCase()} earns the most on its balance, ${p2(bestMargin.marginPct)}.` : ''}${losers.length ? ` ${losers.map((l) => `${l.name} loses ${m(-l.contribution)}${l.side === 'deposit' ? ': it pays more than its funding is worth' : ' after its credit and servicing costs'}`).join('; ')}.` : ''} This uses DI’s standard FTP curve, loss rates and costs; your own allocations would replace them.`,
             blocks: [moduleTable(spec, 'Contribution by product', ctx.runId, 'profit.products', productCols, productRows(a.byProduct))],
-            suggestions: ['Which branches contribute the most?', 'Where is the allowance?', 'How is profitability calculated?'],
+            // A deposit product losing money leads to what a lower renewal rate would do (D5), for whoever can see rate risk.
+            suggestions: [...(losers.some((l) => l.side === 'deposit' && /certificate/i.test(l.name)) && ctx.modules.includes('irr') ? ['What if certificate renewals were priced 25 bp lower?'] : []), 'Which branches contribute the most?', 'Where is the allowance?', 'How is profitability calculated?'],
           };
         },
       },

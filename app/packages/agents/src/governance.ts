@@ -2,7 +2,7 @@
 // only, and every figure and graph is written by code. The model chooses the tool and nothing else.
 import { z } from 'zod';
 import type { AuditLogPage, AuditRunTrace, LineageGraphBlock } from '@dinext/block-schemas';
-import { CoreError, type ConceptView, type GovernanceService, type LineageService, type OntologyService, type UsageGroup } from '@dinext/di-core';
+import { CoreError, type AiBudgetStore, type ConceptView, type GovernanceService, type LineageService, type OntologyService, type UsageGroup } from '@dinext/di-core';
 import { ontology } from '@dinext/ontology';
 import { newBlockId } from './answer.ts';
 import { moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
@@ -329,7 +329,13 @@ const DAYS: Record<string, number> = { today: 1, week: 7, month: 30, quarter: 90
 const AUDIT_SOURCES = [{ kind: 'table' as const, label: 'Agent Audit Log', ref: 'table:ai_audit_event' }];
 const withSources = <B extends { provenance: { sources?: unknown[] } }>(b: B, sources: typeof AUDIT_SOURCES): B => ({ ...b, provenance: { ...b.provenance, sources } });
 
-export function governanceModule(gov: GovernanceService, year: () => number, trail: () => AuditLogReader | undefined = () => undefined): ModuleSpec {
+/** "Set the AI budget for Report Builder to $50 a month" (T3). */
+const AI_BUDGET_SET = /\bset (?:the |an )?(?:monthly )?AI budget (?:for|of) (?:the )?(.+?)(?: agent)? to \$?([\d,]+(?:\.\d+)?)/i;
+const AI_BUDGET = /\bAI budgets?\b|\bover (?:its|their|the) budget\b/i;
+/** Share of a budget that raises the alert. */
+export const AI_BUDGET_ALERT = 0.8;
+
+export function governanceModule(gov: GovernanceService, year: () => number, trail: () => AuditLogReader | undefined = () => undefined, budgets: AiBudgetStore | null = null): ModuleSpec {
   const noAccess = 'AI usage reports need the AI usage permission. You can ask about your own usage.';
   const admin = (ctx: ModuleContext) => {
     if (!ctx.modules.includes('ai-admin')) throw new CoreError('NO_ACCESS', noAccess);
@@ -348,9 +354,20 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
     id: 'governance',
     prefix: 'gov',
     agent: 'AI Governance',
-    request: /\baudit (log|trail)\b|\bagent runs?\b|\b(failed|refused) runs?\b|\bruns? (that )?(failed|were refused)\b|\bAI (cost|usage|spend)\b|\btokens?\b|\b(run )?trace (for|of) (run )?R-|\bR-\d{8}-\w+\b|\bhigh[- ]risk approvals?\b|\bapprovals? (made )?through agents\b|\bhow much have I used\b|\bmy (AI )?usage\b|\b(answer|negative|user) feedback\b|\bthumbs[- ]down\b/i,
+    request: /\baudit (log|trail)\b|\bagent runs?\b|\b(failed|refused) runs?\b|\bruns? (that )?(failed|were refused)\b|\bAI (cost|usage|spend)\b|\btokens?\b|\b(run )?trace (for|of) (run )?R-|\bR-\d{8}-\w+\b|\bhigh[- ]risk approvals?\b|\bapprovals? (made )?through agents\b|\bhow much have I used\b|\bmy (AI )?usage\b|\b(answer|negative|user) feedback\b|\bthumbs[- ]down\b|\bAI budgets?\b/i,
     noAccess,
     sources: [{ kind: 'table', label: 'AI usage ledger', ref: 'table:ai_run' }],
+    // An agent at 80% of its monthly budget is on the administrator's day (T3).
+    today: async (ctx) => {
+      if (!budgets || !ctx.modules.includes('ai-admin')) return null;
+      const limits = await budgets.all();
+      if (!Object.keys(limits).length) return null;
+      const month = await resolve(undefined);
+      const near = (await gov.usage(month, 'agent')).items.map((i) => ({ ...i, used: limits[i.name] ? i.cost / limits[i.name]! : 0 })).filter((i) => i.used >= AI_BUDGET_ALERT).sort((x, y) => y.used - x.used);
+      const [first] = near;
+      if (!first) return null;
+      return { id: 'ai_budget', title: `${first.name} has used ${Math.round(first.used * 100)}% of its AI budget`, why: `${usd(first.cost)} of ${usd(limits[first.name]!)} in ${monthLabel(month)}.${near.length > 1 ? ` ${near.length - 1} more ${near.length === 2 ? 'agent is' : 'agents are'} over 80%.` : ''}`, badge: 'AI budget', ask: 'Show AI cost by agent', weight: first.used >= 1 ? 120 : 75, actions: [{ label: 'See AI cost by agent', ask: 'Show AI cost by agent' }, { label: 'Raise the budget', ask: `Set the AI budget for ${first.name} to $${Math.ceil((limits[first.name]! * 1.5) / 10) * 10} a month` }] };
+    },
     prompt: ({ tenant, user, title }) => `You are the AI Governance agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) is asking what the AI has done.
 
 - "Show AI cost by agent for October", "Who used the most tokens last month?": gov_usage.
@@ -364,6 +381,9 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
       const t = clean(text);
       const month = monthIn(t);
       const when = month ? { month } : {};
+      const set = AI_BUDGET_SET.exec(t);
+      if (set) return { tool: 'gov_budget_set', args: { agent: set[1]!.trim(), monthly_usd: Number(set[2]!.replace(/,/g, '')) } };
+      if (AI_BUDGET.test(t)) return { tool: 'gov_usage', args: { group_by: 'agent', ...when } };
       const run = /\bR-\d{8}-\w+\b/.exec(t)?.[0];
       if (run) return { tool: 'gov_trace', args: { run_id: run } };
       if (/\baudit (log|trail)\b|\bagent runs?\b|\b(failed|refused) runs?\b|\bruns? (that )?(failed|were refused)\b/i.test(t)) {
@@ -388,8 +408,33 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
           const u = await gov.usage(month, a.group_by);
           if (!u.items.length) return { text: `There’s no AI usage recorded for ${monthLabel(month)}.` };
           const top = u.items[0]!;
-          return { text: `In ${monthLabel(month)}, DI ran **${plural(u.totals.prompts, 'prompt')}** for **${usd(u.totals.cost)}**, using ${u.totals.tokens.toLocaleString('en-US')} tokens. **${top.name}** cost the most, at ${usd(top.cost)}. Tokens and cost cover the model only; voice isn’t included yet.`, blocks: [moduleTable(spec, `AI usage by ${GROUP_LABEL[a.group_by].toLowerCase()}, ${monthLabel(month)}`, ctx.runId, 'ai.usage.report', [{ field: 'name', headerName: GROUP_LABEL[a.group_by], type: 'text' }, { field: 'prompts', headerName: 'Prompts', type: 'count' }, { field: 'tokens', headerName: 'Tokens', type: 'count' }, { field: 'tools', headerName: 'Tool calls', type: 'count' }, { field: 'approvals', headerName: 'Approvals', type: 'count' }, { field: 'cost', headerName: 'Cost', type: 'text' }], u.items.map((i) => ({ name: i.name, prompts: i.prompts, tokens: i.tokens, tools: i.tools, approvals: i.approvals, cost: usd(i.cost) })))] };
+          // By agent, each one's monthly budget and how much of it is used (T3).
+          const limits = a.group_by === 'agent' && budgets ? await budgets.all().catch(() => ({}) as Record<string, number>) : {};
+          const budgeted = Object.keys(limits).length > 0;
+          const used = (i: { name: string; cost: number }) => (limits[i.name] ? i.cost / limits[i.name]! : null);
+          const near = u.items.filter((i) => (used(i) ?? 0) >= AI_BUDGET_ALERT);
+          const budgetText = budgeted ? (near.length ? ` ${near.map((i) => `**${i.name}** has used ${Math.round(used(i)! * 100)}% of its ${usd(limits[i.name]!)} budget`).join('; ')}.` : ' Every agent with a budget is under 80% of it.') : a.group_by === 'agent' && budgets ? ' No agent has a monthly budget yet; set one and DI alerts you at 80%.' : '';
+          const table = moduleTable(spec, `AI usage by ${GROUP_LABEL[a.group_by].toLowerCase()}, ${monthLabel(month)}`, ctx.runId, 'ai.usage.report', [{ field: 'name', headerName: GROUP_LABEL[a.group_by], type: 'text' }, { field: 'prompts', headerName: 'Prompts', type: 'count' }, { field: 'tokens', headerName: 'Tokens', type: 'count' }, { field: 'tools', headerName: 'Tool calls', type: 'count' }, { field: 'approvals', headerName: 'Approvals', type: 'count' }, { field: 'cost', headerName: 'Cost', type: 'text' }, ...(budgeted ? [{ field: 'budget', headerName: 'Budget used', type: 'text' as const }] : [])], u.items.map((i) => ({ name: i.name, prompts: i.prompts, tokens: i.tokens, tools: i.tools, approvals: i.approvals, cost: usd(i.cost), ...(budgeted ? { budget: limits[i.name] ? `${Math.round(used(i)! * 100)}% of ${usd(limits[i.name]!)}` : '—' } : {}) })));
+          const rowsWithActions = a.group_by === 'agent' && budgets ? withRowActions(table, u.items.map((i) => ({ actions: [{ label: limits[i.name] ? 'Change the budget' : 'Set a budget', link: `/c/new?q=${encodeURIComponent(`Set the AI budget for ${i.name} to $${Math.max(10, Math.ceil((i.cost * 1.5) / 10) * 10)} a month`)}` }] }))) : table;
+          return { text: `In ${monthLabel(month)}, DI ran **${plural(u.totals.prompts, 'prompt')}** for **${usd(u.totals.cost)}**, using ${u.totals.tokens.toLocaleString('en-US')} tokens. **${top.name}** cost the most, at ${usd(top.cost)}.${budgetText} Tokens and cost cover the model only; voice isn’t included yet.`, blocks: [rowsWithActions], ...(a.group_by === 'agent' && budgets && !budgeted ? { suggestions: [`Set the AI budget for ${top.name} to $${Math.max(10, Math.ceil((top.cost * 1.5) / 10) * 10)} a month`] } : {}) };
         },
+      },
+      {
+        name: 'gov_budget_set',
+        description: 'Prepare setting an agent’s monthly AI budget in dollars; DI alerts the administrator when an agent reaches 80% of it. 0 clears it. Returns approval_required.',
+        input: z.object({ agent: z.string().min(2).max(60), monthly_usd: z.number().min(0).max(100_000) }).strict(),
+        run: async (a: { agent: string; monthly_usd: number }, ctx) => {
+          admin(ctx);
+          if (!budgets) throw new CoreError('NOT_FOUND', 'AI budgets aren’t set up in this environment.');
+          const month = await resolve(undefined);
+          const known = (await gov.usage(month, 'agent')).items;
+          const hit = known.find((i) => i.name.toLowerCase() === a.agent.toLowerCase()) ?? known.find((i) => i.name.toLowerCase().includes(a.agent.toLowerCase()));
+          if (!hit) throw new CoreError('NOT_FOUND', `No agent called ${a.agent} has run this month. They are: ${known.map((i) => i.name).join(', ')}.`);
+          const now = (await budgets.all())[hit.name];
+          const clear = a.monthly_usd === 0;
+          return { change: { summary: clear ? `Clear the AI budget for ${hit.name}` : `Set ${hit.name}’s AI budget to ${usd(a.monthly_usd)} a month`, changes: [{ label: `${hit.name} monthly budget`, before: now ? usd(now) : 'None', after: clear ? 'None' : usd(a.monthly_usd) }, { label: `Used in ${monthLabel(month)}`, before: '—', after: usd(hit.cost) }], text: `I’ve prepared the budget for **${hit.name}**. DI tells you on Home when it reaches 80%.`, done: clear ? `Cleared ${hit.name}’s budget.` : `${hit.name}’s AI budget is ${usd(a.monthly_usd)} a month.`, risk: 'low', apply: { agent: hit.name, monthly: clear ? null : a.monthly_usd } } };
+        },
+        apply: async (p: { agent: string; monthly: number | null }, _m, ctx) => budgets!.set(p.agent, p.monthly, ctx.user.name),
       },
       {
         name: 'gov_my_usage',

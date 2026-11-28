@@ -22,6 +22,8 @@ const APPOINTMENTS_REQUEST = /\b(?:today['’]s|my branch['’]s|the branch['’
 const CALLS = /\b(?:create|make|set up|hand out|assign)\b[^.?!]{0,40}\b(?:retention )?calls?\b[^.?!]{0,60}\b(?:money|moving|leaving)\b|\bassign (?:a )?retention call for\b|\bcreate (?:a )?retention call for\b/i;
 const CHECKING_FLAG = /\bremind\s+(.+?)\s+to offer checking to\s+(.+?)(?:\s+at\s+[\d:]+\s*(?:am|pm)?)?\s*$/i;
 const TAKE = /\btake (?:ownership of|over|on) (?:issue |case |complaint )?#?(\d{3,7})\b/i;
+/** "Where is Aaron Ibrahim's money going?" (S2). */
+export const MONEY_TRAIL = /\b[Ww]here (?:is|did|has|does) ((?:[A-Z][\w.'’-]*)(?: [A-Z][\w.'’-]+)?)['’]s money (?:go|going|gone|went)\b/;
 const NO_ACCESS = 'The morning briefing is for branch managers.';
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
@@ -176,7 +178,7 @@ export function morningModule(deps: MorningDeps): ModuleSpec {
   const leavingTable = (list: MoneyLeaving[], ctx: ModuleContext, branch: string, asOf: string, helper: string | null) => {
     const shown = list.slice(0, 25);
     const table = moduleTable(spec, 'Members moving money out', ctx.runId, 'morning.leaving', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'deposits', headerName: 'On deposit', type: 'currency' }, { field: 'years', headerName: 'Years a member', type: 'number' }, { field: 'reason', headerName: 'What happened', type: 'text' }], shown.map((m) => ({ name: `${m.name} (…${m.last4})`, deposits: m.deposits, years: m.years, reason: m.reason })), asOf);
-    const rows = withRowActions(table, shown.map((m) => ({ ...(deps.memberLink && ctx.modules.includes('records-members') ? { link: deps.memberLink(m.partyId) } : {}), actions: [{ label: 'Create a retention call', link: askLink(`Create a retention call for ${m.name}`) }, ...(helper ? [{ label: `Assign to ${first(helper)}`.slice(0, 30), link: askLink(`Assign a retention call for ${m.name} to ${helper}`) }] : [])] })));
+    const rows = withRowActions(table, shown.map((m) => ({ ...(deps.memberLink && ctx.modules.includes('records-members') ? { link: deps.memberLink(m.partyId) } : {}), actions: [{ label: 'Create a retention call', link: askLink(`Create a retention call for ${m.name}`) }, { label: 'Where did it go?', link: askLink(`Where is ${m.name}’s money going?`) }, ...(helper ? [{ label: `Assign to ${first(helper)}`.slice(0, 30), link: askLink(`Assign a retention call for ${m.name} to ${helper}`) }] : [])] })));
     return withTableActions(rows, [{ label: `Create retention calls for the top ${Math.min(TOP, list.length)}`, ask: `Create retention calls for the top ${Math.min(TOP, list.length)} members moving money out` }]);
   };
   const spec: ModuleSpec = {
@@ -348,4 +350,57 @@ DI never contacts a member: calls and offers are made by staff.`,
     ],
   };
   return spec;
+}
+
+/** Where a member's money goes (S2), for anyone who meets members: its own module, so frontline staff have it too. */
+export function moneyTrailModule(deps: Pick<MorningDeps, 'morning'>): ModuleSpec {
+  const trailSpec: ModuleSpec = {
+    id: 'trail',
+    prefix: 'trail',
+    agent: 'Money Trail',
+    request: MONEY_TRAIL,
+    noAccess: 'Member transactions aren’t part of your DI access.',
+    sources: [{ kind: 'table', label: 'ACH and direct deposit feed', ref: 'table:cdm_transaction' }],
+    prompt: ({ tenant, user, title }) => `You are the Money Trail agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) wants to know where one member's money goes.
+
+- trail_member (member): direct deposits by who pays them and whether they stopped, regular payments out by payee, and the last 30 days of transfers and withdrawals.`,
+    plan: (t) => ({ tool: 'trail_member', args: { member: MONEY_TRAIL.exec(t)?.[1] ?? t } }),
+    tools: [
+      {
+        name: 'trail_member',
+        description: 'Where one member’s money goes: direct deposits by who pays them and whether they stopped, regular payments out by payee (a mortgage or loan held elsewhere), and the last 30 days of transfers and withdrawals by kind.',
+        input: z.object({ member: z.string().min(2).max(80) }).strict(),
+        run: async (a: { member: string }, ctx) => {
+          if (!ctx.modules.includes('trail')) throw new CoreError('NO_ACCESS', 'Member transactions aren’t part of your DI access.');
+          const hits = await deps.morning.member(a.member, ctx.purviewBranches);
+          if (hits.length !== 1) throw new CoreError(hits.length ? 'INVALID' : 'NOT_FOUND', hits.length ? `${hits.length} members are called ${a.member}: ${hits.map((h) => `${h.name} at ${h.branch}`).join(', ')}. Which one?` : `I couldn’t find a member called ${a.member} that you can see.`);
+          const who = hits[0]!;
+          const t = await deps.morning.moneyTrail(who.partyId);
+          if (!t) return { text: 'Transactions aren’t loaded for this institution yet.' };
+          const stopped = t.deposits.filter((d) => d.stopped);
+          const elsewhere = t.payments.filter((p) => p.monthly).slice(0, 3);
+          const parts = [
+            ...stopped.map((d) => `direct deposit from **${d.from}** (${usd(d.each)}) stopped after ${on(d.last)}`),
+            ...t.deposits.filter((d) => !d.stopped).slice(0, 1).map((d) => `direct deposit from ${d.from} (${usd(d.each)}) still arrives`),
+            ...elsewhere.map((p) => `pays **${p.to}** ${usd(p.each)} a month`),
+          ];
+          const out = t.out30.reduce((n, o) => n + o.amount, 0);
+          const lead = parts.length ? `${who.name}: ${parts.join('; ')}.` : `${who.name} has no direct deposits or regular payments in the transaction feed.`;
+          const offer = elsewhere.find((p) => /mtg|mortgage|cooper|loan|auto|finance|bank/i.test(p.to));
+          const rows = [
+            ...t.deposits.map((d) => ({ kind: 'Direct deposit in', who: d.from, amount: d.each, last: d.last, note: d.stopped ? 'Stopped' : 'Arriving' })),
+            ...t.payments.slice(0, 6).map((p) => ({ kind: 'Payment out', who: p.to, amount: p.each, last: p.last, note: p.monthly ? `Monthly, ${p.times} times` : `${p.times} ${p.times === 1 ? 'time' : 'times'}` })),
+            ...t.out30.map((o) => ({ kind: `${o.kind}, last 30 days`, who: o.channel, amount: o.amount, last: t.asOf, note: `${o.count} ${o.count === 1 ? 'time' : 'times'}` })),
+          ];
+          return {
+            text: `${lead}${out ? ` In the last 30 days, ${usd(out)} left their shares, most as ${t.out30[0]!.kind.toLowerCase()}.` : ''}${offer ? ` The payment to ${offer.to} looks like a loan held elsewhere: a refinance conversation is worth having.` : ''} From the transaction feed as of ${on(t.asOf)}.`,
+            blocks: rows.length ? [moduleTable(trailSpec, `Where ${who.name}’s money goes`, ctx.runId, 'trail.member', [{ field: 'kind', headerName: 'What', type: 'text' }, { field: 'who', headerName: 'From or to', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'last', headerName: 'Last', type: 'date' }, { field: 'note', headerName: 'Pattern', type: 'text' }], rows, t.asOf)] : [],
+            suggestions: [`Prepare me for my meeting with ${who.name}`, ...(ctx.modules.includes('morning') ? [`Create a retention call for ${who.name}`] : [])],
+            sources: [{ kind: 'table', label: 'ACH and direct deposit feed', ref: 'table:cdm_transaction' }, { kind: 'table', label: 'Share transactions', ref: 'table:cdm_share_transaction' }],
+          };
+        },
+      },
+    ],
+  };
+  return trailSpec;
 }

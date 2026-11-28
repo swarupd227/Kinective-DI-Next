@@ -20,7 +20,7 @@ export { workflowBuilderModule, parseWorksheetRequest, referralFields } from './
 export { formLayoutModule, parseLayoutRequest, FORM_LAYOUT_AGENT } from './formLayout.ts';
 export { parseRepeat, type Repeat } from './workspace.ts';
 export { NO_TABLE_EDITS, columnStatRows, restoreAsk, tablesModule } from './tables.ts';
-export { callReportModule, campaignModule, collectionsModule, operationsModule, segModule } from './moreModules.ts';
+export { CLICKERS, callReportModule, campaignModule, collectionsModule, operationsModule, referralTypeFor, segModule } from './moreModules.ts';
 export { runRetention, runRetentionOffline, parseRetentionRequest, maturingText, costText, RETENTION_AGENT, RETENTION_REQUEST, type RetentionInput, type RetentionOutcome } from './retention.ts';
 export { asksSomething, incentiveNextSteps, runIncentives, runIncentivesOffline, parseIncentivesRequest, scorecardText, shortfalls, teamBlock, teamText, explainText, batchText, batchesText, payoutCard, GI_AGENT, GI_REQUEST, type IncentivesInput, type IncentivesOutcome } from './incentives.ts';
 export { runInbox, runInboxOffline, parseInboxRequest, inboxList, changeCard, InboxFinish, INBOX_AGENT, INBOX_REQUEST, type InboxOutcome, type InboxInput } from './inbox.ts';
@@ -45,7 +45,7 @@ export { liquidityModule, runoffFrom } from './liquidity.ts';
 export { membershipModule } from './membership.ts';
 export { bankText } from './concierge.ts';
 export { ALCO_SECTIONS, alcoAnalyses } from './alco.ts';
-export { asksAboutStaff } from './incentives.ts';
+export { asksAboutStaff, tierPath } from './incentives.ts';
 export { boardAnalyses, boardScorecard } from './scorecard.ts';
 export { CAPITAL_PLAN_REQUEST, CAPITAL_PLAN_SECTIONS, amountFrom, capitalPlanAnalyses, capitalPlanModule, capitalPlanQuestion, parseCapitalPlan, type CapitalPlanQuestion } from './capitalPlan.ts';
 export { OPRISK_REQUEST, OPRISK_SECTIONS, opRiskAnalyses, opRiskModule, opRiskQuestion, type OpRiskQuestion } from './oprisk.ts';
@@ -90,4 +90,5 @@ export { NEXT_PRODUCT_REQUEST, modelProductIn, nextProductModule } from './nextP
 export { DECISION_RULES_REQUEST, caseIn, decisionRulesModule, editsIn, tableIn } from './decisionRulesAgent.ts';
 export { SURVIVAL_REQUEST, survivalModule } from './survivalAgent.ts';
 export { ACTIVITY_REQUEST, activityModule } from './activity.ts';
-export { MONEY_LEAVING_REQUEST, MORNING_REQUEST, appointmentList, morningList, morningModule, morningSummary, openingLine, pace, readMorning, type Morning, type MorningDeps } from './morning.ts';
+export { COLLECTIONS_RESULT, RENEWAL_RESULT, followThroughModule } from './followThrough.ts';
+export { MONEY_LEAVING_REQUEST, MONEY_TRAIL, MORNING_REQUEST, appointmentList, moneyTrailModule, morningList, morningModule, morningSummary, openingLine, pace, readMorning, type Morning, type MorningDeps } from './morning.ts';

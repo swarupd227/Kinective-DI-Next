@@ -5,7 +5,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import type { ApprovalCardBlock, Block, ListBlock, TableBlock } from '@dinext/block-schemas';
-import { usd, type ApprovalRecord as Approval, type GoalScore, type PayoutBatch, type ScoreExplanation, type Scorecard } from '@dinext/di-core';
+import { usd, type ApprovalRecord as Approval, type GoalScore, type InboxItem, type PayoutBatch, type ScoreExplanation, type Scorecard } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import type { ToolCallRecord } from './audit.ts';
 import type { GatewayContext, GatewayResult, GiChangeDraft, GiPayoutDraft, ToolGateway } from './gateway.ts';
@@ -143,7 +143,7 @@ export function teamBlock(cards: Scorecard[], runId: string, behindOnly = false)
   // sends a note to everyone behind.
   const behind = shown.filter((c) => c.behind).length;
   return withTableActions(
-    withRowActions(block, shown.map((c) => ({ link: askLink(`How is ${c.name} doing?`) }))),
+    withRowActions(block, shown.map((c) => ({ link: askLink(`How is ${c.name} doing?`), ...(c.behind ? { actions: [{ label: 'Book a 1:1', link: askLink(`Schedule a 1:1 with ${c.name} tomorrow at 9 am`) }] } : {}) }))),
     behind ? [{ label: `Send coaching notes to the ${behind} behind`, ask: 'Tell the people who are behind' }] : [],
   );
 }
@@ -319,12 +319,36 @@ export function incentiveNextSteps(kind: 'scorecard' | 'team' | 'explain', input
 }
 
 /** Shows an outcome. Shared by the live agent and the offline planner. */
-async function show(kind: z.infer<typeof IncentivesFinish>['outcome'], message: string, s: Shown, input: IncentivesInput, sink: RunSink, base: Pick<IncentivesOutcome, 'toolCalls' | 'usage'>): Promise<IncentivesOutcome> {
+/** Referral stages in the order a referral moves toward a sale: later is closer to closing. */
+const TOWARD_SALE = ['New Referral', 'Not Contacted', 'Left Message', 'Follow Up', 'Active', 'Loan App Taken'];
+
+/**
+ * The path to the next tier on a referral goal (S3): the person's own open referrals, closest to
+ * closing first, each opening the referral. With none open, the tier needs new referrals.
+ */
+export function tierPath(card: Scorecard, sent: InboxItem[], runId: string): { text: string; block: ListBlock | null } | null {
+  const goal = measured(card).find((g) => g.next && g.rule?.kind === 'tiered' && /referral/i.test(g.name));
+  if (!goal || periodClosed(card)) return null;
+  const open = sent.filter((i) => TOWARD_SALE.includes(i.stage)).sort((a, b) => TOWARD_SALE.indexOf(b.stage) - TOWARD_SALE.indexOf(a.stage) || a.ageDays - b.ageDays);
+  if (!open.length) return { text: ` None of your referrals is open now, so the next tier needs ${goal.next!.need} new ${goal.next!.need === 1 ? 'referral' : 'referrals'} sold this month.`, block: null };
+  const [first] = open;
+  return {
+    text: ` ${open.length} of your referrals ${open.length === 1 ? 'is' : 'are'} open; the closest to closing is ${first!.name}’s ${first!.typeLabel.toLowerCase()}, at ${first!.stage.toLowerCase()}${first!.assignee ? ` with ${first!.assignee.name}` : ''}.`,
+    block: { id: newBlockId('tier'), type: 'list', version: '1.0.0', title: 'Closest to closing', provenance: { agent: GI_AGENT, runId, operations: ['referral.inbox.list'], sources: [{ kind: 'workflow', label: 'Referrals you sent', ref: 'workflow:referral' }] }, freshness: { kind: 'workflow_event' }, data: { layout: 'list', items: open.slice(0, 5).map((i) => ({ id: `c${i.comId}`, icon: 'referral' as const, title: `${i.name}: ${i.typeLabel.toLowerCase()}`, subtitle: `${i.stage}, ${i.ageDays} ${i.ageDays === 1 ? 'day' : 'days'} old, ${i.assignee ? `with ${i.assignee.name}` : `in the ${i.queueName} queue`}.`, link: `/workflows/referrals/inbox?id=${i.comId}`, badge: { label: i.stage.slice(0, 30), tone: 'info' as const } })) } },
+  };
+}
+
+async function show(kind: z.infer<typeof IncentivesFinish>['outcome'], message: string, s: Shown, input: IncentivesInput, sink: RunSink, base: Pick<IncentivesOutcome, 'toolCalls' | 'usage'>, peek?: (name: string, args: unknown) => Promise<GatewayResult>): Promise<IncentivesOutcome> {
   const answer = { ...base, outcome: 'answer' as const, superseded: [] };
   const extra = message ? ` ${message}` : '';
   if (kind === 'scorecard' && s.card) {
-    await sink.text(`${scorecardText(s.card, s.card.employeeId === input.employeeId)}${extra}`, GI_AGENT);
+    const own = s.card.employeeId === input.employeeId;
+    // Someone chasing their own referral tier sees the referrals closest to closing.
+    const sent = own && peek && input.apps.includes('referrals') ? await peek('referral_inbox_list', { box: 'sent' }).then((r) => (r.ok ? (r.inbox ?? []) : []), () => []) : [];
+    const path = own && peek ? tierPath(s.card, sent, input.runId) : null;
+    await sink.text(`${scorecardText(s.card, own)}${path?.text ?? ''}${extra}`, GI_AGENT);
     await sink.block(scorecardBlock(s.card, input.runId));
+    if (path?.block) await sink.block(path.block);
     for (const step of incentiveNextSteps('scorecard', input, s.card)) sink.suggestion(step);
     return answer;
   }
@@ -411,7 +435,7 @@ export async function runIncentives(input: IncentivesInput, deps: { model: Model
           }
           toolCalls.push({ name: use.name, input: use.input, ok: true, ms: 0 });
           const f = parsed.data!;
-          return await show(f.outcome, grounded(f.message, corpus.join(' ')), shown, input, sink, { toolCalls, usage });
+          return await show(f.outcome, grounded(f.message, corpus.join(' ')), shown, input, sink, { toolCalls, usage }, (n, a) => deps.gateway.call(n, a, ctx, 'inbox'));
         }
         if (toolCalls.length >= MAX_TOOL_CALLS) {
           results.push({ type: 'tool_result', tool_use_id: use.id, is_error: true, content: 'Tool call budget reached. Call finish_turn now.' });
@@ -478,7 +502,7 @@ export async function runIncentivesOffline(input: IncentivesInput, deps: { gatew
     return r;
   };
   const refused = async (r: GatewayResult) => ({ ...(await show('not_found', String((r.content as { message?: string }).message ?? 'I couldn’t do that.'), {}, input, sink, base)), asked: !r.ok && r.code === 'FORM_INCOMPLETE' });
-  const done = (kind: z.infer<typeof IncentivesFinish>['outcome'], r: GatewayResult) => (r.ok ? show(kind, '', pick(r), input, sink, base) : refused(r));
+  const done = (kind: z.infer<typeof IncentivesFinish>['outcome'], r: GatewayResult) => (r.ok ? show(kind, '', pick(r), input, sink, base, (n, a) => deps.gateway.call(n, a, ctx, 'inbox')) : refused(r));
   const p = parseIncentivesRequest(input.text);
   const only = input.purviewBranches?.length === 1 ? input.purviewBranches[0] : undefined;
   if (p.intent === 'adjust') return done('approval', await call('gi_adjustment_prepare', { employee: p.employee, amount: p.amount ?? 0, ...(p.reason ? { reason_code: p.reason } : {}) }));

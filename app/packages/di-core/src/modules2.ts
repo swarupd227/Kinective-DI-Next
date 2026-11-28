@@ -906,12 +906,23 @@ export class CampaignService {
   }
 
   /** Members without a product, after suppression. The rule, not a model, decides who's removed. */
-  async audience(category: string, ctx: CoreContext) {
+  /** An age band such as "18–24" or "65+" as SQL on the member's age at the latest month-end (D6). */
+  private ageFilter(band?: string) {
+    if (!band) return { sql: '', params: [] as unknown[] };
+    const m = /^(\d+)\s*(?:[–-]\s*(\d+)|\+)$/.exec(band.trim());
+    if (!m) throw new CoreError('INVALID', `“${band}” isn’t an age band. Use one like 18–24 or 65+.`);
+    return { sql: ' AND TIMESTAMPDIFF(YEAR, p.birth_date, (SELECT MAX(month_end) FROM hist_member_month)) BETWEEN ? AND ?', params: [Number(m[1]), m[2] ? Number(m[2]) : 150] as unknown[] };
+  }
+
+  async audience(category: string, ctx: CoreContext, ageBand?: string) {
     const known = await rows<{ c: string }>(this.pool, 'SELECT DISTINCT loan_category AS c FROM cdm_loan');
-    const match = known.find((k) => k.c.toLowerCase().includes(category.toLowerCase()));
+    // "A loan" or "any loan" means no open loan of any kind (D6).
+    const anyLoan = /^(?:any|a|an)?\s*loans?$/i.test(category.trim());
+    const match = anyLoan ? { c: 'any loan' } : known.find((k) => k.c.toLowerCase().includes(category.toLowerCase()));
     if (!match) throw new CoreError('NOT_FOUND', `There’s no loan category called ${category}. They are: ${known.map((k) => k.c).join(', ')}.`);
     const scope = ctx.purviewBranches ? ' AND b.name IN (?)' : '';
-    const people = await rows<{ party_id: number }>(this.pool, `SELECT p.party_id FROM cdm_party p JOIN cdm_location b ON b.int_id = p.primary_branch_id LEFT JOIN (SELECT DISTINCT party_id FROM cdm_loan WHERE loan_category = ? AND close_date IS NULL) l ON l.party_id = p.party_id WHERE p.is_member = 1 AND l.party_id IS NULL${scope}`, [match.c, ...(ctx.purviewBranches ? [ctx.purviewBranches.length ? ctx.purviewBranches : ['']] : [])]);
+    const age = this.ageFilter(ageBand);
+    const people = await rows<{ party_id: number }>(this.pool, `SELECT p.party_id FROM cdm_party p JOIN cdm_location b ON b.int_id = p.primary_branch_id LEFT JOIN (SELECT DISTINCT party_id FROM cdm_loan WHERE (loan_category = ? OR ? = 1) AND close_date IS NULL) l ON l.party_id = p.party_id WHERE p.is_member = 1 AND l.party_id IS NULL${scope}${age.sql}`, [match.c, anyLoan ? 1 : 0, ...(ctx.purviewBranches ? [ctx.purviewBranches.length ? ctx.purviewBranches : ['']] : []), ...age.params]);
     const suppressed = await outreachSuppression(this.pool);
     const deceased = people.filter((p) => suppressed(p.party_id) === 'deceased').length;
     const optOut = people.filter((p) => suppressed(p.party_id) === 'opt_out').length;
@@ -920,12 +931,15 @@ export class CampaignService {
   }
 
   /** The audience's members who can be emailed: after suppression, with an email on file, in purview. */
-  async audienceMembers(category: string, ctx: CoreContext) {
+  async audienceMembers(category: string, ctx: CoreContext, ageBand?: string) {
     const known = await rows<{ c: string }>(this.pool, 'SELECT DISTINCT loan_category AS c FROM cdm_loan');
-    const match = known.find((k) => k.c.toLowerCase().includes(category.toLowerCase()));
+    // "A loan" or "any loan" means no open loan of any kind (D6).
+    const anyLoan = /^(?:any|a|an)?\s*loans?$/i.test(category.trim());
+    const match = anyLoan ? { c: 'any loan' } : known.find((k) => k.c.toLowerCase().includes(category.toLowerCase()));
     if (!match) throw new CoreError('NOT_FOUND', `There’s no loan category called ${category}. They are: ${known.map((k) => k.c).join(', ')}.`);
     const scope = ctx.purviewBranches ? ' AND b.name IN (?)' : '';
-    const people = await rows<{ party_id: number; first_name: string; email: string | null }>(this.pool, `SELECT p.party_id, p.first_name, c.email FROM cdm_party p JOIN cdm_location b ON b.int_id = p.primary_branch_id LEFT JOIN cdm_party_contact c ON c.party_id = p.party_id LEFT JOIN (SELECT DISTINCT party_id FROM cdm_loan WHERE loan_category = ? AND close_date IS NULL) l ON l.party_id = p.party_id WHERE p.is_member = 1 AND l.party_id IS NULL${scope} ORDER BY p.party_id`, [match.c, ...(ctx.purviewBranches ? [ctx.purviewBranches.length ? ctx.purviewBranches : ['']] : [])]);
+    const age = this.ageFilter(ageBand);
+    const people = await rows<{ party_id: number; first_name: string; email: string | null }>(this.pool, `SELECT p.party_id, p.first_name, c.email FROM cdm_party p JOIN cdm_location b ON b.int_id = p.primary_branch_id LEFT JOIN cdm_party_contact c ON c.party_id = p.party_id LEFT JOIN (SELECT DISTINCT party_id FROM cdm_loan WHERE (loan_category = ? OR ? = 1) AND close_date IS NULL) l ON l.party_id = p.party_id WHERE p.is_member = 1 AND l.party_id IS NULL${scope} ORDER BY p.party_id`.replace(' ORDER BY', `${age.sql} ORDER BY`), [match.c, anyLoan ? 1 : 0, ...(ctx.purviewBranches ? [ctx.purviewBranches.length ? ctx.purviewBranches : ['']] : []), ...age.params]);
     const suppressed = await outreachSuppression(this.pool);
     const kept = people.filter((p) => !suppressed(p.party_id));
     const reachable = kept.filter((p) => p.email);

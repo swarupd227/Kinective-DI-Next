@@ -3,7 +3,7 @@
 // Read-only and under the viewer's purview.
 import { z } from 'zod';
 import { CoreError, MEMBERSHIP_BENCHMARKS, type EngagementService, type MembershipService } from '@dinext/di-core';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const NO_ACCESS = 'Membership growth isn’t part of your DI access. It is for executives, the finance and marketing teams and branch managers.';
 const guard = (ctx: ModuleContext) => {
@@ -146,7 +146,9 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             const lowDigital = [...p.ages].sort((x, y) => x.digital - y.digital)[0]!;
             return {
               text: `${lead} Relationships are deepest at **${peak.band}** (${peak.productsPerMember.toFixed(2)} products). Only **${p1(lowLoan.loan)}** of members aged ${lowLoan.band} have a loan, and **${lowDigital.band}** is least digital (${p1(lowDigital.digital)}).`,
-              blocks: [moduleTable(spec, 'Penetration by age band', ctx.runId, 'mem.penetration.age', [{ field: 'band', headerName: 'Age', type: 'text' }, { field: 'members', headerName: 'Members', type: 'count' }, ...cols], p.ages.map((x) => ({ band: x.band, ...row(x) })))],
+              // Each age band can become an audience of its members without a loan, for the marketing platform (D6).
+              blocks: [withRowActions(moduleTable(spec, 'Penetration by age band', ctx.runId, 'mem.penetration.age', [{ field: 'band', headerName: 'Age', type: 'text' }, { field: 'members', headerName: 'Members', type: 'count' }, ...cols], p.ages.map((x) => ({ band: x.band, ...row(x) }))), p.ages.map((x) => (ctx.modules.includes('campaigns') ? { actions: [{ label: 'Build an audience', link: askLink(`Build an audience of members aged ${x.band} without a loan`) }] } : undefined)))],
+              suggestions: ctx.modules.includes('campaigns') ? [`Build an audience of members aged ${lowLoan.band} without a loan`] : [],
             };
           }
           if (a.focus === 'branch') {

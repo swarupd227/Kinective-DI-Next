@@ -407,6 +407,21 @@ export class ApiService {
     };
   }
 
+  /**
+   * DI's latest send with clicks, and the members who clicked but haven't applied for a loan since it
+   * went out (R1): who a branch should call next.
+   */
+  async clickersNotApplied() {
+    const [push] = await rows<{ push_id: number; campaign_name: string; category: string; pushed_at: unknown }>(this.pool, 'SELECT p.push_id, p.campaign_name, p.category, p.pushed_at FROM cmp_push p JOIN cmp_platform_metric m ON m.push_id = p.push_id ORDER BY p.pushed_at DESC LIMIT 1').catch(() => []);
+    if (!push) return null;
+    const clicked = (await this.clickers(push.push_id)).map((r) => Number(r.party_id));
+    const since = when(push.pushed_at).slice(0, 10);
+    const applied = clicked.length ? (await rows<{ party_id: number }>(this.pool, 'SELECT DISTINCT party_id FROM cdm_loan_application WHERE party_id IN (?) AND applied_date >= ?', [clicked, since])).map((r) => Number(r.party_id)) : [];
+    const left = clicked.filter((id) => !applied.includes(id));
+    const people = left.length ? await rows<{ party_id: number; first_name: string; last_name: string; branch: string }>(this.pool, 'SELECT p.party_id, p.first_name, p.last_name, l.name AS branch FROM cdm_party p JOIN cdm_location l ON l.int_id = p.primary_branch_id WHERE p.party_id IN (?) ORDER BY l.name, p.last_name', [left]) : [];
+    return { pushId: push.push_id, campaign: push.campaign_name, category: push.category, since, clicked: clicked.length, applied: applied.length, members: people.map((p) => ({ partyId: Number(p.party_id), name: `${p.first_name} ${p.last_name}`, branch: p.branch })) };
+  }
+
   /** The members behind a send's clicks, matched inside DI from the references the platform returned. */
   async clickers(pushId: number) {
     const [m] = await rows<{ clicked_refs: string | null }>(this.pool, 'SELECT clicked_refs FROM cmp_platform_metric WHERE push_id = ?', [pushId]);

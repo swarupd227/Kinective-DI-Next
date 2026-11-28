@@ -269,3 +269,32 @@ export class AlcoService {
     return { asOf, bank, policy, breaches, watch, headline, irrBreachShocks: irrBreach.map((s) => s.shockBp), earnings, capital, funding: fundingView, loans, irr, liq, totalAssets };
   }
 }
+
+/** What replacing a lost deposit costs: wholesale funding at the federal funds rate plus this spread, in percent. DI's assumption, stated wherever it is used. */
+export const REPLACEMENT_SPREAD_PCT = 0.25;
+
+/**
+ * Which deposit rates to change (E6), or what a given cut would do (D5): each product against the rate
+ * the institution's own deposit beta says it would pay now, the NII a cut gains in a year, and the
+ * break-even runoff, the share of the balance that could leave (replaced at wholesale cost) before the
+ * cut stops paying. A cut of 0 means the product already pays at or under its beta.
+ */
+export function depositRateMoves(pr: NonNullable<Awaited<ReturnType<AlcoService['pricing']>>>, opts: { category?: string; cutBp?: number } = {}) {
+  const beta = pr.total.repricingBeta ?? pr.total.beta;
+  const replacement = pr.fedFundsNow + REPLACEMENT_SPREAD_PCT;
+  const want = opts.category?.toLowerCase().replace(/s$/, '');
+  const moves = pr.products
+    .filter((p) => p.balance > 0 && (!want || p.category.toLowerCase().includes(want)))
+    .map((p) => {
+      const implied = beta === null ? null : p.rateThen + beta * (pr.marketMoveBp / 100);
+      const excessBp = implied === null ? 0 : Math.round((p.rateNow - implied) * 100);
+      const cutBp = Math.max(0, Math.min(opts.cutBp ?? excessBp, Math.round(p.rateNow * 100)));
+      const newRate = p.rateNow - cutBp / 100;
+      const gain = (p.balance * cutBp) / 10_000;
+      const perLeaver = Math.max(0.01, replacement - newRate);
+      const breakEven = cutBp ? cutBp / 100 / (cutBp / 100 + perLeaver) : 0;
+      return { category: p.category, balance: p.balance, rateNow: p.rateNow, implied, excessBp, cutBp, newRate, niiGain: Math.round(gain), breakEvenPct: Math.round(breakEven * 1000) / 10, breakEvenDollars: Math.round(p.balance * breakEven) };
+    })
+    .sort((a, b) => b.niiGain - a.niiGain);
+  return { beta, marketMoveBp: pr.marketMoveBp, replacementPct: replacement, moves };
+}

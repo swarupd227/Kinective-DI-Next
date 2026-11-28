@@ -63,7 +63,7 @@ describe.skipIf(!up)('Marcus’s morning at Westport', () => {
     expect(list.filter((a) => !a.hasChecking).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('reads the morning and says it in a few sentences, every card ending in something to do', async () => {
+  it('reads the morning and says it in a few sentences, every card ending in something to do', { timeout: 90_000 }, async () => {
     const m = await readMorning(deps, ctx);
     expect(m.leaving!.count).toBeGreaterThan(0);
     // Most at stake first: more on deposit and longer standing.

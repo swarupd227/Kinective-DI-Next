@@ -97,3 +97,33 @@ export class AiConnectionStore {
       .catch(() => {});
   }
 }
+
+/**
+ * Monthly AI budgets by agent (T3), in dollars, kept beside the AI connection in the platform settings
+ * under their own key: they never touch the stored API key. Plain JSON; nothing here is secret.
+ */
+export class AiBudgetStore {
+  constructor(private readonly pool: Pool) {}
+
+  async all(): Promise<Record<string, number>> {
+    const [rows] = await this.pool.query("SELECT value_sealed FROM di_setting WHERE setting = 'ai_budget'").catch(() => [[]]);
+    const v = (rows as { value_sealed: string | null }[])[0]?.value_sealed;
+    try {
+      return v ? (JSON.parse(v) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** Sets one agent's monthly budget, or clears it with null. */
+  async set(agent: string, monthly: number | null, by: string) {
+    const budgets = await this.all();
+    if (monthly === null) delete budgets[agent];
+    else budgets[agent] = Math.round(monthly * 100) / 100;
+    await this.pool.query(
+      `INSERT INTO di_setting (setting, value_sealed, updated_by, updated_at) VALUES ('ai_budget', ?, ?, ?)
+       ON DUPLICATE KEY UPDATE value_sealed = VALUES(value_sealed), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`,
+      [JSON.stringify(budgets), by.slice(0, 80), sql(new Date())],
+    );
+  }
+}

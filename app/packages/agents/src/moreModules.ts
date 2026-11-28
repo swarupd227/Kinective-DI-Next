@@ -3,7 +3,7 @@
 // Each states its limits: the Call Report agent is read-only, the Admin agent can't change its own
 // user or impersonate anyone, and DI never contacts a borrower or changes a loan.
 import { z } from 'zod';
-import { CALL_REPORT_EDITION, CR_ADJUST_REASONS, CR_RESOLUTIONS, type CrAdjustReason, type CrResolution, CAPABILITIES, CLASSES, CoreError, SEG_STAGES, USER_CLASSES, type CallReportLine, type CallReportService, stampUtc, csvCells, type FileStore, type ApiService, type CampaignService, type EngagementService, type GeographyService, type CollectionsService, type WatchedLoan, type OperationsService, type SegService } from '@dinext/di-core';
+import { type ReferralService, CALL_REPORT_EDITION, CR_ADJUST_REASONS, CR_RESOLUTIONS, type CrAdjustReason, type CrResolution, CAPABILITIES, CLASSES, CoreError, SEG_STAGES, USER_CLASSES, type CallReportLine, type CallReportService, stampUtc, csvCells, type FileStore, type ApiService, type CampaignService, type EngagementService, type GeographyService, type CollectionsService, type WatchedLoan, type OperationsService, type SegService } from '@dinext/di-core';
 import { money } from './pipelineAgent.ts';
 import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import type { Block } from '@dinext/block-schemas';
@@ -23,6 +23,12 @@ const dollars = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency
 const CAP_WORDS: [RegExp, string][] = [[/incentive|payout/i, 'approve_incentives'], [/referral/i, 'referrals'], [/pipeline|application/i, 'loan_pipeline'], [/report/i, 'reports'], [/complian|issue/i, 'compliance'], [/users?\b/i, 'manage_users'], [/data log/i, 'data_logs']];
 const capabilityFrom = (t: string) => CAP_WORDS.find(([w]) => w.test(t))?.[1];
 
+/** What each upload feeds (P2): where a late file shows, and the table lineage can trace. */
+const FEEDS: Record<string, { what: string; table?: string }> = { 'Core extract': { what: 'Every balance, loan and member figure', table: 'cdm_loan' }, 'Goal scores': { what: 'Goals & Incentives scorecards and the payouts approved from them' }, 'Card processor': { what: 'Card fees and the channel mix', table: 'cdm_share_transaction' }, 'LOS feed': { what: 'The loan pipeline and stalled applications', table: 'cdm_loan_application' } };
+
+/** "Tell everyone the data is stale" (T1). */
+const TELL_USERS = /\btell (?:everyone|all users|the users|users|people)\b[^.?!]*\b(?:stale|late|old|behind)\b/i;
+
 export function operationsModule(ops: OperationsService): ModuleSpec {
   const noAccess = 'Operations and user administration aren’t part of your DI access.';
   const need = (ctx: ModuleContext) => guard(ctx, 'operations', noAccess);
@@ -31,7 +37,7 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
     id: 'operations',
     prefix: 'ops',
     agent: 'Operations',
-    request: /\bis (the |our )?data (current|fresh|up to date|stale)\b|\bhow (fresh|current|old|recent) is (the |our )?data\b|\bnightly build\b|\bnew build\b|\blast night['’]?s? (build|load)\b|\buploaders?\b|\blate[- ]file\b|\b(data quality|dq) checks?\b|\bchecks? failed\b|\bcreate a user\b|\bwho can\b|\bwhy can['’]?t\b|\b(lock|unlock) .*(user|account)\b|^\s*(lock|unlock)\s+\S+\s+\S+\s*[.!?]?\s*$|\bspoof\b|\bimpersonate\b|\b(?:has|have) left\b|\bleaver\b|\boff-?board|\bremove (?:\w+ )?access\b|\bdeactivate\b|\b(?:to|into) the \w+ class\b|\bclass\b.*\b(?:to|into)\b|\bmake [A-Z][\w.'-]*(?: [A-Z][\w.'-]*)? an? (?:manager|lender|msr|executive|analyst|administrator)\b|\bsigned in\b|\bsign-?ins?\b|\bdormant\b|\blast (?:log|sign)/i,
+    request: /\bis (the |our )?data (current|fresh|up to date|stale)\b|\bhow (fresh|current|old|recent) is (the |our )?data\b|\bnightly build\b|\bnew build\b|\blast night['’]?s? (build|load)\b|\buploaders?\b|\blate[- ]file\b|\b(data quality|dq) checks?\b|\bchecks? failed\b|\bcreate a user\b|\bwho can\b|\bwhy can['’]?t\b|\b(lock|unlock) .*(user|account)\b|^\s*(lock|unlock)\s+\S+\s+\S+\s*[.!?]?\s*$|\bspoof\b|\bimpersonate\b|\b(?:has|have) left\b|\bleaver\b|\boff-?board|\bremove (?:\w+ )?access\b|\bdeactivate\b|\b(?:to|into) the \w+ class\b|\bclass\b.*\b(?:to|into)\b|\bmake [A-Z][\w.'-]*(?: [A-Z][\w.'-]*)? an? (?:manager|lender|msr|executive|analyst|administrator)\b|\bsigned in\b|\bsign-?ins?\b|\bdormant\b|\blast (?:log|sign)|\btell (?:everyone|all users|the users|users|people)\b[^.?!]*\b(?:stale|late|old|behind)\b/i,
     // Everyone may ask whether the data is current; without Operations they get the build's dates.
     shared: /\bis (the |our )?data (current|fresh|up to date|stale)\b|\bhow (fresh|current|old|recent) is (the |our )?data\b/i,
     noAccess,
@@ -69,6 +75,7 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
       const why = /\bwhy can'?t ((?:[A-Z][\w'-]*\s?){1,3}?)\s+(see|approve|open|work)\b(.*)$/i.exec(t);
       if (why) return { tool: 'iam_access_explain', args: { user: why[1]!.trim(), what: `${why[2]} ${why[3]}`.trim(), ...(/\b(?:the\s+)?([A-Z][a-z]+) (?:referrals|applications|reports)\b/.exec(why[3]!)?.[1] ? { branch: /\b(?:the\s+)?([A-Z][a-z]+) (?:referrals|applications|reports)\b/.exec(why[3]!)![1] } : {}) } };
       if (/\bwho can\b/i.test(t)) return { tool: 'iam_who_can', args: { what: t } };
+      if (TELL_USERS.test(t)) return { tool: 'ops_notice_users', args: {} };
       if (/\bchecks?\b/i.test(t)) return { tool: 'ops_checks_list', args: { failed_only: /\bfailed\b/i.test(t) } };
       return { tool: 'ops_build_status', args: {} };
     },
@@ -87,11 +94,27 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
           const built = /^\d{4}-\d{2}-\d{2}/.test(b.asOf) ? `${d.getUTCDate()} ${new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(d)} ${d.getUTCFullYear()}` : b.asOf;
           const finished = /^\d{4}-\d{2}-\d{2}$/.test(b.finishedOn) ? (() => { const f = new Date(`${b.finishedOn}T00:00:00Z`); return `${f.getUTCDate()} ${new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(f)} ${f.getUTCFullYear()}`; })() : b.finishedOn;
           // A stale build or a late file is someone's to chase (T1): a task to raise it with the vendor.
-          const chase = [...(b.stale ? [`Create a task to open a ticket with the vendor: no new build for ${b.ageDays} days`] : []), ...late.slice(0, 1).map((u) => `Create a task to ask the ${u.source} sender why the file arrived at ${u.arrived}, after ${u.dueBy}`)];
-          return { ...(chase.length ? { suggestions: chase } : {}), text: `${b.stale ? `**No new build for ${b.ageDays} days.** ` : ''}The latest build finished ${finished}, with data as of ${built}, and **${b.state}**. ${late.length ? `**${late.length}** ${late.length === 1 ? 'uploader' : 'uploaders'} missed the late-file time: ${late.map((u) => `${u.source} (due ${u.dueBy}, arrived ${u.arrived})`).join(', ')}.` : 'Every uploader arrived on time.'} ${checks.failed ? `**${checks.failed} of ${checks.total}** data quality checks failed: ${failed.join('; ')}.` : `All ${checks.total} data quality checks passed.`}`, blocks: [moduleTable(spec, 'Uploads', ctx.runId, 'build.state.get', [{ field: 'source', headerName: 'Source', type: 'text' }, { field: 'dueBy', headerName: 'Due by', type: 'text' }, { field: 'arrived', headerName: 'Arrived', type: 'text' }, { field: 'state', headerName: 'State', type: 'text' }], b.uploads.map((u) => ({ source: u.source, dueBy: u.dueBy, arrived: u.arrived, state: u.late ? 'Late' : 'On time' })))] };
+          const chase = [...(b.stale || late.length ? ['Tell everyone the data is stale'] : []), ...(b.stale ? [`Create a task to open a ticket with the vendor: no new build for ${b.ageDays} days`] : []), ...late.slice(0, 1).map((u) => `Create a task to ask the ${u.source} sender why the file arrived at ${u.arrived}, after ${u.dueBy}`)];
+          return { ...(chase.length ? { suggestions: chase } : {}), text: `${b.stale ? `**No new build for ${b.ageDays} days.** ` : ''}The latest build finished ${finished}, with data as of ${built}, and **${b.state}**. ${late.length ? `**${late.length}** ${late.length === 1 ? 'uploader' : 'uploaders'} missed the late-file time: ${late.map((u) => `${u.source} (due ${u.dueBy}, arrived ${u.arrived})`).join(', ')}.${late.filter((u) => FEEDS[u.source]).map((u) => ` ${u.source} feeds ${FEEDS[u.source]!.what.toLowerCase()}: anything there may be a day behind.`).join('')}` : 'Every uploader arrived on time.'} ${checks.failed ? `**${checks.failed} of ${checks.total}** data quality checks failed: ${failed.join('; ')}.` : `All ${checks.total} data quality checks passed.`}`, blocks: [withRowActions(moduleTable(spec, 'Uploads', ctx.runId, 'build.state.get', [{ field: 'source', headerName: 'Source', type: 'text' }, { field: 'dueBy', headerName: 'Due by', type: 'text' }, { field: 'arrived', headerName: 'Arrived', type: 'text' }, { field: 'state', headerName: 'State', type: 'text' }, { field: 'feeds', headerName: 'Feeds', type: 'text' }], b.uploads.map((u) => ({ source: u.source, dueBy: u.dueBy, arrived: u.arrived, state: u.late ? 'Late' : 'On time', feeds: FEEDS[u.source]?.what ?? '—' }))), b.uploads.map((u) => (u.late ? { actions: [{ label: 'Tell everyone', link: askLink('Tell everyone the data is stale') }, ...(FEEDS[u.source]?.table && ctx.modules.includes('lineage') ? [{ label: 'What depends on it?', link: askLink(`What depends on ${FEEDS[u.source]!.table}?`) }] : [])] } : undefined)))] };
         },
       },
       {
+        name: 'ops_notice_users',
+        description: 'Prepare a notice to every active user that the data is stale or a file arrived late, so nobody acts on old figures without knowing. It goes to each person’s notifications. Returns approval_required.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          need(ctx);
+          const b = await ops.build();
+          const late = b.uploads.filter((u) => u.late);
+          if (!b.stale && !late.length) throw new CoreError('INVALID', 'The latest build is current and every file arrived on time, so there’s nothing to tell anyone.');
+          const users = (await ops.users()).filter((u) => u.status === 'Active' && u.userId !== ctx.user.id);
+          const day = b.asOf.slice(0, 10);
+          const title = b.stale ? `DI’s data is from ${day}: no new build for ${b.ageDays} days` : `${late[0]!.source} arrived late: figures from it may be a day behind`;
+          const detail = b.stale ? 'Figures across DI are as of that date. The vendor is being chased; DI will say when a new build lands.' : `It arrived at ${late[0]!.arrived}, after ${late[0]!.dueBy}. Anything built on it may be a day behind until tonight’s build.`;
+          return { change: { summary: `Tell ${users.length} ${users.length === 1 ? 'user' : 'users'}: ${title}`, changes: [{ label: 'Notice', before: '—', after: title }, { label: 'To', before: '—', after: users.map((u) => u.name).join(', ').slice(0, 200) }], text: `I’ve prepared a notice for **${users.length}** active ${users.length === 1 ? 'user' : 'users'}. It goes to their notifications; nothing leaves DI.`, done: `Told ${users.length} ${users.length === 1 ? 'user' : 'users'}.`, risk: 'medium', records: users.length, apply: { count: users.length }, notify: users.map((u) => ({ userId: u.userId, title, detail, link: '/home' })) } };
+        },
+        apply: async () => undefined,
+      },      {
         name: 'ops_checks_list',
         description: 'Data quality checks from the last build, by business domain and dimension.',
         input: z.object({ failed_only: z.boolean().default(false) }).strict(),
@@ -802,14 +825,23 @@ export const TOUCH_REQUEST =
   /\b(?:marketing|campaign) (?:touch(?:es|points)?|frequency)\b|\bhow (?:often|many times) (?:do |did |have )?(?:we|campaigns?) (?:reach(?:ed)?|touch(?:ed)?|contact(?:ed)?|mail(?:ed)?|email(?:ed)?)\b|\bcontact (?:frequency|fatigue)\b|\bover-?(?:contact|market|mail|email)(?:ed|ing)\b|\bmarketing fatigue\b|\bwho (?:did|does) (?:the |our )?campaigns? reach\b|\bpostcards? to non-?members\b|\b(?:non-?members|prospects) (?:who|that) joined\b/i;
 
 /** touches: each campaign's sends (ESP phase 7), where loaded. */
-export function campaignModule(cmp: CampaignService, api: ApiService | null = null, touches: EngagementService | null = null): ModuleSpec {
+/** "Refer the clickers who haven't applied" (R1). */
+export const CLICKERS = /\b(?:refer|follow up (?:with|on)|call)\b[^.?!]*\b(?:clickers?|who clicked)\b|\bclicked but (?:didn['’]t|haven['’]t|have not|did not) appl/i;
+
+/** The referral a campaign leads to, from its category and name: an auto campaign to an auto loan, and so on. */
+export const referralTypeFor = (words: string) => {
+  const t = words.toLowerCase();
+  return /heloc|home equity/.test(t) ? 'heloc' : /mortgage|home loan/.test(t) ? 'mortgage' : /\bauto|vehicle|car\b/.test(t) ? 'auto_loan' : /credit card|\bcard\b/.test(t) ? 'credit_card' : /certificate|\bcd\b/.test(t) ? 'certificate' : /checking/.test(t) ? 'checking' : /savings/.test(t) ? 'savings' : 'personal_loan';
+};
+
+export function campaignModule(cmp: CampaignService, api: ApiService | null = null, touches: EngagementService | null = null, referrals: ReferralService | null = null): ModuleSpec {
   const noAccess = 'Campaigns aren’t part of your DI access.';
   const need = (ctx: ModuleContext) => guard(ctx, 'campaigns', noAccess);
   const spec: ModuleSpec = {
     id: 'campaigns',
     prefix: 'cmp',
     agent: 'Campaigns',
-    request: new RegExp(`${TOUCH_REQUEST.source}|${/\bcampaigns?\b|\baudiences?\b|\bprofit by product hierarch|\bprofit\b[^.?!]*\b(?:by|across) (?:marketing )?channels?\b|\bmarketing (roi|return|spend|sources?)\b|\bsales by (?:marketing )?source\b|\b(?:roi|return on spend) (?:history|by quarter|over time)\b|\bcampaign lift\b|\b(?:send|push)\b[^.?!]*\bto (?:the )?(?:relay|marketing platform)\b|\bopen and click\b|\bclick rates?\b|\bhow did the email\b/.source}`, 'i'),
+    request: new RegExp(`${TOUCH_REQUEST.source}|${/\bcampaigns?\b|\baudiences?\b|\bprofit by product hierarch|\bprofit\b[^.?!]*\b(?:by|across) (?:marketing )?channels?\b|\bmarketing (roi|return|spend|sources?)\b|\bsales by (?:marketing )?source\b|\b(?:roi|return on spend) (?:history|by quarter|over time)\b|\bcampaign lift\b|\b(?:send|push)\b[^.?!]*\bto (?:the )?(?:relay|marketing platform)\b|\bopen and click\b|\bclick rates?\b|\bhow did the email\b/.source}|${CLICKERS.source}`, 'i'),
     noAccess,
     sources: [{ kind: 'table', label: 'Campaign Success', ref: 'table:cmp_campaign' }],
     prompt: ({ tenant, user, title }) => `You are the Campaign agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reviews campaigns and builds audiences.
@@ -824,13 +856,16 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
 - Exporting an audience as a file isn't available; sending goes through the connected marketing platform.`,
     plan: (text) => {
       const t = clean(text);
-      const no = /\bno ([\w ]+?) loan\b|\bwithout an? ([\w ]+?) loan\b/i.exec(t);
-      if (/\b(?:send|push|upload|sync)\b/i.test(t) && /\b(?:audience|list|relay|marketing platform)\b/i.test(t)) return no ? { tool: 'cmp_audience_send', args: { without_category: (no[1] ?? no[2])! } } : { say: 'Which audience should I send? For example, “Send members with no auto loan to Relay.”' };
+      // "without a loan" is no loan of any kind; "aged 18–24" narrows it to an age band (D6).
+      const no = /\bwithout (?:a|any) loans?\b|\bno loans?\b/i.test(t) ? ['', 'any loan'] : /\bno ([\w ]+?) loan\b|\bwithout an? ([\w ]+?) loan\b/i.exec(t);
+      const aged = /\baged (\d{2}\s*[–-]\s*\d{2}|\d{2}\+)/i.exec(t)?.[1]?.replace(/\s/g, '').replace('-', '–');
+      if (/\b(?:send|push|upload|sync)\b/i.test(t) && /\b(?:audience|list|relay|marketing platform)\b/i.test(t)) return no ? { tool: 'cmp_audience_send', args: { without_category: (no[1] ?? no[2])!, ...(aged ? { age_band: aged } : {}) } } : { say: 'Which audience should I send? For example, “Send members with no auto loan to Relay.”' };
       if (TOUCH_REQUEST.test(t)) return { tool: 'cmp_touches', args: {} };
       if (/\bexport\b/i.test(t)) return { say: 'DI can’t export an audience as a file: member contact details would leave DI with no record of where they went. It can send an audience to the connected marketing platform, with an approval that shows who and which fields.' };
+      if (CLICKERS.test(t)) return { tool: 'cmp_refer_clickers', args: {} };
       if (/\bpull\b[^.?!]*\bresults?\b|\bpull (?:them |it )?back\b|\brefresh\b[^.?!]*\bresults?\b/i.test(t)) return { tool: 'cmp_platform_pull', args: {} };
       if (/\bopen(?:ed|s| rate)?\b|\bclick|\bdeliver|\bunsubscrib|\bplatform results\b|\bon relay\b|\bhow did\b[^.?!]*\b(?:email|send)\b/i.test(t)) return { tool: 'cmp_platform_results', args: {} };
-      if (/\baudience\b/i.test(t)) return no ? { tool: 'cmp_audience_prepare', args: { without_category: (no[1] ?? no[2])! } } : { say: 'Which loan should the audience not already have?' };
+      if (/\baudience\b/i.test(t)) return no ? { tool: 'cmp_audience_prepare', args: { without_category: (no[1] ?? no[2])!, ...(aged ? { age_band: aged } : {}) } } : { say: 'Which loan should the audience not already have?' };
       if (/\btimeline\b|\bwhen did (?:the )?responses\b|\bweek by week\b/i.test(t)) return { tool: 'cmp_timeline', args: {} };
       const campaignName = /\b(?:show|for|of)\s+(?:the\s+)?([A-Z][\w’'& -]+?)\s+(?:campaign\s+)?(?:results|accounts)\b/.exec(t)?.[1];
       const by = /\bby (?:age|age band|generation)\b/i.test(t) ? 'age' : /\bby branch\b/i.test(t) ? 'branch' : /\bby segment\b/i.test(t) ? 'segment' : /\bby month\b|\bmonthly\b/i.test(t) ? 'month' : null;
@@ -1034,7 +1069,7 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
           return {
             text: `Across ${r.length} campaigns, **${money(spend)}** of spend caused about **${money(value)}** of lifetime contribution, measured against each campaign’s held-back control group. **${best.name}** returned the most, ${pct(best.roiPct)} on ${money(best.cost)}: a lift of ${best.liftPts!.toFixed(2)} points (${best.responseRatePct.toFixed(2)}% responded against ${best.controlRatePct!.toFixed(2)}% of the control), so about ${best.incremental} of its ${best.applications} responses wouldn’t have happened without it.${losers.length ? ` ${losers.length > 1 ? `${losers.slice(0, -1).map((c) => c.name).join(', ')} and ${losers.at(-1)!.name}` : losers[0]!.name} didn’t pay for ${losers.length === 1 ? 'itself' : 'themselves'}${losers.some((c) => /certificate/i.test(c.product)) ? '; certificates bought at a special rate cost more than their funding is worth' : ''}.` : ''} Value uses each product’s contribution per dollar from Profitability; the control group is 10% of each audience.`,
             blocks: [
-              moduleTable(spec, 'Campaign lift and return', ctx.runId, 'campaign.roi', [{ field: 'name', headerName: 'Campaign', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }, { field: 'rate', headerName: 'Responded', type: 'text' }, { field: 'control', headerName: 'Control', type: 'text' }, { field: 'lift', headerName: 'Lift (pts)', type: 'text' }, { field: 'incremental', headerName: 'Caused', type: 'count' }, { field: 'cost', headerName: 'Cost', type: 'currency' }, { field: 'value', headerName: 'Value caused', type: 'currency' }, { field: 'roi', headerName: 'Return', type: 'text' }], r.map((c) => ({ name: c.name, channel: c.channel, rate: `${c.responseRatePct.toFixed(2)}%`, control: `${c.controlRatePct!.toFixed(2)}%`, lift: c.liftPts!.toFixed(2), incremental: c.incremental ?? 0, cost: Math.round(c.cost), value: Math.round(c.value ?? 0), roi: pct(c.roiPct) }))),
+              withRowActions(moduleTable(spec, 'Campaign lift and return', ctx.runId, 'campaign.roi', [{ field: 'name', headerName: 'Campaign', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }, { field: 'rate', headerName: 'Responded', type: 'text' }, { field: 'control', headerName: 'Control', type: 'text' }, { field: 'lift', headerName: 'Lift (pts)', type: 'text' }, { field: 'incremental', headerName: 'Caused', type: 'count' }, { field: 'cost', headerName: 'Cost', type: 'currency' }, { field: 'value', headerName: 'Value caused', type: 'currency' }, { field: 'roi', headerName: 'Return', type: 'text' }], r.map((c) => ({ name: c.name, channel: c.channel, rate: `${c.responseRatePct.toFixed(2)}%`, control: `${c.controlRatePct!.toFixed(2)}%`, lift: c.liftPts!.toFixed(2), incremental: c.incremental ?? 0, cost: Math.round(c.cost), value: Math.round(c.value ?? 0), roi: pct(c.roiPct) }))), r.map((c) => ((c.roiPct ?? 0) < 0 ? { actions: [{ label: 'Who responded', link: askLink(`Break down ${c.name} by segment`) }, ...(/loan|heloc|card/i.test(c.product) ? [{ label: 'Build the next audience', link: askLink(`Build an audience of members with no ${c.product.toLowerCase().replace(/ loans?$/, '')} loan`) }] : [])] } : undefined))),
             ],
             suggestions: ['Which campaigns produced the most loan dollars?', 'Build an audience of members with no auto loan'],
           };
@@ -1054,11 +1089,11 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
       {
         name: 'cmp_audience_prepare',
         description: 'Prepare an audience of members without a loan type, after the platform’s suppression rules. Returns approval_required to save it.',
-        input: z.object({ without_category: z.string().min(2).max(40) }).strict(),
-        run: async (a: { without_category: string }, ctx) => {
+        input: z.object({ without_category: z.string().min(2).max(40), age_band: z.string().max(10).optional().describe('Only members in this age band, such as 18–24 or 65+') }).strict(),
+        run: async (a: { without_category: string; age_band?: string }, ctx) => {
           need(ctx);
-          const x = await cmp.audience(a.without_category, ctx);
-          const name = `Members without ${x.category}`;
+          const x = await cmp.audience(a.without_category, ctx, a.age_band);
+          const name = `Members${a.age_band ? ` aged ${a.age_band}` : ''} without ${x.category}`;
           return { change: { summary: `Save the audience “${name}”: ${x.size.toLocaleString('en-US')} members`, changes: [{ label: 'Matched', before: '—', after: x.found.toLocaleString('en-US') }, ...(x.deceased ? [{ label: 'Deceased removed', before: '—', after: x.deceased.toLocaleString('en-US') }] : []), { label: 'Marketing opt-outs removed', before: '—', after: x.optOut.toLocaleString('en-US') }, { label: 'Recent contact removed', before: '—', after: x.recent.toLocaleString('en-US') }, { label: 'Audience', before: '—', after: x.size.toLocaleString('en-US') }], text: `**${x.size.toLocaleString('en-US')} members** have no ${x.category} loan, after removing ${x.deceased ? `${x.deceased.toLocaleString('en-US')} who have died, ` : ''}${x.optOut.toLocaleString('en-US')} opt-outs and ${x.recent.toLocaleString('en-US')} contacted recently.`, done: `Saved the audience **${name}**. Nothing has been sent or exported.`, risk: 'medium', apply: { name, category: x.category, size: x.size } } };
         },
         apply: async (p: Parameters<CampaignService['save']>[0], meta) => cmp.save(p, meta),
@@ -1066,14 +1101,14 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
       {
         name: 'cmp_audience_send',
         description: 'Prepare sending an audience of members without a loan type to the connected marketing platform and starting its email campaign. Members go as a reference, first name and email. Returns approval_required (high risk).',
-        input: z.object({ without_category: z.string().min(2).max(40), campaign_name: z.string().min(2).max(60).optional() }).strict(),
-        run: async (a: { without_category: string; campaign_name?: string }, ctx) => {
+        input: z.object({ without_category: z.string().min(2).max(40), age_band: z.string().max(10).optional().describe('Only members in this age band, such as 18–24 or 65+'), campaign_name: z.string().min(2).max(60).optional() }).strict(),
+        run: async (a: { without_category: string; age_band?: string; campaign_name?: string }, ctx) => {
           need(ctx);
           const c = api ? await api.marketing() : null;
           if (!c) throw new CoreError('NOT_FOUND', 'No marketing platform is connected that can take a list. An Integrations administrator connects one under Vendor API on Integrations; then I can send audiences to it.');
-          const x = await cmp.audienceMembers(a.without_category, ctx);
-          if (!x.members.length) throw new CoreError('INVALID', `No member without a ${x.category} loan can be emailed, after suppression.`);
-          const audience = `Members without ${x.category}`;
+          const x = await cmp.audienceMembers(a.without_category, ctx, a.age_band);
+          if (!x.members.length) throw new CoreError('INVALID', `No member${a.age_band ? ` aged ${a.age_band}` : ''} without a ${x.category} loan can be emailed, after suppression.`);
+          const audience = `Members${a.age_band ? ` aged ${a.age_band}` : ''} without ${x.category}`;
           const campaign = (a.campaign_name ?? `${x.category} offer, ${new Date().toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })}`).trim();
           const count = (v: number) => v.toLocaleString('en-US');
           return {
@@ -1092,13 +1127,13 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
               risk: 'high',
               records: x.members.length,
               external: x.members.length,
-              apply: { connectionId: c.connectionId, category: x.category, audienceName: audience, campaignName: campaign, expected: x.members.length },
+              apply: { connectionId: c.connectionId, category: x.category, ...(a.age_band ? { ageBand: a.age_band } : {}), audienceName: audience, campaignName: campaign, expected: x.members.length },
             },
           };
         },
-        apply: async (p: { connectionId: number; category: string; audienceName: string; campaignName: string; expected: number }, meta, ctx) => {
+        apply: async (p: { connectionId: number; category: string; ageBand?: string; audienceName: string; campaignName: string; expected: number }, meta, ctx) => {
           if (!api) throw new CoreError('INVALID', 'API connections aren’t set up in this environment.');
-          const x = await cmp.audienceMembers(p.category, ctx);
+          const x = await cmp.audienceMembers(p.category, ctx, p.ageBand);
           // What's sent is exactly what was approved: if the audience changed, nothing goes.
           if (x.members.length !== p.expected) throw new CoreError('INVALID', `The audience changed since you approved it (${p.expected.toLocaleString('en-US')} then, ${x.members.length.toLocaleString('en-US')} now), so nothing was sent. Ask again to see the new count.`);
           const r = await api.pushAudience({ connectionId: p.connectionId, audienceName: p.audienceName, category: p.category, campaignName: p.campaignName, members: x.members }, { userId: ctx.user.id, name: ctx.user.name }, { approvalId: meta.approvalId, runId: ctx.runId });
@@ -1124,6 +1159,41 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
         },
       },
       {
+        name: 'cmp_refer_clickers',
+        description: 'Prepare referrals to their branches for the members who clicked DI’s latest platform send but haven’t applied since. Staff follow up; DI contacts nobody. Returns approval_required.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          need(ctx);
+          const x = api ? await api.clickersNotApplied() : null;
+          if (!x) throw new CoreError('NOT_FOUND', 'No send from DI has come back with clicks yet. Pull back the campaign results first.');
+          if (!referrals) throw new CoreError('NOT_FOUND', 'Referrals aren’t set up for this institution.');
+          const typeId = referralTypeFor(`${x.category} ${x.campaign}`);
+          const open = await referrals.openFor(typeId, x.members.map((m) => m.partyId));
+          const list = x.members.filter((m) => !open.has(m.partyId)).slice(0, 50);
+          if (!list.length) throw new CoreError('INVALID', x.clicked ? `Everyone who clicked “${x.campaign}” has applied or already has an open referral.` : `Nobody who clicked “${x.campaign}” has been matched to a member yet.`);
+          const check = await referrals.check({ typeId, fields: { preferred_contact: 'Phone' } });
+          const branches = [...new Set(list.map((m) => m.branch))];
+          return {
+            change: {
+              summary: `Refer ${list.length} ${list.length === 1 ? 'member' : 'members'} who clicked “${x.campaign}” but haven’t applied`,
+              changes: list.slice(0, 8).map((m) => ({ label: `${m.name}, ${m.branch}`, before: 'Clicked, no application', after: 'Referral to the branch' })),
+              text: `${x.clicked} ${x.clicked === 1 ? 'member' : 'members'} clicked “${x.campaign}”; ${x.applied} applied since ${x.since}. I’ve prepared a referral for each of the other ${list.length}, to ${branches.length === 1 ? branches[0] : `${branches.length} branches`}, so someone calls them. DI contacts nobody.`,
+              done: `Referred ${list.length} ${list.length === 1 ? 'member' : 'members'} who clicked “${x.campaign}” to their branches.`,
+              risk: 'medium',
+              records: list.length,
+              apply: { typeId, fields: check.fields, campaign: x.campaign, members: list },
+            },
+          };
+        },
+        apply: async (p: { typeId: string; fields: Record<string, string | number>; campaign: string; members: { partyId: number; name: string; branch: string }[] }, meta, ctx) => {
+          for (const [k, m] of p.members.entries()) {
+            const route = await referrals!.route(p.typeId, m.partyId);
+            await referrals!.create({ typeId: p.typeId, partyId: m.partyId, fields: p.fields, notes: `Clicked “${p.campaign}” in the marketing email and hasn’t applied. Ask whether they’d like to.`.slice(0, 300), priority: 'Normal', toQueueId: route.queueId }, { approvalId: `${meta.approvalId}.${k}`, runId: ctx.runId, userId: ctx.user.id, userName: ctx.user.name, employeeId: ctx.employeeId }, ctx);
+          }
+          return { text: `Referred ${p.members.length} ${p.members.length === 1 ? 'member' : 'members'} who clicked “${p.campaign}” to their branches.`, suggestions: ['Show the campaign results from the marketing platform'] };
+        },
+      },
+      {
         name: 'cmp_platform_results',
         description: 'Campaign results pulled from the marketing platform: sent, delivered, opened, clicked and unsubscribed, and for DI’s own sends, how many who clicked DI matched to members.',
         input: z.object({}).strict(),
@@ -1146,7 +1216,7 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
     return {
       text: `${r.metrics.length} campaigns came back from **${latest.connection}**, pulled ${stampUtc(pulled)}. They opened at ${pct(avgOpen)} on average.${own ? ` DI’s own send, **${own.name}**, reached ${own.delivered.toLocaleString('en-US')} of ${own.sent.toLocaleString('en-US')}: ${pct(own.openPct)} opened and ${pct(own.clickPct)} clicked. DI matched ${matched.toLocaleString('en-US')} ${matched === 1 ? 'click' : 'clicks'} to members; applications from them are counted from DI’s own loan data as they arrive.` : ''}`,
       blocks: [moduleTable(spec, `Results from ${latest.connection}`, ctx.runId, 'campaign.platform.results', [{ field: 'name', headerName: 'Campaign', type: 'text' }, { field: 'sentAt', headerName: 'Sent on', type: 'text' }, { field: 'sent', headerName: 'Sent', type: 'count' }, { field: 'delivered', headerName: 'Delivered', type: 'count' }, { field: 'open', headerName: 'Opened', type: 'text' }, { field: 'click', headerName: 'Clicked', type: 'text' }, { field: 'unsubscribed', headerName: 'Unsubscribed', type: 'count' }, { field: 'source', headerName: 'Sent from', type: 'text' }], r.metrics.map((m) => ({ name: m.name, sentAt: m.sentAt ? new Date(`${m.sentAt}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).replace('Sept', 'Sep') : '—', sent: m.sent, delivered: m.delivered, open: pct(m.openPct), click: pct(m.clickPct), unsubscribed: m.unsubscribed, source: m.pushId !== null ? 'DI audience' : m.campaignId !== null ? 'DI campaign' : 'The platform' })))],
-      suggestions: ['Which campaigns paid for themselves?', 'Pull back the campaign results'],
+      suggestions: [...(own ? ['Refer the clickers who haven’t applied'] : []), 'Which campaigns paid for themselves?', 'Pull back the campaign results'],
     };
   };
   return spec;
