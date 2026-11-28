@@ -26,6 +26,9 @@ const capabilityFrom = (t: string) => CAP_WORDS.find(([w]) => w.test(t))?.[1];
 /** What each upload feeds (P2): where a late file shows, and the table lineage can trace. */
 const FEEDS: Record<string, { what: string; table?: string }> = { 'Core extract': { what: 'Every balance, loan and member figure', table: 'cdm_loan' }, 'Goal scores': { what: 'Goals & Incentives scorecards and the payouts approved from them' }, 'Card processor': { what: 'Card fees and the channel mix', table: 'cdm_share_transaction' }, 'LOS feed': { what: 'The loan pipeline and stalled applications', table: 'cdm_loan_application' } };
 
+/** "Show the failing rows for “Every loan has a branch”" (P1). */
+const FAILING_ROWS = /\bfailing rows (?:for|of|in) [“"]?(.+?)[”"]?[.?!]?$/i;
+
 /** "Tell everyone the data is stale" (T1). */
 const TELL_USERS = /\btell (?:everyone|all users|the users|users|people)\b[^.?!]*\b(?:stale|late|old|behind)\b/i;
 
@@ -37,7 +40,7 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
     id: 'operations',
     prefix: 'ops',
     agent: 'Operations',
-    request: /\bis (the |our )?data (current|fresh|up to date|stale)\b|\bhow (fresh|current|old|recent) is (the |our )?data\b|\bnightly build\b|\bnew build\b|\blast night['’]?s? (build|load)\b|\buploaders?\b|\blate[- ]file\b|\b(data quality|dq) checks?\b|\bchecks? failed\b|\bcreate a user\b|\bwho can\b|\bwhy can['’]?t\b|\b(lock|unlock) .*(user|account)\b|^\s*(lock|unlock)\s+\S+\s+\S+\s*[.!?]?\s*$|\bspoof\b|\bimpersonate\b|\b(?:has|have) left\b|\bleaver\b|\boff-?board|\bremove (?:\w+ )?access\b|\bdeactivate\b|\b(?:to|into) the \w+ class\b|\bclass\b.*\b(?:to|into)\b|\bmake [A-Z][\w.'-]*(?: [A-Z][\w.'-]*)? an? (?:manager|lender|msr|executive|analyst|administrator)\b|\bsigned in\b|\bsign-?ins?\b|\bdormant\b|\blast (?:log|sign)|\btell (?:everyone|all users|the users|users|people)\b[^.?!]*\b(?:stale|late|old|behind)\b/i,
+    request: /\bis (the |our )?data (current|fresh|up to date|stale)\b|\bhow (fresh|current|old|recent) is (the |our )?data\b|\bnightly build\b|\bnew build\b|\blast night['’]?s? (build|load)\b|\buploaders?\b|\blate[- ]file\b|\b(data quality|dq) checks?\b|\bchecks? failed\b|\bcreate a user\b|\bwho can\b|\bwhy can['’]?t\b|\b(lock|unlock) .*(user|account)\b|^\s*(lock|unlock)\s+\S+\s+\S+\s*[.!?]?\s*$|\bspoof\b|\bimpersonate\b|\b(?:has|have) left\b|\bleaver\b|\boff-?board|\bremove (?:\w+ )?access\b|\bdeactivate\b|\b(?:to|into) the \w+ class\b|\bclass\b.*\b(?:to|into)\b|\bmake [A-Z][\w.'-]*(?: [A-Z][\w.'-]*)? an? (?:manager|lender|msr|executive|analyst|administrator)\b|\bsigned in\b|\bsign-?ins?\b|\bdormant\b|\blast (?:log|sign)|\btell (?:everyone|all users|the users|users|people)\b[^.?!]*\b(?:stale|late|old|behind)\b|\bfailing rows\b/i,
     // Everyone may ask whether the data is current; without Operations they get the build's dates.
     shared: /\bis (the |our )?data (current|fresh|up to date|stale)\b|\bhow (fresh|current|old|recent) is (the |our )?data\b/i,
     noAccess,
@@ -76,6 +79,8 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
       if (why) return { tool: 'iam_access_explain', args: { user: why[1]!.trim(), what: `${why[2]} ${why[3]}`.trim(), ...(/\b(?:the\s+)?([A-Z][a-z]+) (?:referrals|applications|reports)\b/.exec(why[3]!)?.[1] ? { branch: /\b(?:the\s+)?([A-Z][a-z]+) (?:referrals|applications|reports)\b/.exec(why[3]!)![1] } : {}) } };
       if (/\bwho can\b/i.test(t)) return { tool: 'iam_who_can', args: { what: t } };
       if (TELL_USERS.test(t)) return { tool: 'ops_notice_users', args: {} };
+      const rowsFor = FAILING_ROWS.exec(t);
+      if (rowsFor) return { tool: 'ops_check_rows', args: { check: rowsFor[1]!.trim() } };
       if (/\bchecks?\b/i.test(t)) return { tool: 'ops_checks_list', args: { failed_only: /\bfailed\b/i.test(t) } };
       return { tool: 'ops_build_status', args: {} };
     },
@@ -115,6 +120,23 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
         },
         apply: async () => undefined,
       },      {
+        name: 'ops_check_rows',
+        description: 'A sample of the rows a data quality check turned away at load, with the file and line each came from and why, so the owner can fix them at the source.',
+        input: z.object({ check: z.string().min(3).max(80) }).strict(),
+        run: async (a: { check: string }, ctx) => {
+          need(ctx);
+          const r = await ops.rejects(a.check);
+          if (!r) return { text: 'Rows a check turns away aren’t kept for this institution yet, so DI can only count them.' };
+          if (!r.total) return { text: `No rows are on file as failing “${r.check}”.` };
+          const [first] = r.items;
+          return {
+            text: `**${r.total.toLocaleString('en-US')} rows** failed “${r.check}” and were held back at load, from ${r.files} ${r.files === 1 ? 'file' : 'files'} (${first!.source}). The first: line ${first!.line} of ${first!.file}, ${first!.record}: ${first!.reason.charAt(0).toLowerCase()}${first!.reason.slice(1)} They aren’t in DI’s figures until the source sends them again.`,
+            blocks: [moduleTable(spec, `Rows failing “${r.check}”`, ctx.runId, 'dq.rejects', [{ field: 'file', headerName: 'File', type: 'text' }, { field: 'line', headerName: 'Line', type: 'number' }, { field: 'record', headerName: 'Record', type: 'text' }, { field: 'field', headerName: 'Field', type: 'text' }, { field: 'value', headerName: 'Value', type: 'text' }, { field: 'reason', headerName: 'Why', type: 'text' }], r.items.map((x) => ({ file: x.file, line: x.line, record: x.record, field: x.field, value: x.value || '(blank)', reason: x.reason })), r.items[0]!.build)],
+            sources: [{ kind: 'table', label: 'Rows held back at load', ref: 'table:stg_reject' }],
+          };
+        },
+      },
+      {
         name: 'ops_checks_list',
         description: 'Data quality checks from the last build, by business domain and dimension.',
         input: z.object({ failed_only: z.boolean().default(false) }).strict(),
@@ -130,7 +152,7 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
             return admin && admin.name !== ctx.user.name ? { label: `Raise with ${admin.name.split(' ')[0]}`, ask: `Create a task for ${admin.name} to ${what}` } : { label: 'Make it a to-do', ask: `Create a task to ${what}` };
           };
           const table = moduleTable(spec, 'Data quality checks', ctx.runId, 'dq.status_report', [{ field: 'domain', headerName: 'Domain', type: 'text' }, { field: 'dimension', headerName: 'Dimension', type: 'text' }, { field: 'name', headerName: 'Check', type: 'text' }, { field: 'result', headerName: 'Result', type: 'text' }], c.items.map((x) => ({ domain: x.domain, dimension: x.dimension, name: x.name, result: x.passed ? 'Passed' : `Failed, ${x.rowsFailed} rows` })));
-          const withOwners = withRowActions(table, c.items.map((x) => (x.passed ? undefined : { actions: [{ label: raise(x).label, link: askLink(raise(x).ask) }] })));
+          const withOwners = withRowActions(table, c.items.map((x) => (x.passed ? undefined : { actions: [{ label: 'See the failing rows', link: askLink(`Show the failing rows for “${x.name}”`) }, { label: raise(x).label, link: askLink(raise(x).ask) }] })));
           return {
             text: c.failed ? `**${c.failed} of ${c.total} checks failed**${a.failed_only ? `: ${failed.map((x) => `${x.name} in ${x.domain} (${x.rowsFailed.toLocaleString('en-US')} rows)`).join(', ')}` : ''}.${admin ? ` Each failed check can go to ${admin.name === ctx.user.name ? 'your to-dos' : admin.name} as a task from the list.` : ''}` : `All ${c.total} checks passed.`,
             blocks: c.items.length ? [withOwners] : [],
@@ -828,6 +850,9 @@ export const TOUCH_REQUEST =
 /** "Refer the clickers who haven't applied" (R1). */
 export const CLICKERS = /\b(?:refer|follow up (?:with|on)|call)\b[^.?!]*\b(?:clickers?|who clicked)\b|\bclicked but (?:didn['’]t|haven['’]t|have not|did not) appl/i;
 
+/** "Where did Spring Auto Rate beat its control group?" (P3). */
+export const LIFT_BY_SEGMENT = /\bwhere did (.+?) (?:work|beat (?:its|the) control(?: group)?)\b/i;
+
 /** The referral a campaign leads to, from its category and name: an auto campaign to an auto loan, and so on. */
 export const referralTypeFor = (words: string) => {
   const t = words.toLowerCase();
@@ -841,7 +866,7 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
     id: 'campaigns',
     prefix: 'cmp',
     agent: 'Campaigns',
-    request: new RegExp(`${TOUCH_REQUEST.source}|${/\bcampaigns?\b|\baudiences?\b|\bprofit by product hierarch|\bprofit\b[^.?!]*\b(?:by|across) (?:marketing )?channels?\b|\bmarketing (roi|return|spend|sources?)\b|\bsales by (?:marketing )?source\b|\b(?:roi|return on spend) (?:history|by quarter|over time)\b|\bcampaign lift\b|\b(?:send|push)\b[^.?!]*\bto (?:the )?(?:relay|marketing platform)\b|\bopen and click\b|\bclick rates?\b|\bhow did the email\b/.source}|${CLICKERS.source}`, 'i'),
+    request: new RegExp(`${TOUCH_REQUEST.source}|${/\bcampaigns?\b|\baudiences?\b|\bprofit by product hierarch|\bprofit\b[^.?!]*\b(?:by|across) (?:marketing )?channels?\b|\bmarketing (roi|return|spend|sources?)\b|\bsales by (?:marketing )?source\b|\b(?:roi|return on spend) (?:history|by quarter|over time)\b|\bcampaign lift\b|\b(?:send|push)\b[^.?!]*\bto (?:the )?(?:relay|marketing platform)\b|\bopen and click\b|\bclick rates?\b|\bhow did the email\b/.source}|${CLICKERS.source}|${LIFT_BY_SEGMENT.source}`, 'i'),
     noAccess,
     sources: [{ kind: 'table', label: 'Campaign Success', ref: 'table:cmp_campaign' }],
     prompt: ({ tenant, user, title }) => `You are the Campaign agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reviews campaigns and builds audiences.
@@ -863,6 +888,8 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
       if (TOUCH_REQUEST.test(t)) return { tool: 'cmp_touches', args: {} };
       if (/\bexport\b/i.test(t)) return { say: 'DI can’t export an audience as a file: member contact details would leave DI with no record of where they went. It can send an audience to the connected marketing platform, with an approval that shows who and which fields.' };
       if (CLICKERS.test(t)) return { tool: 'cmp_refer_clickers', args: {} };
+      const lift = LIFT_BY_SEGMENT.exec(t);
+      if (lift) return { tool: 'cmp_lift_segments', args: { campaign: lift[1]!.trim() } };
       if (/\bpull\b[^.?!]*\bresults?\b|\bpull (?:them |it )?back\b|\brefresh\b[^.?!]*\bresults?\b/i.test(t)) return { tool: 'cmp_platform_pull', args: {} };
       if (/\bopen(?:ed|s| rate)?\b|\bclick|\bdeliver|\bunsubscrib|\bplatform results\b|\bon relay\b|\bhow did\b[^.?!]*\b(?:email|send)\b/i.test(t)) return { tool: 'cmp_platform_results', args: {} };
       if (/\baudience\b/i.test(t)) return no ? { tool: 'cmp_audience_prepare', args: { without_category: (no[1] ?? no[2])!, ...(aged ? { age_band: aged } : {}) } } : { say: 'Which loan should the audience not already have?' };
@@ -1054,6 +1081,27 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
         },
       },
       {
+        name: 'cmp_lift_segments',
+        description: 'Where one campaign worked: by age band, how those it reached responded against its held-back control group in the same band, and the lift. Bands that beat their control can become the next audience.',
+        input: z.object({ campaign: z.string().min(2).max(80) }).strict(),
+        run: async (a: { campaign: string }, ctx) => {
+          need(ctx);
+          const r = await cmp.liftByAge(a.campaign);
+          if (!r) return { text: 'This campaign kept only the size of its control group, not who was in it, so DI can’t compare age bands. Its overall lift is in “Which campaigns paid for themselves?”.' };
+          const measured = r.items.filter((x) => x.liftPts !== null);
+          const won = measured.filter((x) => x.liftPts! > 0).sort((x, y) => y.liftPts! - x.liftPts!);
+          const [best] = won;
+          const loanWord = /loan|heloc|card/i.test(r.product) ? r.product.toLowerCase().replace(/ loans?$/, '') : null;
+          const pct = (n: number) => `${n.toFixed(1)}%`;
+          return {
+            text: best
+              ? `**${r.campaign}** beat its control group among members aged **${best.band}**: ${pct(best.ratePct)} responded against ${pct(best.controlPct)} held back, a lift of ${best.liftPts!.toFixed(1)} points.${won.length > 1 ? ` It also worked for ${won.slice(1).map((x) => `${x.band} (+${x.liftPts!.toFixed(1)})`).join(', ')}.` : ''}${measured.length > won.length ? ` It did no better than the control for ${measured.filter((x) => x.liftPts! <= 0).map((x) => x.band).join(', ')}.` : ''} Next time, aim it at the bands that beat their control.`
+              : `**${r.campaign}** did no better than its control group in any age band with enough held back to tell.`,
+            blocks: [withRowActions(moduleTable(spec, `${r.campaign}: response against control, by age`, ctx.runId, 'campaign.lift.age', [{ field: 'band', headerName: 'Age', type: 'text' }, { field: 'reached', headerName: 'Reached', type: 'count' }, { field: 'rate', headerName: 'Responded', type: 'text' }, { field: 'control', headerName: 'Held back', type: 'count' }, { field: 'controlRate', headerName: 'Control responded', type: 'text' }, { field: 'lift', headerName: 'Lift (pts)', type: 'text' }], r.items.map((x) => ({ band: x.band, reached: x.reached, rate: pct(x.ratePct), control: x.control, controlRate: pct(x.controlPct), lift: x.liftPts === null ? 'Too few held back' : x.liftPts.toFixed(1) }))), r.items.map((x) => (x.liftPts !== null && x.liftPts > 0 && loanWord ? { actions: [{ label: 'Build the next audience', link: askLink(`Build an audience of members aged ${x.band} with no ${loanWord} loan`) }] } : undefined)))],
+          };
+        },
+      },
+      {
         name: 'cmp_roi',
         description: 'Each campaign’s lift over its held-back control group, the incremental responses and dollars it caused, its cost, and the return on that cost from the lifetime contribution of what it caused.',
         input: z.object({}).strict(),
@@ -1069,7 +1117,7 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
           return {
             text: `Across ${r.length} campaigns, **${money(spend)}** of spend caused about **${money(value)}** of lifetime contribution, measured against each campaign’s held-back control group. **${best.name}** returned the most, ${pct(best.roiPct)} on ${money(best.cost)}: a lift of ${best.liftPts!.toFixed(2)} points (${best.responseRatePct.toFixed(2)}% responded against ${best.controlRatePct!.toFixed(2)}% of the control), so about ${best.incremental} of its ${best.applications} responses wouldn’t have happened without it.${losers.length ? ` ${losers.length > 1 ? `${losers.slice(0, -1).map((c) => c.name).join(', ')} and ${losers.at(-1)!.name}` : losers[0]!.name} didn’t pay for ${losers.length === 1 ? 'itself' : 'themselves'}${losers.some((c) => /certificate/i.test(c.product)) ? '; certificates bought at a special rate cost more than their funding is worth' : ''}.` : ''} Value uses each product’s contribution per dollar from Profitability; the control group is 10% of each audience.`,
             blocks: [
-              withRowActions(moduleTable(spec, 'Campaign lift and return', ctx.runId, 'campaign.roi', [{ field: 'name', headerName: 'Campaign', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }, { field: 'rate', headerName: 'Responded', type: 'text' }, { field: 'control', headerName: 'Control', type: 'text' }, { field: 'lift', headerName: 'Lift (pts)', type: 'text' }, { field: 'incremental', headerName: 'Caused', type: 'count' }, { field: 'cost', headerName: 'Cost', type: 'currency' }, { field: 'value', headerName: 'Value caused', type: 'currency' }, { field: 'roi', headerName: 'Return', type: 'text' }], r.map((c) => ({ name: c.name, channel: c.channel, rate: `${c.responseRatePct.toFixed(2)}%`, control: `${c.controlRatePct!.toFixed(2)}%`, lift: c.liftPts!.toFixed(2), incremental: c.incremental ?? 0, cost: Math.round(c.cost), value: Math.round(c.value ?? 0), roi: pct(c.roiPct) }))), r.map((c) => ((c.roiPct ?? 0) < 0 ? { actions: [{ label: 'Who responded', link: askLink(`Break down ${c.name} by segment`) }, ...(/loan|heloc|card/i.test(c.product) ? [{ label: 'Build the next audience', link: askLink(`Build an audience of members with no ${c.product.toLowerCase().replace(/ loans?$/, '')} loan`) }] : [])] } : undefined))),
+              withRowActions(moduleTable(spec, 'Campaign lift and return', ctx.runId, 'campaign.roi', [{ field: 'name', headerName: 'Campaign', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }, { field: 'rate', headerName: 'Responded', type: 'text' }, { field: 'control', headerName: 'Control', type: 'text' }, { field: 'lift', headerName: 'Lift (pts)', type: 'text' }, { field: 'incremental', headerName: 'Caused', type: 'count' }, { field: 'cost', headerName: 'Cost', type: 'currency' }, { field: 'value', headerName: 'Value caused', type: 'currency' }, { field: 'roi', headerName: 'Return', type: 'text' }], r.map((c) => ({ name: c.name, channel: c.channel, rate: `${c.responseRatePct.toFixed(2)}%`, control: `${c.controlRatePct!.toFixed(2)}%`, lift: c.liftPts!.toFixed(2), incremental: c.incremental ?? 0, cost: Math.round(c.cost), value: Math.round(c.value ?? 0), roi: pct(c.roiPct) }))), r.map((c) => ((c.roiPct ?? 0) < 0 ? { actions: [{ label: 'Where it worked', link: askLink(`Where did ${c.name} beat its control group?`) }, ...(/loan|heloc|card/i.test(c.product) ? [{ label: 'Build the next audience', link: askLink(`Build an audience of members with no ${c.product.toLowerCase().replace(/ loans?$/, '')} loan`) }] : [])] } : undefined))),
             ],
             suggestions: ['Which campaigns produced the most loan dollars?', 'Build an audience of members with no auto loan'],
           };

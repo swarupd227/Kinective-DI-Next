@@ -12,6 +12,7 @@
     "db:up": "docker compose up -d --wait",
     "db:seed": "npm -w @dinext/tenant-db run seed",
     "db:conversations": "npm -w @dinext/tenant-db run seed:conversations",
+    "db:demo-patch": "npm -w @dinext/tenant-db run seed:demo-patch",
     "eval": "npm -w @dinext/mock-stream-server run eval --",
     "tokens": "node packages/tokens/scripts/build.mjs",
     "schemas": "npm -w @dinext/block-schemas run build:json",

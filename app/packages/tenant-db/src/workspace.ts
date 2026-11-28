@@ -119,7 +119,7 @@ export async function ensureDemoAppointments(pool: { query(sql: string, params?:
   const next = Math.max(1000, Number(top?.n ?? 0) + 1);
   const name = (m: { first_name: string; last_name: string }) => `${m.first_name} ${m.last_name}`;
   const rows: [string, string, string, string, string, { party_id: number; first_name: string; last_name: string }, string][] = [
-    ['user:6002', 'Tom Walsh', `Auto loan application: ${name(a)}`, '09:30', '10:00', a, 'Auto loan'],
+    ['emp:2', 'Tom Walsh', `Auto loan application: ${name(a)}`, '09:30', '10:00', a, 'Auto loan'],
     ['user:6004', 'Sofia Ruiz', `Account review: ${name(b)}`, '11:00', '11:30', b, 'Account review'],
     ['user:6101', 'Ana Ruiz', `HELOC follow-up: ${name(c)}`, '14:00', '14:30', c, 'HELOC referral'],
   ];

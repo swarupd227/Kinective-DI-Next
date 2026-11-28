@@ -13,6 +13,7 @@
   "scripts": {
     "seed": "node --max-old-space-size=1536 --import tsx src/seed.ts",
     "seed:sources": "tsx src/seed-sources.ts",
-    "seed:conversations": "tsx src/seed-conversations.ts"
+    "seed:conversations": "tsx src/seed-conversations.ts",
+    "seed:demo-patch": "tsx src/demoPatch.ts"
   }
 }

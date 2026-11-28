@@ -11,6 +11,8 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 /** Money out in 30 days that counts as leaving: at least this many dollars, and half of what was there. */
 export const OUTFLOW_FLOOR = 1_000;
 export const OUTFLOW_SHARE = 0.5;
+/** On deposit, at least: the members worth a call. Below it, the list is mostly small accounts drifting. */
+export const AT_STAKE_FLOOR = 25_000;
 const WINDOW_DAYS = 30;
 
 export interface MoneyLeaving {
@@ -103,6 +105,7 @@ export class MorningService {
       // Down by half: what left is at least half of what was there 30 days ago (now plus what left).
       const halved = flow && flow.amount >= OUTFLOW_SHARE * (shares + flow.amount) ? flow : null;
       if (!mine.length && !halved) continue;
+      if (Number(p.deposits) < AT_STAKE_FLOOR) continue;
       const signals = [...mine.map((a) => SIGNAL[a.code]!), ...(halved ? (['Balance down by half'] as const) : [])];
       const words = [...mine.map((a) => `${SIGNAL[a.code]!.toLowerCase()} ${short(day(a.d))}`), ...(halved ? [`${usd(halved.amount)} out of their shares in ${WINDOW_DAYS} days`] : [])];
       const dates = [...mine.map((a) => day(a.d)), ...(halved ? [halved.date] : [])].sort();
@@ -125,7 +128,7 @@ export class MorningService {
       `SELECT p.party_id, p.first_name, p.last_name, l.name AS branch FROM cdm_party p JOIN cdm_location l ON l.int_id = p.primary_branch_id WHERE p.last_name = ?${words.length > 1 ? ' AND p.first_name = ?' : ''}${branches ? ' AND l.name IN (?)' : ''} LIMIT 5`,
       [words.at(-1), ...(words.length > 1 ? [words[0]] : []), ...(branches ? [branches.length ? branches : ['']] : [])],
     );
-    return found.map((r) => ({ partyId: Number(r.party_id), name: `${r.first_name} ${r.last_name}`, branch: r.branch }));
+    return found.map((r) => ({ partyId: Number(r.party_id), name: `${r.first_name} ${r.last_name}`, branch: r.branch, last4: memberNumber(Number(r.party_id)).slice(-4) }));
   }
 
   /**

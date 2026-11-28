@@ -23,7 +23,7 @@ const CALLS = /\b(?:create|make|set up|hand out|assign)\b[^.?!]{0,40}\b(?:retent
 const CHECKING_FLAG = /\bremind\s+(.+?)\s+to offer checking to\s+(.+?)(?:\s+at\s+[\d:]+\s*(?:am|pm)?)?\s*$/i;
 const TAKE = /\btake (?:ownership of|over|on) (?:issue |case |complaint )?#?(\d{3,7})\b/i;
 /** "Where is Aaron Ibrahim's money going?" (S2). */
-export const MONEY_TRAIL = /\b[Ww]here (?:is|did|has|does) ((?:[A-Z][\w.'’-]*)(?: [A-Z][\w.'’-]+)?)['’]s money (?:go|going|gone|went)\b/;
+export const MONEY_TRAIL = /\b[Ww]here (?:is|did|has|does) ((?:[A-Z][\w.'’-]*)(?: [A-Z][\w.'’-]+)?)['’]s money (?:go|going|gone|went)\b|\b[Ww]here is the money going for ((?:[A-Z][\w.'’-]*)(?: [A-Z][\w.'’-]+)?)(?:, (?:number )?ending (\d{4}))?/;
 const NO_ACCESS = 'The morning briefing is for branch managers.';
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
@@ -131,7 +131,7 @@ export function morningList(m: Morning, runId: string): ListBlock | null {
   if (l?.count) {
     const lead = l.items[0]!;
     const n = Math.min(TOP, l.count);
-    items.push(ITEM({ id: 'mb_leaving', icon: 'alert', title: `Money leaving ${m.branch}: ${one(l.count, 'member', 'members')}`, subtitle: `${short(l.deposits)} on deposit with members whose direct deposit stopped, who closed a share or whose balance halved in ${l.days} days. Most at stake: ${lead.name}, ${short(lead.deposits)}, a member ${one(lead.years, 'year', 'years')}. ${lead.reason}`.slice(0, 240), lead: short(l.deposits), link: askLink(`Who is moving money out of my branch?`), badge: { label: 'Money leaving', tone: 'danger' }, actions: [{ label: `Create ${n} retention calls`.slice(0, 30), link: askLink(`Create retention calls for the top ${n} members moving money out`) }, { label: 'See who', link: askLink('Who is moving money out of my branch?') }] }));
+    items.push(ITEM({ id: 'mb_leaving', icon: 'alert', title: `Money leaving ${m.branch}: ${one(l.count, 'member', 'members')}`, subtitle: `${short(l.deposits)} on deposit with members holding $25K or more whose direct deposit stopped, who closed a share, made a large withdrawal or whose balance halved in ${l.days} days. Most at stake: ${lead.name}, ${short(lead.deposits)}, a member ${one(lead.years, 'year', 'years')}. ${lead.reason}`.slice(0, 240), lead: short(l.deposits), link: askLink(`Who is moving money out of my branch?`), badge: { label: 'Money leaving', tone: 'danger' }, actions: [{ label: `Create ${n} retention calls`.slice(0, 30), link: askLink(`Create retention calls for the top ${n} members moving money out`) }, { label: 'See who', link: askLink('Who is moving money out of my branch?') }] }));
   }
   const i = m.overdueIssue;
   if (i) {
@@ -141,7 +141,7 @@ export function morningList(m: Morning, runId: string): ListBlock | null {
   for (const b of m.behind.slice(0, 2)) {
     const theirs = m.appointments.filter((a) => a.owner === b.name);
     const open = theirs.filter((a) => !a.hasChecking);
-    items.push(ITEM({ id: `mb_pace_${b.employeeId}`, icon: 'member', title: `${b.name} is behind pace`, subtitle: `${b.goals.map(goalShort).join('; ')} so far this month.${open.length ? ` Today: ${open.map((a) => `${a.member} at ${time(a.startsAt)}, no checking`).join('; ')}.` : theirs.length ? ` ${one(theirs.length, 'member appointment', 'member appointments')} today.` : ''}`.slice(0, 240), link: askLink(`How is ${b.name} doing?`), badge: { label: 'Behind pace', tone: 'warning' }, actions: [...open.slice(0, 1).flatMap((a) => [{ label: 'Prepare for the meeting', link: askLink(`Prepare me for my meeting with ${a.member}`) }, { label: 'Flag no checking', link: askLink(`Remind ${b.name} to offer checking to ${a.member} at ${time(a.startsAt)}`) }]), { label: 'Coach everyone behind', link: askLink('Tell the people who are behind') }].slice(0, 3) }));
+    items.push(ITEM({ id: `mb_pace_${b.employeeId}`, icon: 'member', title: `${b.name} is behind pace`, subtitle: `${b.goals.map(goalShort).join('; ')} so far this month.${open.length ? ` Today: ${open.map((a) => `${a.member} at ${time(a.startsAt)}, no checking`).join('; ')}.` : theirs.length ? ` ${one(theirs.length, 'member appointment', 'member appointments')} today.` : ''}`.slice(0, 240), link: askLink(`How is ${b.name} doing?`), badge: { label: 'Behind pace', tone: 'warning' }, actions: [...open.slice(0, 1).flatMap((a) => [{ label: 'Prepare for the meeting', link: askLink(`Prepare me for my meeting with ${a.member}, ending ${a.memberNumber.slice(-4)}`) }, { label: 'Flag no checking', link: askLink(`Remind ${b.name} to offer checking to ${a.member} at ${time(a.startsAt)}`) }]), { label: 'Coach everyone behind', link: askLink('Tell the people who are behind') }].slice(0, 3) }));
   }
   if (!items.length) return null;
   return { id: newBlockId('mbr'), type: 'list', version: '1.0.0', title: 'Your morning', provenance: { agent: MORNING_AGENT, runId, operations: ['morning.read'], sources: [{ kind: 'table', label: 'Alerts on accounts and people, share transactions', ref: 'table:cdm_person_alert' }, { kind: 'table', label: 'Issues', ref: 'table:cpm_issue' }, { kind: 'table', label: 'Goals', ref: 'table:gi_goal' }] }, freshness: { kind: 'none' }, data: { layout: 'list', items } };
@@ -165,9 +165,9 @@ export function appointmentList(m: Pick<Morning, 'appointments'>, runId: string,
         title: `${time(a.startsAt)} ${a.member} with ${a.owner}`,
         subtitle: `${a.title}. ${short(a.deposits)} on deposit${a.hasChecking ? '' : ', no checking'}.`,
         lead: time(a.startsAt),
-        link: memberLink ? memberLink(a.partyId) : askLink(`Prepare me for my meeting with ${a.member}`),
+        link: memberLink ? memberLink(a.partyId) : askLink(`Prepare me for my meeting with ${a.member}, ending ${a.memberNumber.slice(-4)}`),
         ...(a.hasChecking ? {} : { badge: { label: 'No checking', tone: 'warning' as const } }),
-        actions: [{ label: 'Prepare for the meeting', link: askLink(`Prepare me for my meeting with ${a.member}`) }, ...(a.hasChecking ? [] : [{ label: 'Flag no checking', link: askLink(`Remind ${a.owner} to offer checking to ${a.member} at ${time(a.startsAt)}`) }])],
+        actions: [{ label: 'Prepare for the meeting', link: askLink(`Prepare me for my meeting with ${a.member}, ending ${a.memberNumber.slice(-4)}`) }, ...(a.hasChecking ? [] : [{ label: 'Flag no checking', link: askLink(`Remind ${a.owner} to offer checking to ${a.member} at ${time(a.startsAt)}`) }])],
       })),
     },
   };
@@ -178,7 +178,7 @@ export function morningModule(deps: MorningDeps): ModuleSpec {
   const leavingTable = (list: MoneyLeaving[], ctx: ModuleContext, branch: string, asOf: string, helper: string | null) => {
     const shown = list.slice(0, 25);
     const table = moduleTable(spec, 'Members moving money out', ctx.runId, 'morning.leaving', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'deposits', headerName: 'On deposit', type: 'currency' }, { field: 'years', headerName: 'Years a member', type: 'number' }, { field: 'reason', headerName: 'What happened', type: 'text' }], shown.map((m) => ({ name: `${m.name} (…${m.last4})`, deposits: m.deposits, years: m.years, reason: m.reason })), asOf);
-    const rows = withRowActions(table, shown.map((m) => ({ ...(deps.memberLink && ctx.modules.includes('records-members') ? { link: deps.memberLink(m.partyId) } : {}), actions: [{ label: 'Create a retention call', link: askLink(`Create a retention call for ${m.name}`) }, { label: 'Where did it go?', link: askLink(`Where is ${m.name}’s money going?`) }, ...(helper ? [{ label: `Assign to ${first(helper)}`.slice(0, 30), link: askLink(`Assign a retention call for ${m.name} to ${helper}`) }] : [])] })));
+    const rows = withRowActions(table, shown.map((m) => ({ ...(deps.memberLink && ctx.modules.includes('records-members') ? { link: deps.memberLink(m.partyId) } : {}), actions: [{ label: 'Create a retention call', link: askLink(`Create a retention call for ${m.name} (…${m.last4})`) }, { label: 'Where did it go?', link: askLink(`Where is the money going for ${m.name}, ending ${m.last4}?`) }, ...(helper ? [{ label: `Assign to ${first(helper)}`.slice(0, 30), link: askLink(`Assign a retention call for ${m.name} (…${m.last4}) to ${helper}`) }] : [])] })));
     return withTableActions(rows, [{ label: `Create retention calls for the top ${Math.min(TOP, list.length)}`, ask: `Create retention calls for the top ${Math.min(TOP, list.length)} members moving money out` }]);
   };
   const spec: ModuleSpec = {
@@ -246,9 +246,9 @@ DI never contacts a member: calls and offers are made by staff.`,
           const signals = (k: MoneyLeaving['signals'][number]) => l.items.filter((m) => m.signals.includes(k)).length;
           const parts = [['direct deposit stopped', signals('Direct deposit stopped')], ['closed a share', signals('Share closed')], ['made a large withdrawal', signals('Large withdrawal')], ['balance halved', signals('Balance down by half')]].filter(([, n]) => Number(n) > 0).map(([w, n]) => `${n} ${w}`);
           return {
-            text: `**${one(l.count, 'member', 'members')}** at ${branch} show money leaving in the last ${l.days} days, with **${usd(l.deposits)}** still on deposit: ${parts.join(', ')}. Most at stake is **${lead!.name}**, ${usd(lead!.deposits)} on deposit and a member ${one(lead!.years, 'year', 'years')}: ${lead!.reason.charAt(0).toLowerCase()}${lead!.reason.slice(1)} Longer-standing members with more on deposit come first. A call is a staff task: DI doesn’t contact members.`,
+            text: `**${one(l.count, 'member', 'members')}** at ${branch} show money leaving in the last ${l.days} days, each with $25K or more on deposit and **${usd(l.deposits)}** in all: ${parts.join(', ')}. Most at stake is **${lead!.name}**, ${usd(lead!.deposits)} on deposit and a member ${one(lead!.years, 'year', 'years')}: ${lead!.reason.charAt(0).toLowerCase()}${lead!.reason.slice(1)} Longer-standing members with more on deposit come first. A call is a staff task: DI doesn’t contact members.`,
             blocks: [leavingTable(l.items, ctx, branch, l.asOf, helper?.name ?? null)],
-            suggestions: [`Create retention calls for the top ${Math.min(TOP, l.count)} members moving money out`, ...(helper ? [`Assign a retention call for ${lead!.name} to ${helper.name}`] : [])],
+            suggestions: [`Create retention calls for the top ${Math.min(TOP, l.count)} members moving money out`, ...(helper ? [`Assign a retention call for ${lead!.name} (…${lead!.last4}) to ${helper.name}`] : [])],
             sources,
           };
         },
@@ -263,7 +263,8 @@ DI never contacts a member: calls and offers are made by staff.`,
           if (!l?.count) throw new CoreError('NOT_FOUND', `Nobody at ${branch} shows money leaving in the last 30 days.`);
           const wanted = a.members?.length
             ? a.members.map((n) => {
-                const hits = l.items.filter((m) => m.name.toLowerCase().includes(n.toLowerCase().replace(/\s*\(.*\)$/, '').trim()));
+                const last4 = /…(\d{4})\)?\s*$/.exec(n)?.[1];
+                const hits = l.items.filter((m) => m.name.toLowerCase().includes(n.toLowerCase().replace(/\s*\(.*\)$/, '').trim()) && (!last4 || m.last4 === last4));
                 if (hits.length !== 1) throw new CoreError(hits.length ? 'INVALID' : 'NOT_FOUND', hits.length ? `${hits.length} members moving money out match “${n}”. Which one?` : `${n} isn’t on the list of members moving money out of ${branch}.`);
                 return hits[0]!;
               })
@@ -364,16 +365,19 @@ export function moneyTrailModule(deps: Pick<MorningDeps, 'morning'>): ModuleSpec
     prompt: ({ tenant, user, title }) => `You are the Money Trail agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) wants to know where one member's money goes.
 
 - trail_member (member): direct deposits by who pays them and whether they stopped, regular payments out by payee, and the last 30 days of transfers and withdrawals.`,
-    plan: (t) => ({ tool: 'trail_member', args: { member: MONEY_TRAIL.exec(t)?.[1] ?? t } }),
+    plan: (t) => {
+      const m = MONEY_TRAIL.exec(t);
+      return { tool: 'trail_member', args: { member: m?.[1] ?? m?.[2] ?? t, ...(m?.[3] ? { ending: m[3] } : {}) } };
+    },
     tools: [
       {
         name: 'trail_member',
         description: 'Where one member’s money goes: direct deposits by who pays them and whether they stopped, regular payments out by payee (a mortgage or loan held elsewhere), and the last 30 days of transfers and withdrawals by kind.',
-        input: z.object({ member: z.string().min(2).max(80) }).strict(),
-        run: async (a: { member: string }, ctx) => {
+        input: z.object({ member: z.string().min(2).max(80), ending: z.string().regex(/^\d{4}$/).optional().describe('The last four digits of their member number, when names repeat') }).strict(),
+        run: async (a: { member: string; ending?: string }, ctx) => {
           if (!ctx.modules.includes('trail')) throw new CoreError('NO_ACCESS', 'Member transactions aren’t part of your DI access.');
-          const hits = await deps.morning.member(a.member, ctx.purviewBranches);
-          if (hits.length !== 1) throw new CoreError(hits.length ? 'INVALID' : 'NOT_FOUND', hits.length ? `${hits.length} members are called ${a.member}: ${hits.map((h) => `${h.name} at ${h.branch}`).join(', ')}. Which one?` : `I couldn’t find a member called ${a.member} that you can see.`);
+          const hits = (await deps.morning.member(a.member, ctx.purviewBranches)).filter((h) => !a.ending || h.last4 === a.ending);
+          if (hits.length !== 1) throw new CoreError(hits.length ? 'INVALID' : 'NOT_FOUND', hits.length ? `${hits.length} members are called ${a.member}: ${hits.map((h) => `${h.name} (…${h.last4}) at ${h.branch}`).join(', ')}. Which one?` : `I couldn’t find a member called ${a.member}${a.ending ? ` ending ${a.ending}` : ''} that you can see.`);
           const who = hits[0]!;
           const t = await deps.morning.moneyTrail(who.partyId);
           if (!t) return { text: 'Transactions aren’t loaded for this institution yet.' };
@@ -395,7 +399,7 @@ export function moneyTrailModule(deps: Pick<MorningDeps, 'morning'>): ModuleSpec
           return {
             text: `${lead}${out ? ` In the last 30 days, ${usd(out)} left their shares, most as ${t.out30[0]!.kind.toLowerCase()}.` : ''}${offer ? ` The payment to ${offer.to} looks like a loan held elsewhere: a refinance conversation is worth having.` : ''} From the transaction feed as of ${on(t.asOf)}.`,
             blocks: rows.length ? [moduleTable(trailSpec, `Where ${who.name}’s money goes`, ctx.runId, 'trail.member', [{ field: 'kind', headerName: 'What', type: 'text' }, { field: 'who', headerName: 'From or to', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'last', headerName: 'Last', type: 'date' }, { field: 'note', headerName: 'Pattern', type: 'text' }], rows, t.asOf)] : [],
-            suggestions: [`Prepare me for my meeting with ${who.name}`, ...(ctx.modules.includes('morning') ? [`Create a retention call for ${who.name}`] : [])],
+            suggestions: [`Prepare me for my meeting with ${who.name}, ending ${who.last4}`, ...(ctx.modules.includes('morning') ? [`Create a retention call for ${who.name} (…${who.last4})`] : [])],
             sources: [{ kind: 'table', label: 'ACH and direct deposit feed', ref: 'table:cdm_transaction' }, { kind: 'table', label: 'Share transactions', ref: 'table:cdm_share_transaction' }],
           };
         },

@@ -801,7 +801,8 @@ export function reviseFollowUps(list: NonNullable<GoalThread['followUps']>, text
 /** Preparing for a meeting with one person: their record, what to raise, and a short briefing. */
 async function prepareForMember(who: string | undefined, work: GoalWork, input: GoalInput, state: GoalThread, sink: RunSink, base: Pick<GoalOutcome, 'toolCalls' | 'usage' | 'superseded'>): Promise<GoalOutcome> {
   const person = input.tenant.institutionType === 'bank' ? 'customer' : 'member';
-  const chosen = /^(.+?), number ending (\d{4})/.exec(input.text);
+  // "Ana Jackson, number ending 0590" (the answer to "which one?"), or a button's "…with Ana Jackson, ending 0590".
+  const chosen = /^(.+?), number ending (\d{4})/.exec(input.text) ?? /\bwith ([A-Z][\w.'’-]*(?: [A-Z][\w.'’-]+)*), (?:number )?ending (\d{4})\b/.exec(input.text);
   const name = chosen?.[1] ?? who;
   let ref = !name || (input.focus && name.toLowerCase().includes(input.focus.name.split(' ')[0]!.toLowerCase())) ? input.focus?.ref : undefined;
   if (!ref && !name) {
@@ -858,15 +859,16 @@ async function prepareForMember(who: string | undefined, work: GoalWork, input: 
   await work.say(parts.filter(Boolean).join(' '));
   const offer = topics.find((x) => x.refer);
   if (offer && input.apps.includes('referrals')) sink.suggestion(`Refer ${p.name} for ${/^[aeiou]/i.test(offer.refer!.product) ? 'an' : 'a'} ${offer.refer!.product}`);
-  memberNextSteps(p.name, input, sink, offer ? `the ${offer.refer!.product}` : lead ? lead.headline.charAt(0).toLowerCase() + lead.headline.slice(1).replace(/[.!]$/, '') : undefined);
+  memberNextSteps(p.name, input, sink, offer ? `the ${offer.refer!.product}` : lead ? lead.headline.charAt(0).toLowerCase() + lead.headline.slice(1).replace(/[.!]$/, '') : undefined, p.last4);
   state.status = 'closed';
   return { ...base, outcome: 'answer' };
 }
 
 /** After a meeting prep: what the person would do next with this record. */
-function memberNextSteps(name: string, input: Pick<GoalInput, 'tenant' | 'modules'>, sink: RunSink, about?: string) {
+function memberNextSteps(name: string, input: Pick<GoalInput, 'tenant' | 'modules'>, sink: RunSink, about?: string, last4?: string) {
   // After the meeting, its outcome goes on the record with the follow-up (S1), so the next brief knows.
-  if (input.modules?.includes('trail')) sink.suggestion(`Where is ${name}’s money going?`);
+  // With the member number, so a name shared by several members can't pick the wrong one.
+  if (input.modules?.includes('trail')) sink.suggestion(last4 ? `Where is the money going for ${name}, ending ${last4}?` : `Where is ${name}’s money going?`);
   if (input.modules?.includes('interactions')) sink.suggestion(`Log my branch visit with ${name}: talked about ${about ?? 'the meeting brief'}; follow up next week`);
   sink.suggestion(`Why is this ${input.tenant.institutionType === 'bank' ? 'customer' : 'member'}’s attrition risk what it is?`);
   sink.suggestion(`What should I offer ${name}?`);

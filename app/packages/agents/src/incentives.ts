@@ -55,7 +55,12 @@ export interface IncentivesOutcome {
 
 const dollars = (n: number) => (Number.isInteger(n) ? `$${n.toLocaleString('en-US')}` : usd(n));
 /** The goal period has ended by the calendar, though the data may stop before its last day. */
-export const periodClosed = (c: { periodEnd: string }, now = new Date().toISOString().slice(0, 10)) => /^\d{4}-\d{2}-\d{2}/.test(c.periodEnd) && c.periodEnd.slice(0, 10) < now;
+/**
+ * Whether the goal period is over. "Now" is the data's own date (the build the figures come from), as
+ * the calendar, tasks and the Morning Briefing count it, so no two answers disagree about whether the
+ * month is still running.
+ */
+export const periodClosed = (c: { periodEnd: string; asOf?: string }, now = c.asOf?.slice(0, 10) || new Date().toISOString().slice(0, 10)) => /^\d{4}-\d{2}-\d{2}/.test(c.periodEnd) && c.periodEnd.slice(0, 10) < now;
 const dataDay = (asOf: string) => (/^\d{4}-\d{2}-\d{2}/.test(asOf) ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${asOf.slice(0, 10)}T00:00:00Z`)).replace('Sept', 'Sep') : asOf);
 const amount = (g: Pick<GoalScore, 'unit'>, n: number) => (g.unit === 'currency' ? dollars(n) : n.toLocaleString('en-US'));
 const measured = (c: Scorecard) => c.goals.filter((g) => !g.qualifier);

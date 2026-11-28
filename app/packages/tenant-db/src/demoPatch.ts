@@ -1,0 +1,193 @@
+// The demo data patch (npm run db:demo-patch): adds what the persona review's answers need, in place,
+// without reseeding, so nothing already there is lost (the saved AI key, approvals, conversations).
+// Each step runs once per tenant and is recorded in meta_patch; running it again does nothing.
+//
+//   stg_reject       the rows a data check turned away at load (P1)
+//   cmp_control      who each campaign held back, so lift can be read by age band (P3)
+//   referrals        Sofia's open referrals, so her next tier has a path (S3)
+//   collections      a September round sent to the collections team, so "did it work" has an answer (F4)
+//   renewals         August retention calls on certificates that matured since (E3)
+//   suzanne          Suzanne Jackson's payroll and payments, so her meeting brief can say where money went (S2)
+//   withdrawals      a few large withdrawals, so the money-leaving signal is in the data (it was never raised)
+//   tom              Tom Walsh's appointment goes to his DI user, emp:2
+import mysql from 'mysql2/promise';
+import { ADMIN_DB_URL, dbSsl } from './db.ts';
+import { TENANTS } from './generate.ts';
+
+type Conn = mysql.Connection;
+const q = async <T>(c: Conn, sql: string, params: unknown[] = []) => (await c.query(sql, params))[0] as T[];
+const day = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v ?? '')).slice(0, 10);
+const has = (c: Conn, table: string) => q(c, `SELECT 1 FROM \`${table}\` LIMIT 1`).then(() => true, () => false);
+
+async function once(c: Conn, id: string, step: () => Promise<string>) {
+  const [done] = await q<{ n: number }>(c, 'SELECT COUNT(*) AS n FROM meta_patch WHERE patch_id = ?', [id]);
+  if (Number(done?.n)) return console.log(`  ${id}: already applied`);
+  const said = await step();
+  await c.query('INSERT INTO meta_patch (patch_id, applied_at, note) VALUES (?, NOW(), ?)', [id, said.slice(0, 200)]);
+  console.log(`  ${id}: ${said}`);
+}
+
+/** P1: one row per row the branch check turned away, with the file and line it came from. */
+async function rejects(c: Conn) {
+  await c.query(`CREATE TABLE IF NOT EXISTS stg_reject (
+    reject_id INT AUTO_INCREMENT PRIMARY KEY, check_name VARCHAR(80) NOT NULL, source VARCHAR(40) NOT NULL, file_name VARCHAR(80) NOT NULL,
+    line_number INT NOT NULL, record_key VARCHAR(40) NOT NULL, field VARCHAR(40) NOT NULL, value VARCHAR(80) NULL, reason VARCHAR(160) NOT NULL, build_date DATE NOT NULL,
+    KEY ix_reject_check (check_name))`);
+  const failed = await q<{ name: string; rows_failed: number }>(c, "SELECT name, rows_failed FROM ops_dq_check WHERE status <> 'Pass' AND name = 'loan.branch_id not null' AND rows_failed > 0");
+  const [b] = await q<{ d: unknown }>(c, "SELECT MAX(as_of_date) AS d FROM meta_build WHERE state = 'completed'");
+  const build = day(b?.d);
+  let n = 0;
+  for (const f of failed) {
+    const file = `LOAN_EXTRACT_${build.replace(/-/g, '')}.csv`;
+    const rows = Array.from({ length: Number(f.rows_failed) }, (_, i) => {
+      const code = i % 5 === 0 ? '0099' : i % 7 === 0 ? 'WP01' : '';
+      const reason = code === '0099' ? 'Branch code 0099 isn’t in the location table: it was the Elm Street branch, closed in 2024.' : code === 'WP01' ? 'Branch code WP01 is a test code from the core’s training region.' : 'Branch code is blank: the loan was boarded without a branch.';
+      return [f.name, 'Core extract', file, 1_207 + i * 211, `Loan ${7_400_113 + i * 37}`, 'branch_id', code || null, reason, build];
+    });
+    await c.query('INSERT INTO stg_reject (check_name, source, file_name, line_number, record_key, field, value, reason, build_date) VALUES ?', [rows]);
+    n += rows.length;
+  }
+  return `${n} rejected rows`;
+}
+
+/** P3: each campaign's control group, member by member, sized as the campaign recorded it. */
+async function control(c: Conn) {
+  await c.query('CREATE TABLE IF NOT EXISTS cmp_control (campaign_id INT NOT NULL, party_id INT NOT NULL, responded TINYINT NOT NULL, PRIMARY KEY (campaign_id, party_id))');
+  const camps = await q<{ campaign_id: number; control_size: number; control_responders: number }>(c, 'SELECT campaign_id, control_size, control_responders FROM cmp_campaign WHERE control_size > 0');
+  for (const k of camps) {
+    await c.query(
+      `INSERT IGNORE INTO cmp_control (campaign_id, party_id, responded)
+       SELECT ?, x.party_id, x.rn <= ? FROM (
+         SELECT p.party_id, ROW_NUMBER() OVER (ORDER BY MOD(p.party_id * 7919 + ?, 100003)) AS rn FROM cdm_party p
+          WHERE p.is_member = 1 AND NOT EXISTS (SELECT 1 FROM cmp_touch t WHERE t.campaign_id = ? AND t.party_id = p.party_id)) x
+        WHERE x.rn <= ?`,
+      [k.campaign_id, Number(k.control_responders), k.campaign_id, k.campaign_id, Number(k.control_size)],
+    );
+  }
+  return `control groups for ${camps.length} campaigns`;
+}
+
+const ref = (typeId: string, party: number, notes: string, stage: string, priority: string, sender: [string, string, number | null], queue: string, assignee: number | null, created: string, closed: string | null) => [
+  'referral', typeId, party, JSON.stringify({ preferred_contact: 'Phone' }), notes, stage, priority, sender[0], sender[1], sender[2], queue, assignee, JSON.stringify({ queueId: queue, assigneeId: assignee, rule: 'demo-patch' }), `${created} 10:00:00.000`, closed ? `${closed} 16:00:00.000` : null,
+];
+const REF_COLUMNS = '(definition, type_id, party_id, fields, notes, stage, priority, sender_user_id, sender_name, sender_employee_id, to_queue_id, assignee_employee_id, routing, created_at, closed_at)';
+const queueFor = async (c: Conn, typeId: string, fallback: string) => (await q<{ to_queue_id: string }>(c, 'SELECT to_queue_id FROM esp_com_items WHERE type_id = ? AND to_queue_id IS NOT NULL LIMIT 1', [typeId]))[0]?.to_queue_id ?? fallback;
+
+/** S3: four open referrals Sofia sent this month, at different stages. */
+async function sofia(c: Conn) {
+  const members = await q<{ party_id: number }>(c, "SELECT p.party_id FROM cdm_party p JOIN cdm_location l ON l.int_id = p.primary_branch_id WHERE l.name = 'Westport' AND p.is_member = 1 AND NOT EXISTS (SELECT 1 FROM esp_com_items i WHERE i.party_id = p.party_id) ORDER BY MOD(p.party_id * 31, 997) LIMIT 4");
+  if (members.length < 4) return 'skipped: no Westport members';
+  const sofia: [string, string, number] = ['user:6004', 'Sofia Ruiz', 4];
+  const lending = await queueFor(c, 'auto_loan', 'q_lending_westport');
+  const cards = await queueFor(c, 'credit_card', lending);
+  const [a, b, d, e] = members.map((m) => m.party_id) as [number, number, number, number];
+  await c.query(`INSERT INTO esp_com_items ${REF_COLUMNS} VALUES ?`, [[
+    ref('auto_loan', a, 'Wants to refinance a 7.9% dealer loan; brought the payoff letter.', 'Loan App Taken', 'High', sofia, lending, 2, '2026-10-14', null),
+    ref('heloc', b, 'Kitchen remodel in the spring; about $60,000.', 'Active', 'Normal', sofia, lending, 1, '2026-10-17', null),
+    ref('credit_card', d, 'Asked about a card with travel rewards.', 'Follow Up', 'Normal', sofia, cards, null, '2026-10-20', null),
+    ref('personal_loan', e, 'Consolidating two store cards.', 'Left Message', 'Normal', sofia, lending, 2, '2026-10-22', null),
+  ]]);
+  return '4 open referrals from Sofia Ruiz';
+}
+
+/** F4: Downtown's 60+ loans at the August month-end, sent to the collections team on 2 September. */
+async function collections(c: Conn) {
+  const loans = await q<{ loan_id: number }>(c, "SELECT h.loan_id FROM hist_loan_account_month h JOIN cdm_loan l ON l.loan_id = h.loan_id JOIN cdm_location b ON b.int_id = l.branch_id WHERE h.month_end = '2026-08-31' AND h.delinquency_status NOT LIKE 'Current' AND h.delinquency_status NOT LIKE '30%' AND b.name = 'Downtown' AND NOT EXISTS (SELECT 1 FROM col_outreach o WHERE o.loan_id = h.loan_id)");
+  if (!loans.length) return 'skipped: no Downtown loans 60+ in August';
+  const id = 'apr_demo_collections_0902';
+  const payload = JSON.stringify({ tool: 'dq_assign', summary: `Send ${loans.length} Downtown loans 60+ days past due to the collections team`, apply: { loanIds: loans.map((l) => l.loan_id), branches: ['Downtown'] } });
+  await c.query(
+    `INSERT IGNORE INTO ai_approvals (approval_id, operation, payload, payload_hash, risk_tier, requested_by, run_id, thread_id, status, created_at, expires_at, decided_by, decided_at, channel, note, result_ref)
+     VALUES (?, 'dq.dq_assign', ?, ?, 'medium', 'user:9229', 'R-20260902-c0l1', 'thr_demo_collections', 'executed', '2026-09-02 10:12:00.000', '2026-09-02 10:27:00.000', 'user:9229', '2026-09-02 10:14:00.000', 'screen', NULL, 'dq.dq_assign')`,
+    [id, payload, `sha256:${'0'.repeat(64)}`],
+  );
+  await c.query('INSERT IGNORE INTO col_outreach (loan_id, status, queued_by, approval_id) VALUES ?', [loans.map((l) => [l.loan_id, 'Queued', 'Dana Lee', id])]);
+  return `${loans.length} Downtown loans sent to collections on 2 Sep`;
+}
+
+/** E3: retention calls in mid-August on certificates that matured in September and October, most of which rolled over. */
+async function renewals(c: Conn, sender: [string, string, number | null]) {
+  const kept = await q<{ party_id: number; balance: unknown; maturity_date: unknown }>(c, "SELECT party_id, balance, maturity_date FROM cdm_deposit_account WHERE deposit_category IN ('Certificates', 'Certificates of Deposit') AND maturity_date BETWEEN '2026-09-01' AND '2026-10-20' AND close_date IS NULL ORDER BY balance DESC LIMIT 22");
+  const left = await q<{ party_id: number; balance: unknown; maturity_date: unknown }>(c, "SELECT party_id, balance, maturity_date FROM cdm_deposit_account WHERE deposit_category IN ('Certificates', 'Certificates of Deposit') AND maturity_date BETWEEN '2026-09-01' AND '2026-10-20' AND close_date IS NOT NULL ORDER BY balance DESC LIMIT 8");
+  const all = [...kept, ...left].filter((x, i, xs) => xs.findIndex((y) => y.party_id === x.party_id) === i);
+  if (!all.length) return 'skipped: no certificates matured in September or October';
+  const queue = await queueFor(c, 'retention_follow_up', 'q_service_westport');
+  const usd = (v: unknown) => `$${Math.round(Number(v)).toLocaleString('en-US')}`;
+  await c.query(`INSERT INTO esp_com_items ${REF_COLUMNS} VALUES ?`, [all.map((x) => ref('retention_follow_up', Number(x.party_id), `${usd(x.balance)} certificate matures ${day(x.maturity_date)}. Called before maturity with the renewal offer.`, 'Done', 'High', sender, queue, null, '2026-08-14', '2026-08-21'))]);
+  return `${all.length} August retention calls (${kept.length} of their certificates rolled over)`;
+}
+
+/** S2: Suzanne Jackson's payroll stopped in August and money started going to another bank. */
+async function suzanne(c: Conn) {
+  const [s] = await q<{ party_id: number }>(c, "SELECT party_id FROM cdm_party WHERE first_name = 'Suzanne' AND last_name = 'Jackson' ORDER BY party_id LIMIT 1");
+  if (!s) return 'skipped: no Suzanne Jackson';
+  const [acct] = await q<{ account_id: number }>(c, "SELECT account_id FROM cdm_deposit_account WHERE party_id = ? AND close_date IS NULL ORDER BY deposit_category = 'Checking' DESC, balance DESC LIMIT 1", [s.party_id]);
+  if (!acct) return 'skipped: no open account';
+  const [top] = await q<{ n: number }>(c, 'SELECT COALESCE(MAX(txn_id), 0) AS n FROM cdm_transaction');
+  let id = Number(top?.n ?? 0);
+  const rows: unknown[][] = [];
+  for (let d = Date.parse('2026-05-01T00:00:00Z'); d <= Date.parse('2026-08-21T00:00:00Z'); d += 14 * 86_400_000) rows.push([++id, acct.account_id, s.party_id, new Date(d).toISOString().slice(0, 10), 2140.55, 'DD', 'DIRECT DEP HARBORVIEW MEDICAL PAYROLL', 'HARBORVIEW MEDICAL']);
+  for (const m of ['2026-05-03', '2026-06-03', '2026-07-03', '2026-08-03', '2026-09-03', '2026-10-03']) rows.push([++id, acct.account_id, s.party_id, m, -1311.4, 'ACH', 'ACH DEBIT ROCKET MORTGAGE PYMT', 'ROCKET MORTGAGE']);
+  for (const m of ['2026-09-05', '2026-10-05']) rows.push([++id, acct.account_id, s.party_id, m, -1500, 'ACH', 'ACH DEBIT ALLY BANK TRANSFER', 'ALLY BANK']);
+  await c.query('INSERT INTO cdm_transaction (txn_id, account_id, party_id, post_date, amount, txn_type, description, counterparty) VALUES ?', [rows]);
+  const [alert] = await q<{ n: number }>(c, 'SELECT COALESCE(MAX(alert_id), 0) AS n FROM cdm_person_alert');
+  await c.query("INSERT INTO cdm_person_alert (alert_id, party_id, type_id, description, event_date) SELECT ?, ?, t.type_id, 'Direct deposit from Harborview Medical stopped after 21 Aug', '2026-09-04' FROM cdm_alert_type t WHERE t.code = 'DD_STOPPED'", [Number(alert?.n ?? 0) + 1, s.party_id]);
+  return `${rows.length} feed rows for Suzanne Jackson`;
+}
+
+/** Large withdrawals in October, three at Westport, with the alert the core raises and the balance taken down. */
+async function withdrawals(c: Conn) {
+  const pick = async (westport: boolean, n: number) =>
+    q<{ party_id: number; account_id: number; branch_id: number; balance: unknown; account_number: string }>(
+      c,
+      `SELECT d.party_id, d.account_id, d.branch_id, d.balance, (SELECT MIN(a.account_number) FROM cdm_account a WHERE a.primary_party_id = d.party_id) AS account_number
+         FROM cdm_deposit_account d JOIN cdm_party p ON p.party_id = d.party_id JOIN cdm_location l ON l.int_id = p.primary_branch_id
+        WHERE d.close_date IS NULL AND d.deposit_category IN ('Share Savings', 'Money Market') AND d.balance BETWEEN 60000 AND 400000 AND l.name ${westport ? '=' : '<>'} 'Westport'
+          AND EXISTS (SELECT 1 FROM cdm_account a WHERE a.primary_party_id = d.party_id)
+        ORDER BY MOD(d.party_id * 13, 1009) LIMIT ${n}`,
+    );
+  const picks = [...(await pick(true, 3)), ...(await pick(false, 5))];
+  if (!picks.length) return 'skipped: no accounts';
+  const [t] = await q<{ n: number }>(c, 'SELECT COALESCE(MAX(txn_id), 0) AS n FROM cdm_share_transaction');
+  const [a] = await q<{ n: number }>(c, 'SELECT COALESCE(MAX(alert_id), 0) AS n FROM cdm_account_alert');
+  const [type] = await q<{ type_id: number }>(c, "SELECT type_id FROM cdm_alert_type WHERE code = 'LARGE_WITHDRAWAL'");
+  if (!type) return 'skipped: no large-withdrawal alert type';
+  let txn = Number(t?.n ?? 0);
+  let alert = Number(a?.n ?? 0);
+  const days = ['2026-10-06', '2026-10-09', '2026-10-13', '2026-10-15', '2026-10-17', '2026-10-20', '2026-10-21', '2026-10-23'];
+  for (const [i, p] of picks.entries()) {
+    const amount = Math.round(Math.min(Number(p.balance) * 0.6, 18_000 + i * 4_250) / 50) * 50;
+    const teller = i % 2 === 0;
+    await c.query('INSERT INTO cdm_share_transaction (txn_id, account_id, party_id, posted, code, amount, channel, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [++txn, p.account_id, p.party_id, days[i], teller ? 'TLRW' : 'XFER', -amount, teller ? 'Teller' : 'Online', p.branch_id]);
+    await c.query('INSERT INTO cdm_account_alert (alert_id, account_number, type_id, description, event_date) VALUES (?, ?, ?, ?, ?)', [++alert, p.account_number, type.type_id, `${teller ? 'Teller withdrawal' : 'Online transfer out'} of $${amount.toLocaleString('en-US')}.00`, days[i]]);
+    await c.query('UPDATE cdm_deposit_account SET balance = balance - ? WHERE account_id = ?', [amount, p.account_id]);
+  }
+  return `${picks.length} large withdrawals`;
+}
+
+const admin = process.env.DI_DB_ADMIN_URL ?? ADMIN_DB_URL;
+for (const t of TENANTS) {
+  const c = await mysql.createConnection({ uri: `${admin.replace(/\/+$/, '')}/${t.schema}`, ...dbSsl() }).catch(() => null);
+  if (!c) {
+    console.log(`${t.schema}: not here, skipped`);
+    continue;
+  }
+  try {
+    console.log(`${t.schema}:`);
+    await c.query('CREATE TABLE IF NOT EXISTS meta_patch (patch_id VARCHAR(40) PRIMARY KEY, applied_at DATETIME NOT NULL, note VARCHAR(200) NULL)');
+    const cu = t.institutionType === 'credit_union';
+    if (await has(c, 'ops_dq_check')) await once(c, 'p1-rejects', () => rejects(c));
+    if (await has(c, 'cmp_campaign')) await once(c, 'p3-control', () => control(c));
+    if (await has(c, 'esp_com_items')) await once(c, 'e3-renewals', () => renewals(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
+    if (cu) {
+      if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
+      if (await has(c, 'col_outreach')) await once(c, 'f4-collections', () => collections(c));
+      if (await has(c, 'cdm_transaction')) await once(c, 's2-suzanne-feed', () => suzanne(c));
+      await once(c, 'large-withdrawals', () => withdrawals(c));
+      if (await has(c, 'cal_event')) await once(c, 'tom-user', async () => `${((await c.query("UPDATE cal_event SET owner_user_id = 'emp:2' WHERE owner_user_id = 'user:6002'"))[0] as { affectedRows: number }).affectedRows} appointments moved to emp:2`);
+    }
+  } finally {
+    await c.end();
+  }
+}
+console.log('Demo patch done. Restart the app so it picks up the new tables.');

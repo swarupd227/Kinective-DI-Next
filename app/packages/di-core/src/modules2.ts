@@ -69,6 +69,18 @@ export class OperationsService {
     return { total: items.length, failed: items.filter((c) => !c.passed).length, items: onlyFailed ? items.filter((c) => !c.passed) : items };
   }
 
+  /**
+   * The rows a check turned away at load (P1): a sample from the rejected-rows table, with the file
+   * and line each came from. Null where the table isn't there (a tenant seeded before it existed).
+   */
+  async rejects(check: string, limit = 25) {
+    const raw = Object.entries(CHECK_NAMES).find(([k, v]) => v.toLowerCase() === check.toLowerCase() || k.toLowerCase() === check.toLowerCase())?.[0] ?? check;
+    const found = await rows<Record<string, unknown>>(this.pool, 'SELECT source, file_name, line_number, record_key, field, value, reason, build_date FROM stg_reject WHERE check_name = ? ORDER BY line_number LIMIT ?', [raw, limit]).catch(() => null);
+    if (found === null) return null;
+    const [n] = await rows<{ n: number; files: number }>(this.pool, 'SELECT COUNT(*) AS n, COUNT(DISTINCT file_name) AS files FROM stg_reject WHERE check_name = ?', [raw]);
+    return { check: CHECK_NAMES[raw] ?? raw, total: Number(n?.n ?? 0), files: Number(n?.files ?? 0), items: found.map((r) => ({ source: String(r.source), file: String(r.file_name), line: Number(r.line_number), record: String(r.record_key), field: String(r.field), value: r.value === null ? '' : String(r.value), reason: String(r.reason), build: r.build_date instanceof Date ? r.build_date.toISOString().slice(0, 10) : String(r.build_date).slice(0, 10) })) };
+  }
+
   private toUser = (u: Record<string, unknown>): DirectoryUser => ({ userId: u.user_id as string, name: u.name as string, userClass: u.user_class as string, branch: (u.branch as string | null) ?? null, status: u.status as string });
 
   async users(search?: string) {
@@ -673,6 +685,39 @@ const CAMPAIGN_VALUE: Record<string, [marginPerYear: number, years: number, feeP
 
 export class CampaignService {
   constructor(private readonly pool: Pool) {}
+
+  /**
+   * Where a campaign worked (P3): by age band at launch, the response rate of those it reached against
+   * its held-back control group in the same band, from the members kept in each control group. Null
+   * where control members aren't kept (only the totals are).
+   */
+  async liftByAge(name: string) {
+    const [c] = await rows<{ campaign_id: number; name: string; product: string; launched: unknown }>(this.pool, 'SELECT campaign_id, name, product, launched FROM cmp_campaign WHERE LOWER(name) LIKE ? ORDER BY launched DESC LIMIT 1', [`%${name.toLowerCase()}%`]);
+    if (!c) throw new CoreError('NOT_FOUND', `There’s no campaign called ${name}.`);
+    const launched = c.launched instanceof Date ? c.launched.toISOString().slice(0, 10) : String(c.launched).slice(0, 10);
+    const band = (alias: string) => `CASE WHEN TIMESTAMPDIFF(YEAR, ${alias}.birth_date, ?) < 25 THEN '18–24' WHEN TIMESTAMPDIFF(YEAR, ${alias}.birth_date, ?) < 35 THEN '25–34' WHEN TIMESTAMPDIFF(YEAR, ${alias}.birth_date, ?) < 50 THEN '35–49' WHEN TIMESTAMPDIFF(YEAR, ${alias}.birth_date, ?) < 65 THEN '50–64' ELSE '65+' END`;
+    const control = await rows<{ band: string; n: number; r: number }>(this.pool, `SELECT ${band('p')} AS band, COUNT(*) AS n, SUM(k.responded) AS r FROM cmp_control k JOIN cdm_party p ON p.party_id = k.party_id WHERE k.campaign_id = ? GROUP BY band`, [launched, launched, launched, launched, c.campaign_id]).catch(() => null);
+    if (control === null || !control.length) return null;
+    const treated = await rows<{ band: string; n: number; r: number }>(
+      this.pool,
+      `SELECT ${band('p')} AS band, COUNT(DISTINCT t.party_id) AS n, COUNT(DISTINCT a.party_id) AS r FROM cmp_touch t JOIN cdm_party p ON p.party_id = t.party_id
+         LEFT JOIN cmp_attribution a ON a.campaign_id = t.campaign_id AND a.party_id = t.party_id
+        WHERE t.campaign_id = ? AND t.was_member = 1 AND t.action <> 'Reminder' GROUP BY band`,
+      [launched, launched, launched, launched, c.campaign_id],
+    );
+    const BANDS = ['18–24', '25–34', '35–49', '50–64', '65+'];
+    const items = BANDS.map((b) => {
+      const t = treated.find((x) => x.band === b);
+      const k = control.find((x) => x.band === b);
+      const tn = Number(t?.n ?? 0);
+      const kn = Number(k?.n ?? 0);
+      const tr = tn ? (Number(t!.r) / tn) * 100 : 0;
+      const kr = kn ? (Number(k!.r) / kn) * 100 : 0;
+      // Too few in the control group to say: a band needs 30 held back.
+      return { band: b, reached: tn, responded: Number(t?.r ?? 0), ratePct: tr, control: kn, controlPct: kr, liftPts: kn >= 30 && tn ? tr - kr : null };
+    }).filter((x) => x.reached || x.control);
+    return { campaign: c.name, product: c.product, launched, items };
+  }
 
   async results() {
     const list = await rows<Record<string, unknown>>(this.pool, 'SELECT * FROM cmp_campaign ORDER BY loan_dollars DESC');

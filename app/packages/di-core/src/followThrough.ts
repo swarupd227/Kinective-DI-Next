@@ -65,7 +65,8 @@ export class FollowThroughService {
       const matures = due ? day(due.maturity_date) : null;
       const amount = due ? Math.round(Number(due.balance)) : 0;
       if (!matures || matures > b.asOf) return { name: `${c.first_name} ${c.last_name}`, called, matures, amount, state: 'Not matured yet' as const };
-      const renewed = mine.some((x) => !x.close_date && (day(x.open_date) >= plusDays(matures, -7) || (x.maturity_date && day(x.maturity_date) > matures)));
+      // Still open past its maturity: it rolled over. Closed, but another opened around then: moved, still kept.
+      const renewed = !due!.close_date || mine.some((x) => x !== due && !x.close_date && day(x.open_date) >= plusDays(matures, -7));
       return { name: `${c.first_name} ${c.last_name}`, called, matures, amount, state: renewed ? ('Renewed' as const) : ('Left' as const) };
     });
     const n = (s: string) => items.filter((i) => i.state === s);

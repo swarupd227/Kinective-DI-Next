@@ -2,7 +2,7 @@
 // whether it worked. Routing for each new request, the arithmetic behind the what-ifs, and the
 // warehouse reads they rely on.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AlcoService, FollowThroughService, MorningService, depositRateMoves, type CampaignService, type DelinquencyService, type GovernanceService, type IrrService, type OperationsService } from '@dinext/di-core';
+import { AlcoService, CampaignService, FollowThroughService, MorningService, OperationsService, depositRateMoves, type DelinquencyService, type GovernanceService, type IrrService } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { campaignModule, delinquencyModule, followThroughModule, governanceModule, irrModule, moneyTrailModule, operationsModule, referralTypeFor, tierPath } from '../src/index.ts';
 
@@ -112,6 +112,38 @@ describe.skipIf(!up)('the warehouse behind them', () => {
     if (c) expect(c.cured + c.paidOff + c.chargedOff + c.still).toBe(c.count);
     const r = await f.renewals();
     if (r) expect(r.renewed + r.left + r.items.filter((i) => i.state === 'Not matured yet').length).toBe(r.calls);
+  });
+
+  it('answers from the demo data patch, where it has run', async () => {
+    const patched = await pool.query("SELECT 1 FROM meta_patch WHERE patch_id = 'f4-collections'").then(([r]) => (r as unknown[]).length > 0, () => false);
+    if (!patched) return;
+    const f = new FollowThroughService(pool);
+    // A round sent in September, measured by a build since: some cured, some still past due.
+    const c = (await f.collections('Dana Lee'))!;
+    expect(c.buildSince).toBe(true);
+    expect(c.cured).toBeGreaterThan(0);
+    expect(c.still).toBeGreaterThan(0);
+    // Certificates called in August have matured; most rolled over.
+    const r = (await f.renewals())!;
+    expect(r.renewed + r.left).toBeGreaterThan(0);
+    expect(r.renewed).toBeGreaterThan(r.left);
+    // The rows the branch check turned away, with where they came from.
+    const rej = (await new OperationsService(pool).rejects('Every loan has a branch'))!;
+    expect(rej.total).toBe(312);
+    expect(rej.items[0]!.file).toMatch(/^LOAN_EXTRACT_\d{8}\.csv$/);
+    // Lift by age band from each campaign's control group.
+    const [camp] = (await pool.query('SELECT name FROM cmp_campaign WHERE control_size > 0 LIMIT 1'))[0] as { name: string }[];
+    const lift = (await new CampaignService(pool).liftByAge(camp!.name))!;
+    expect(lift.items.some((x) => x.liftPts !== null)).toBe(true);
+    // Suzanne's payroll stopped in August and she pays another lender every month.
+    const m = new MorningService(pool);
+    const [s] = await m.member('Suzanne Jackson', ['Westport']);
+    const t = (await m.moneyTrail(s!.partyId))!;
+    expect(t.deposits.find((d) => d.from === 'HARBORVIEW MEDICAL')?.stopped).toBe(true);
+    expect(t.payments.some((p) => p.to === 'ROCKET MORTGAGE' && p.monthly)).toBe(true);
+    // Large withdrawals are a money-leaving signal now.
+    const l = (await m.moneyLeaving(['Westport']))!;
+    expect(l.items.some((x) => x.signals.includes('Large withdrawal'))).toBe(true);
   });
 
   it('measures deposit rates against the beta on the real history', async () => {
