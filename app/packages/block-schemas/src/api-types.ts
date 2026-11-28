@@ -107,7 +107,7 @@ export interface JumpCard {
   action?: { label: string; ask: string };
 }
 
-export type HomeSectionId = 'build_notice' | 'approvals' | 'platform' | 'what_changed' | 'look_at' | 'your_work' | 'scheduled_reports' | 'branch_targets';
+export type HomeSectionId = 'build_notice' | 'approvals' | 'platform' | 'what_changed' | 'look_at' | 'your_work' | 'scheduled_reports' | 'branch_targets' | 'morning' | 'appointments';
 
 export interface HomeSection {
   id: HomeSectionId;

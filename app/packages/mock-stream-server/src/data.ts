@@ -99,7 +99,7 @@ export const PERSONAS: Record<PersonaId, Persona> = {
     lapDetails: true,
     approvesIncentives: true,
     retention: true,
-    modules: ['activity', 'branchkpi', 'refdesk', 'overrides', 'portfolio', 'salescard', 'lapforecast', 'refreport', 'interactions', 'predictive', 'governance', 'tasks', 'mytime', 'calendar', 'files', 'files-lending', 'lineage', 'indirect', 'prospecting', 'compliance', 'onboarding', 'datalogs', 'datalogs-approve', 'collections', 'seg', 'delinquency', 'membership', 'records', 'records-members'],
+    modules: ['activity', 'branchkpi', 'morning', 'refdesk', 'overrides', 'portfolio', 'salescard', 'lapforecast', 'refreport', 'interactions', 'predictive', 'governance', 'tasks', 'mytime', 'calendar', 'files', 'files-lending', 'lineage', 'indirect', 'prospecting', 'compliance', 'onboarding', 'datalogs', 'datalogs-approve', 'collections', 'seg', 'delinquency', 'membership', 'records', 'records-members'],
     suggestions: ['What should I do today?', 'How is Westport doing against the CEO’s targets?', 'Who on my team is behind on goals?', 'Approve the October payouts for Westport', 'What’s on my team’s plate?', 'Show the pipeline by product for my branch', 'Prepare me for my meeting with Suzanne Jackson', 'Find members at risk of leaving and draft follow-ups', 'Refer Suzanne Jackson for a HELOC, she prefers a call after 5 pm', 'Show my overdue onboarding touch points', 'Show Westport loans by category'],
   },
   lender: {

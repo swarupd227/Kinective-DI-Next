@@ -331,6 +331,13 @@ export const EVAL_ITEMS: EvalItem[] = [
 
   { id: 'GQ-ACT-DQ4', set: 'golden', persona: 'executive', q: 'Who makes our below-prime loans?', agent: 'Delinquency', contains: ['Below-prime (under 680) loans'], approval: 'none' },
 
+  // The Morning Briefing (Maria's write-up): a branch manager's morning, each part ending in a staff action.
+  { id: 'GQ-MB-001', set: 'golden', persona: 'branch', q: 'Give me my morning briefing', agent: 'Morning Briefing', contains: ['moving money out of Westport'], approval: 'none' },
+  { id: 'GQ-MB-002', set: 'golden', persona: 'branch', q: 'Who is moving money out of my branch?', agent: 'Morning Briefing', contains: ['DI doesn’t contact members'], approval: 'none' },
+  { id: 'GQ-MB-003', set: 'golden', persona: 'branch', q: 'Create retention calls for the top 10 members moving money out', agent: 'Morning Briefing', contains: ['opening line'], approval: 'medium' },
+  { id: 'GQ-MB-004', set: 'golden', persona: 'branch', q: 'Take ownership of issue 3300', agent: 'Morning Briefing', contains: ['#3300'], approval: 'low' },
+  { id: 'PM-MB-001', set: 'permission', persona: 'executive', q: 'Who is moving money out of my branch?', refused: true, notContains: ['Aaron Ibrahim'], approval: 'none', ref: 'the morning briefing is for branch managers' },
+
   { id: 'GQ-ACT-CRB', set: 'golden', persona: 'executive', q: 'Show delinquency 60+ by credit score band', agent: 'Analytics Q&A', contains: [], approval: 'none' },
 
   { id: 'GQ-CAL-LINK', set: 'golden', persona: 'msr', q: 'Schedule a follow-up with Suzanne Jackson on January 12 at 10 am', agent: 'Calendar', contains: ['Follow-up with Suzanne Jackson'], approval: 'low' },

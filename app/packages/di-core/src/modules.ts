@@ -131,6 +131,13 @@ export class IssueService {
     await this.note(issueId, meta.actor, 'Escalated', note);
   }
 
+  /** Someone takes an issue on: it becomes theirs, and the history says who took it from whom. */
+  async take(issueId: number, owner: { employeeId: number; name: string }, meta: { actor: string; from: string | null }) {
+    const [r] = await this.pool.query("UPDATE cpm_issue SET owner_employee_id = ? WHERE issue_id = ? AND status <> 'Closed'", [owner.employeeId, issueId]);
+    if (!(r as { affectedRows: number }).affectedRows) throw new CoreError('INVALID', 'That issue is closed.');
+    await this.note(issueId, meta.actor, 'Owner changed', `${owner.name} took it on${meta.from ? ` from ${meta.from}` : ''}.`);
+  }
+
   /** A regulatory issue can't close without a root cause (EP23-F02-S02). */
   async close(issueId: number, resolution: string, rootCause: string | null, meta: { actor: string }) {
     const asOf = await buildDate(this.pool);

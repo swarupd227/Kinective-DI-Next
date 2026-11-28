@@ -90,3 +90,4 @@ export { NEXT_PRODUCT_REQUEST, modelProductIn, nextProductModule } from './nextP
 export { DECISION_RULES_REQUEST, caseIn, decisionRulesModule, editsIn, tableIn } from './decisionRulesAgent.ts';
 export { SURVIVAL_REQUEST, survivalModule } from './survivalAgent.ts';
 export { ACTIVITY_REQUEST, activityModule } from './activity.ts';
+export { MONEY_LEAVING_REQUEST, MORNING_REQUEST, appointmentList, morningList, morningModule, morningSummary, openingLine, pace, readMorning, type Morning, type MorningDeps } from './morning.ts';

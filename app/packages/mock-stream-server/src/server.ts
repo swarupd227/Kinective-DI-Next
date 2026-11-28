@@ -585,6 +585,19 @@ export function startMockServer({ port, speed = 1, live = null, voice = null, st
           if (needs) needs.blocks.unshift(today);
           else home.sections.unshift({ id: 'approvals', title: 'Needs you', blocks: [today] });
         }
+        // A branch manager's morning: what happened, said in a few sentences from the figures, then the
+        // cards that act on it ahead of everything else, and today's member appointments at the bottom.
+        const morning = await live?.morning(persona()).catch((err) => (console.error('[home]', err), null));
+        if (morning) {
+          if (morning.narrative) home.narrative = morning.narrative;
+          if (morning.brief) {
+            home.sections.unshift({ id: 'morning', title: 'Your morning', blocks: [morning.brief] });
+            // What the morning already shows isn't said again in "Your day": the money leaving, the issues past due.
+            const said = new Set(morning.brief.data.items.flatMap((i) => (i.id === 'mb_issue' ? ['issues'] : i.id === 'mb_leaving' ? ['mb_leaving'] : [])));
+            if (today && said.size) today.data.items = today.data.items.filter((i) => !said.has(i.id));
+          }
+          if (morning.appointments) home.sections.push({ id: 'appointments', title: 'Today’s appointments', blocks: [morning.appointments] });
+        }
         return json(res, 200, home);
       }
       if (method === 'GET' && path === '/v1/search') {

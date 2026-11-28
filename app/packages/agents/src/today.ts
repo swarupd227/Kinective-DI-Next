@@ -67,22 +67,26 @@ const overdueDays = (i: InboxItem, now: number) => Math.max(1, Math.ceil((now - 
 const referralWeight = (i: InboxItem, now: number) => 40 + overdueDays(i, now) * 6 + (i.priority === 'Urgent' ? 25 : i.priority === 'High' ? 15 : 0);
 const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
 
-function applicationItem(a: PipelineApplication, own: boolean): TodayItem {
+function applicationItem(a: PipelineApplication, own: boolean, chased = false): TodayItem {
   const over = a.daysInStatus - (a.threshold ?? 0);
+  // Whether anyone is chasing it yet: an open follow-up task means the card doesn't offer another.
+  const chase = chased ? ' A follow-up is already open.' : ' No follow-up yet.';
   return {
     id: `a${a.applicationId}`,
     kind: 'application',
     title: `${a.name}: ${money(a.amount)} ${lower(a.product)}`,
-    why: `${days(a.daysInStatus)} ${inStatus(a.status)}, ${over} over the ${a.threshold}-day threshold.${a.hold ? ` ${a.hold.label}.` : ''}${own || !a.owner ? '' : ` With ${a.owner.name}.`}`,
-    badge: 'Stalled',
+    why: `${days(a.daysInStatus)} ${inStatus(a.status)}, ${over} over the ${a.threshold}-day threshold.${a.hold ? ` ${a.hold.label}.` : ''}${own || !a.owner ? '' : ` With ${a.owner.name}.`}${chase}`,
+    badge: chased ? 'Stalled' : 'No follow-up',
     link: `/m/lap?id=${a.applicationId}`,
-    ask: own ? `Why is application #${a.applicationId} stuck?` : `Create a follow-up task for application #${a.applicationId}`,
+    ask: own || chased ? `Why is application #${a.applicationId} stuck?` : `Create a follow-up task for application #${a.applicationId}`,
     weight: applicationWeight(a),
     lead: money(a.amount),
     amount: a.amount,
     past: over,
     // The card says who has it and what it waits on; its buttons chase it.
-    actions: own
+    actions: chased
+      ? [{ label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }]
+      : own
       ? [{ label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }, { label: 'Create a follow-up', ask: `Create a follow-up task for application #${a.applicationId}` }]
       : [...(a.owner ? [{ label: `Follow up with ${a.owner.name.split(' ')[0]}`.slice(0, 30), ask: `Create a follow-up task for application #${a.applicationId}` }] : []), { label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }],
   };
@@ -133,7 +137,8 @@ export async function buildToday(who: TodayWho, gateway: ToolGateway, now = Date
   const overdue = (referrals.ok && referrals.inbox) || [];
   const found = pipeline.ok ? pipeline.found : undefined;
   const apps = found?.items ?? [];
-  const items = [...overdue.map((i) => referralItem(i, own, now)), ...apps.map((a) => applicationItem(a, found?.view === 'mine'))];
+  const chased = new Set(pipeline.ok ? (pipeline.followUpOpen ?? []) : []);
+  const items = [...overdue.map((i) => referralItem(i, own, now)), ...apps.map((a) => applicationItem(a, found?.view === 'mine', chased.has(a.applicationId)))];
   // Totals-only access: the work is real, but there is nobody to name.
   if (found?.detailsHidden && found.count) items.push({ id: 'totals', kind: 'totals', title: `${found.count} applications have stalled`, why: `Worth ${money(found.dollars)}, mostly ${found.byProduct[0]!.product.split(' ').map((w) => (/^[A-Z]{2,}$/.test(w) ? w : w.toLowerCase())).join(' ')} loans.`, badge: 'Stalled', link: '/m/lap', ask: 'Show the pipeline by product', weight: 60 });
   const payouts = who.gi?.approves ? await gateway.call('gi_payouts_list', {}, ctx, 'incentives') : null;
@@ -150,7 +155,7 @@ export async function buildToday(who: TodayWho, gateway: ToolGateway, now = Date
   // Each kind of work keeps a place, so big loans can't hide an overdue referral.
   const top = items.slice(0, MAX_ITEMS);
   for (const missing of items.filter((i, n) => n >= MAX_ITEMS && i.kind !== 'totals' && !top.some((t) => t.kind === i.kind)).slice(0, 1)) top[top.length - 1] = missing;
-  const chase = found?.view === 'mine' ? [] : [...apps].sort((a, b) => applicationWeight(b) - applicationWeight(a)).filter((a) => a.owner && a.owner.employeeId !== who.employeeId);
+  const chase = found?.view === 'mine' ? [] : [...apps].sort((a, b) => applicationWeight(b) - applicationWeight(a)).filter((a) => a.owner && a.owner.employeeId !== who.employeeId && !chased.has(a.applicationId));
   return { items: top, overdue: overdue.length, stalled: { count: found?.count ?? 0, dollars: found?.dollars ?? 0 }, followUps: chase.slice(0, FOLLOW_UPS).map((a) => a.applicationId) };
 }
 

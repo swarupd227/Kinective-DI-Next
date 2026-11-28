@@ -44,6 +44,7 @@ export { BalanceHistoryService, type FeeReversalRep, type Outflow } from './bala
 export { addOnName, LoanServicesService, type AddOn, type AddOnRow } from './loanServices.ts';
 export { MemberProfitService, type MemberProfitRow } from './memberProfit.ts';
 export { EngagementService } from './engagement.ts';
+export { MorningService, OUTFLOW_FLOOR, OUTFLOW_SHARE, type MoneyLeaving, type Appointment } from './morning.ts';
 export { GeographyService } from './geography.ts';
 export { OntologyService, type ConceptView } from './ontologyService.ts';
 export { runOntologyChecks, ontologyRule, type OntologyCheckResult } from './ontologyDq.ts';

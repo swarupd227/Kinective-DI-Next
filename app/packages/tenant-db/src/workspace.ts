@@ -93,3 +93,36 @@ export async function seedWorkspace(db: Conn, ignore = false) {
   await db.query(`${insert} INTO cal_event (event_id, owner_user_id, owner_name, title, starts_at, ends_at, with_whom, with_user_id, source, status, created_at) VALUES ?`, [EVENTS.map(([owner, name, title, starts, ends, withWhom, withUser, source], i) => [i + 1, owner, name, title, `${starts}:00`, `${ends}:00`, withWhom, withUser, source, 'Scheduled', '2026-10-20'])]);
   await db.query(`${insert} INTO fil_file (file_id, name, folder, type, mime, size_kb, owner, owner_user_id, modified, status, staged_at, content) VALUES ?`, [FILES.map(([name, folder, type, mime, owner, ownerId, body], i) => [i + 1, name, folder, type, mime, Math.max(1, Math.ceil(Buffer.byteLength(body) / 1024)), owner, ownerId, '2026-10-23', 'Saved', '2026-10-23 09:00:00', Buffer.from(body)])]);
 }
+
+/**
+ * A branch's member appointments on the work day, for the Morning Briefing: added in place once per
+ * day, never by reseeding. Two members without checking (the most on deposit) and one with it, each
+ * with someone at Westport. A tenant without Westport is left as it is.
+ */
+export async function ensureDemoAppointments(pool: { query(sql: string, params?: unknown[]): Promise<unknown> }, day: string) {
+  const q = async <T>(sql: string, params: unknown[] = []) => ((await pool.query(sql, params)) as [T[]])[0];
+  const [branch] = await q<{ int_id: number }>("SELECT int_id FROM cdm_location WHERE name = 'Westport'");
+  if (!branch || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return 0;
+  const [had] = await q<{ n: number }>('SELECT COUNT(*) AS n FROM cal_event e JOIN cdm_party p ON p.party_id = e.party_id WHERE DATE(e.starts_at) = ? AND p.primary_branch_id = ?', [day, branch.int_id]);
+  if (Number(had?.n)) return 0;
+  const pick = (checking: boolean, n: number) =>
+    q<{ party_id: number; first_name: string; last_name: string }>(
+      `SELECT p.party_id, p.first_name, p.last_name FROM cdm_party p JOIN cdm_deposit_account d ON d.party_id = p.party_id AND d.close_date IS NULL
+        WHERE p.primary_branch_id = ? GROUP BY p.party_id, p.first_name, p.last_name HAVING SUM(d.deposit_category = 'Checking') ${checking ? '>' : '='} 0 ORDER BY SUM(d.balance) DESC, p.party_id LIMIT ${n}`,
+      [branch.int_id],
+    );
+  const [none, some] = await Promise.all([pick(false, 2), pick(true, 1)]);
+  const [a, b] = none;
+  const [c] = some;
+  if (!a || !b || !c) return 0;
+  const [top] = await q<{ n: number | null }>('SELECT MAX(event_id) AS n FROM cal_event');
+  const next = Math.max(1000, Number(top?.n ?? 0) + 1);
+  const name = (m: { first_name: string; last_name: string }) => `${m.first_name} ${m.last_name}`;
+  const rows: [string, string, string, string, string, { party_id: number; first_name: string; last_name: string }, string][] = [
+    ['user:6002', 'Tom Walsh', `Auto loan application: ${name(a)}`, '09:30', '10:00', a, 'Auto loan'],
+    ['user:6004', 'Sofia Ruiz', `Account review: ${name(b)}`, '11:00', '11:30', b, 'Account review'],
+    ['user:6101', 'Ana Ruiz', `HELOC follow-up: ${name(c)}`, '14:00', '14:30', c, 'HELOC referral'],
+  ];
+  await pool.query('INSERT IGNORE INTO cal_event (event_id, owner_user_id, owner_name, title, starts_at, ends_at, with_whom, with_user_id, source, status, created_at, party_id) VALUES ?', [rows.map(([owner, ownerName, title, from, to, m, source], i) => [next + i, owner, ownerName, title, `${day} ${from}:00`, `${day} ${to}:00`, name(m), null, source, 'Scheduled', day, m.party_id])]);
+  return rows.length;
+}

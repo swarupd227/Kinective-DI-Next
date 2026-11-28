@@ -77,6 +77,8 @@ export interface ModuleWork {
   badge: string;
   ask: string;
   weight: number;
+  /** Next steps on the card itself, each a request to DI. */
+  actions?: { label: string; ask: string }[];
 }
 
 export interface ModuleSpec {

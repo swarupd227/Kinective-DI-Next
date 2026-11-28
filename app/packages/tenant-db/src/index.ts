@@ -8,7 +8,7 @@ export { RELATIONSHIP_DDL, RELATIONSHIP_TABLES, SCORE_MODELS, SUGGESTION_RUNS, g
 export { MODULES_DDL, MODULES_WRITE_TABLES, MODULE_FIXTURES, DATALOG_TYPES, generateModules } from './modules.ts';
 export { WORKFLOW_DEF_DDL, WORKFLOW_DEF_WRITE_TABLES, SEED_DEFINITIONS, seedWorkflowDefs, worksheetFor, type WfField, type WfLayout, type WfSpec, type Worksheet } from './workflowDefs.ts';
 export { TASKS_DDL, TASKS_WRITE_TABLES, seedTasks } from './tasks.ts';
-export { WORKSPACE_DDL, WORKSPACE_WRITE_TABLES, seedWorkspace } from './workspace.ts';
+export { WORKSPACE_DDL, WORKSPACE_WRITE_TABLES, seedWorkspace, ensureDemoAppointments } from './workspace.ts';
 export { CALENDAR_SERIES_DDL, CALENDAR_SERIES_WRITE_TABLES } from './workspace.ts';
 export { TABLES_DDL, TABLES_WRITE_TABLES, seedTables } from './tables.ts';
 export { GROWTH_DDL, GROWTH_WRITE_TABLES, PROSPECT_DISPOSITIONS, PROSPECT_STAGES, branchPlace, seedGrowth } from './growth.ts';
