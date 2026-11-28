@@ -286,7 +286,8 @@ export function depositRateMoves(pr: NonNullable<Awaited<ReturnType<AlcoService[
   const moves = pr.products
     .filter((p) => p.balance > 0 && (!want || p.category.toLowerCase().includes(want)))
     .map((p) => {
-      const implied = beta === null ? null : p.rateThen + beta * (pr.marketMoveBp / 100);
+      // A rate is never below zero, whatever the beta says.
+      const implied = beta === null ? null : Math.max(0, p.rateThen + beta * (pr.marketMoveBp / 100));
       const excessBp = implied === null ? 0 : Math.round((p.rateNow - implied) * 100);
       const cutBp = Math.max(0, Math.min(opts.cutBp ?? excessBp, Math.round(p.rateNow * 100)));
       const newRate = p.rateNow - cutBp / 100;
