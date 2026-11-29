@@ -328,17 +328,22 @@ export function incentiveNextSteps(kind: 'scorecard' | 'team' | 'explain', input
 const TOWARD_SALE = ['New Referral', 'Not Contacted', 'Left Message', 'Follow Up', 'Active', 'Loan App Taken'];
 
 /**
- * The path to the next tier on a referral goal (S3): the person's own open referrals, closest to
- * closing first, each opening the referral. With none open, the tier needs new referrals.
+ * The path on a referral goal (S3): when the person is behind it, or has a tier still to reach, their
+ * own open referrals, closest to closing first, each opening the referral. With none open, the goal
+ * needs new referrals. A tier on another goal doesn't hide a referral goal that is behind.
  */
 export function tierPath(card: Scorecard, sent: InboxItem[], runId: string): { text: string; block: ListBlock | null } | null {
-  const goal = measured(card).find((g) => g.next && g.rule?.kind === 'tiered' && /referral/i.test(g.name));
+  const tiered = (g: GoalScore) => !!g.next && g.rule?.kind === 'tiered';
+  const goal = measured(card).find((g) => /referral/i.test(g.name) && (tiered(g) || g.actual < g.target));
   if (!goal || periodClosed(card)) return null;
+  const short = goal.actual < goal.target;
+  const need = short ? goal.target - goal.actual : goal.next!.need;
+  const toWhat = short ? 'to meet the referral goal' : 'to reach the next tier';
   const open = sent.filter((i) => TOWARD_SALE.includes(i.stage)).sort((a, b) => TOWARD_SALE.indexOf(b.stage) - TOWARD_SALE.indexOf(a.stage) || a.ageDays - b.ageDays);
-  if (!open.length) return { text: ` None of your referrals is open now, so the next tier needs ${goal.next!.need} new ${goal.next!.need === 1 ? 'referral' : 'referrals'} sold this month.`, block: null };
+  if (!open.length) return { text: ` None of your referrals is open now, so ${toWhat} you need ${need} new ${need === 1 ? 'referral' : 'referrals'} sold this month.`, block: null };
   const [first] = open;
   return {
-    text: ` ${open.length} of your referrals ${open.length === 1 ? 'is' : 'are'} open; the closest to closing is ${first!.name}’s ${first!.typeLabel.toLowerCase()}, at ${first!.stage.toLowerCase()}${first!.assignee ? ` with ${first!.assignee.name}` : ''}.`,
+    text: ` You need ${need} more ${need === 1 ? 'referral' : 'referrals'} sold ${toWhat}. ${open.length} of your referrals ${open.length === 1 ? 'is' : 'are'} open; the closest to closing is ${first!.name}’s ${first!.typeLabel.toLowerCase()}, at ${first!.stage.toLowerCase()}${first!.assignee ? ` with ${first!.assignee.name}` : ''}.`,
     block: { id: newBlockId('tier'), type: 'list', version: '1.0.0', title: 'Closest to closing', provenance: { agent: GI_AGENT, runId, operations: ['referral.inbox.list'], sources: [{ kind: 'workflow', label: 'Referrals you sent', ref: 'workflow:referral' }] }, freshness: { kind: 'workflow_event' }, data: { layout: 'list', items: open.slice(0, 5).map((i) => ({ id: `c${i.comId}`, icon: 'referral' as const, title: `${i.name}: ${i.typeLabel.toLowerCase()}`, subtitle: `${i.stage}, ${i.ageDays} ${i.ageDays === 1 ? 'day' : 'days'} old, ${i.assignee ? `with ${i.assignee.name}` : `in the ${i.queueName} queue`}.`, link: `/workflows/referrals/inbox?id=${i.comId}`, badge: { label: i.stage.slice(0, 30), tone: 'info' as const } })) } },
   };
 }

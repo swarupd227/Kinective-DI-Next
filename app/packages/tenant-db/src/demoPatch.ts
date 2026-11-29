@@ -7,6 +7,7 @@
 //   referrals        Sofia's open referrals, so her next tier has a path (S3)
 //   collections      a September round sent to the collections team, so "did it work" has an answer (F4)
 //   renewals         August retention calls on certificates that matured since (E3)
+//   leavers          certificates that closed at maturity, so some of those called left (E3)
 //   suzanne          Suzanne Jackson's payroll and payments, so her meeting brief can say where money went (S2)
 //   withdrawals      a few large withdrawals, so the money-leaving signal is in the data (it was never raised)
 //   tom              Tom Walsh's appointment goes to his DI user, emp:2
@@ -117,6 +118,34 @@ async function renewals(c: Conn, sender: [string, string, number | null]) {
   return `${all.length} August retention calls (${kept.length} of their certificates rolled over)`;
 }
 
+/**
+ * E3: the members whose certificate closed at maturity. Closed certificates carry no maturity date in
+ * the data, so a handful that closed in September or October get the date they closed, and each holder
+ * (with no other certificate) an August retention call. These are the ones that left.
+ */
+async function leavers(c: Conn, sender: [string, string, number | null]) {
+  const gone = await q<{ account_id: number; party_id: number; close_date: unknown }>(
+    c,
+    `SELECT d.account_id, d.party_id, d.close_date FROM cdm_deposit_account d
+      WHERE d.deposit_category IN ('Certificates', 'Certificates of Deposit') AND d.close_date BETWEEN '2026-09-05' AND '2026-10-20' AND d.maturity_date IS NULL
+        AND (SELECT COUNT(*) FROM cdm_deposit_account o WHERE o.party_id = d.party_id AND o.deposit_category IN ('Certificates', 'Certificates of Deposit')) = 1
+        AND NOT EXISTS (SELECT 1 FROM esp_com_items i WHERE i.party_id = d.party_id AND i.type_id = 'retention_follow_up')
+      ORDER BY MOD(d.account_id * 17, 1009) LIMIT 7`,
+  );
+  if (!gone.length) return 'skipped: no certificates closed in September or October';
+  const queue = await queueFor(c, 'retention_follow_up', 'q_service_westport');
+  // A closed account's balance is zero in the data, so what it held is kept on the call.
+  const held = (id: number) => 8_000 + ((id * 131) % 90) * 500;
+  const rows: unknown[][] = [];
+  for (const g of gone) {
+    const amount = held(g.account_id);
+    await c.query('UPDATE cdm_deposit_account SET maturity_date = close_date WHERE account_id = ?', [g.account_id]);
+    rows.push(ref('retention_follow_up', Number(g.party_id), `$${amount.toLocaleString('en-US')} certificate matures ${day(g.close_date)}. Called before maturity with the renewal offer.`, 'Done', 'High', sender, queue, null, '2026-08-18', '2026-08-25'));
+  }
+  await c.query(`INSERT INTO esp_com_items ${REF_COLUMNS} VALUES ?`, [rows]);
+  return `${gone.length} certificates closed at maturity, each with an August call`;
+}
+
 /** S2: Suzanne Jackson's payroll stopped in August and money started going to another bank. */
 async function suzanne(c: Conn) {
   const [s] = await q<{ party_id: number }>(c, "SELECT party_id FROM cdm_party WHERE first_name = 'Suzanne' AND last_name = 'Jackson' ORDER BY party_id LIMIT 1");
@@ -179,6 +208,7 @@ for (const t of TENANTS) {
     if (await has(c, 'ops_dq_check')) await once(c, 'p1-rejects', () => rejects(c));
     if (await has(c, 'cmp_campaign')) await once(c, 'p3-control', () => control(c));
     if (await has(c, 'esp_com_items')) await once(c, 'e3-renewals', () => renewals(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
+    if (await has(c, 'esp_com_items')) await once(c, 'e3-leavers', () => leavers(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (cu) {
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
       if (await has(c, 'col_outreach')) await once(c, 'f4-collections', () => collections(c));

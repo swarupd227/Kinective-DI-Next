@@ -60,7 +60,9 @@ describe.skipIf(!up)('follow-through on the warehouse', () => {
     const ctx = { user: { id: 'u_priya', name: 'Priya Shah' }, modules: ['operations'], runId: 'R-ops', threadId: 't' };
     const out = (await spec.tools.find((t) => t.name === 'ops_checks_list')!.run({ failed_only: true } as never, ctx as never)) as { text: string; blocks: { data: { rowActions?: { actions?: { label: string; link: string }[] }[] } }[]; suggestions?: string[] };
     if (!(await ops.checks(true)).failed) return;
-    const first = out.blocks[0]!.data.rowActions![0]!.actions![0]!;
+    const actions = out.blocks[0]!.data.rowActions![0]!.actions!;
+    expect(actions[0]!.label).toBe('See the failing rows');
+    const first = actions.find((a) => a.label === 'Raise with Sam')!;
     expect(first.label).toBe('Raise with Sam');
     expect(decodeURIComponent(first.link)).toMatch(/^\/c\/new\?q=Create a task for Sam Taylor to fix the \d[\d,]* .+ rows failing the check “.+”$/);
   });

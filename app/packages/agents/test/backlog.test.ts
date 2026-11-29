@@ -79,10 +79,16 @@ describe('the requests that act', () => {
   it('shows the path to the next referral tier, or says new referrals are needed (S3)', () => {
     // A period still open: once it ends there is no next tier to chase.
     const card = { periodEnd: '2099-12-31', asOf: '2099-12-20', period: 'December 2099', goals: [{ goalId: 'REF', name: 'Referrals sold', unit: 'count', actual: 4, target: 6, pct: 67, pending: 0, qualifier: false, rule: { kind: 'tiered' }, next: { need: 2, amount: 50, pct: 100 } }] } as never;
-    expect(tierPath(card, [], 'R-t')!.text).toContain('needs 2 new referrals');
+    expect(tierPath(card, [], 'R-t')!.text).toContain('to meet the referral goal you need 2 new referrals');
     const open = [{ comId: 1, name: 'Ann Lee', typeLabel: 'Auto loan', stage: 'Loan App Taken', ageDays: 3, assignee: { employeeId: 2, name: 'Tom Walsh' }, queueName: 'Lending' }, { comId: 2, name: 'Bo Kim', typeLabel: 'HELOC', stage: 'Left Message', ageDays: 1, assignee: null, queueName: 'Lending' }] as never;
     const p = tierPath(card, open, 'R-t')!;
     expect(p.text).toContain('Ann Lee’s auto loan, at loan app taken with Tom Walsh');
+    // A referral goal behind target shows the path even when the next tier belongs to another goal.
+    const flat = { periodEnd: '2099-12-31', asOf: '2099-12-20', period: 'December 2099', goals: [{ goalId: 'CHK', name: 'New checking accounts', unit: 'count', actual: 11, target: 10, pct: 110, pending: 0, qualifier: false, rule: { kind: 'tiered' }, next: { need: 1, amount: 150, pct: 120 } }, { goalId: 'REF', name: 'Referrals sold', unit: 'count', actual: 4, target: 6, pct: 67, pending: 0, qualifier: false, rule: { kind: 'flat' }, next: null }] } as never;
+    expect(tierPath(flat, open, 'R-t')!.text).toContain('You need 2 more referrals sold to meet the referral goal.');
+    // Met, with no tier left to reach: nothing to show.
+    const met = { periodEnd: '2099-12-31', asOf: '2099-12-20', period: 'December 2099', goals: [{ goalId: 'REF', name: 'Referrals sold', unit: 'count', actual: 7, target: 6, pct: 117, pending: 0, qualifier: false, rule: { kind: 'flat' }, next: null }] } as never;
+    expect(tierPath(met, open, 'R-t')).toBeNull();
     expect(p.block!.data.items.map((i) => i.id)).toEqual(['c1', 'c2']);
   });
 });
@@ -127,6 +133,11 @@ describe.skipIf(!up)('the warehouse behind them', () => {
     const r = (await f.renewals())!;
     expect(r.renewed + r.left).toBeGreaterThan(0);
     expect(r.renewed).toBeGreaterThan(r.left);
+    expect(r.left).toBeGreaterThan(0);
+    expect(r.leftDollars).toBeGreaterThan(0);
+    // Only calls about a certificate, each with a certificate to measure; those who left come first.
+    expect(r.items.every((i) => i.matures && i.amount > 0)).toBe(true);
+    expect(r.items[0]!.state).toBe('Left');
     // The rows the branch check turned away, with where they came from.
     const rej = (await new OperationsService(pool).rejects('Every loan has a branch'))!;
     expect(rej.total).toBe(312);
