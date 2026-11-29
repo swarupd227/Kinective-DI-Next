@@ -8,7 +8,7 @@
 //   collections      a September round sent to the collections team, so "did it work" has an answer (F4)
 //   renewals         August retention calls on certificates that matured since (E3)
 //   leavers          certificates that closed at maturity, so some of those called left (E3)
-//   suzanne          Suzanne Jackson's payroll and payments, so her meeting brief can say where money went (S2)
+//   suzanne-undo     takes back the payroll and payments the first run gave Suzanne Jackson, who has no checking
 //   withdrawals      a few large withdrawals, so the money-leaving signal is in the data (it was never raised)
 //   tom              Tom Walsh's appointment goes to his DI user, emp:2
 import mysql from 'mysql2/promise';
@@ -161,22 +161,20 @@ async function leavers(c: Conn, sender: [string, string, number | null]) {
   return `${gone.length} certificates closed at maturity, each with an August call`;
 }
 
-/** S2: Suzanne Jackson's payroll stopped in August and money started going to another bank. */
-async function suzanne(c: Conn) {
+/**
+ * The first run gave Suzanne Jackson payroll and payments in the checking-transaction feed. She has no
+ * checking account, so her record contradicted itself and the meeting brief said so. This takes back
+ * exactly those rows and the alert it raised; nothing the core loaded is touched.
+ */
+async function suzanneUndo(c: Conn) {
   const [s] = await q<{ party_id: number }>(c, "SELECT party_id FROM cdm_party WHERE first_name = 'Suzanne' AND last_name = 'Jackson' ORDER BY party_id LIMIT 1");
-  if (!s) return 'skipped: no Suzanne Jackson';
-  const [acct] = await q<{ account_id: number }>(c, "SELECT account_id FROM cdm_deposit_account WHERE party_id = ? AND close_date IS NULL ORDER BY deposit_category = 'Checking' DESC, balance DESC LIMIT 1", [s.party_id]);
-  if (!acct) return 'skipped: no open account';
-  const [top] = await q<{ n: number }>(c, 'SELECT COALESCE(MAX(txn_id), 0) AS n FROM cdm_transaction');
-  let id = Number(top?.n ?? 0);
-  const rows: unknown[][] = [];
-  for (let d = Date.parse('2026-05-01T00:00:00Z'); d <= Date.parse('2026-08-21T00:00:00Z'); d += 14 * 86_400_000) rows.push([++id, acct.account_id, s.party_id, new Date(d).toISOString().slice(0, 10), 2140.55, 'DD', 'DIRECT DEP HARBORVIEW MEDICAL PAYROLL', 'HARBORVIEW MEDICAL']);
-  for (const m of ['2026-05-03', '2026-06-03', '2026-07-03', '2026-08-03', '2026-09-03', '2026-10-03']) rows.push([++id, acct.account_id, s.party_id, m, -1311.4, 'ACH', 'ACH DEBIT ROCKET MORTGAGE PYMT', 'ROCKET MORTGAGE']);
-  for (const m of ['2026-09-05', '2026-10-05']) rows.push([++id, acct.account_id, s.party_id, m, -1500, 'ACH', 'ACH DEBIT ALLY BANK TRANSFER', 'ALLY BANK']);
-  await c.query('INSERT INTO cdm_transaction (txn_id, account_id, party_id, post_date, amount, txn_type, description, counterparty) VALUES ?', [rows]);
-  const [alert] = await q<{ n: number }>(c, 'SELECT COALESCE(MAX(alert_id), 0) AS n FROM cdm_person_alert');
-  await c.query("INSERT INTO cdm_person_alert (alert_id, party_id, type_id, description, event_date) SELECT ?, ?, t.type_id, 'Direct deposit from Harborview Medical stopped after 21 Aug', '2026-09-04' FROM cdm_alert_type t WHERE t.code = 'DD_STOPPED'", [Number(alert?.n ?? 0) + 1, s.party_id]);
-  return `${rows.length} feed rows for Suzanne Jackson`;
+  if (!s) return 'nothing to take back';
+  const [feed] = await c.query(
+    "DELETE FROM cdm_transaction WHERE party_id = ? AND description IN ('DIRECT DEP HARBORVIEW MEDICAL PAYROLL', 'ACH DEBIT ROCKET MORTGAGE PYMT', 'ACH DEBIT ALLY BANK TRANSFER')",
+    [s.party_id],
+  );
+  const [alert] = await c.query("DELETE FROM cdm_person_alert WHERE party_id = ? AND description = 'Direct deposit from Harborview Medical stopped after 21 Aug'", [s.party_id]);
+  return `took back ${(feed as { affectedRows: number }).affectedRows} feed rows and ${(alert as { affectedRows: number }).affectedRows} alert for Suzanne Jackson`;
 }
 
 /** Large withdrawals in October, three at Westport, with the alert the core raises and the balance taken down. */
@@ -228,7 +226,7 @@ for (const t of TENANTS) {
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-recent', () => sofiaRecent(c));
       if (await has(c, 'col_outreach')) await once(c, 'f4-collections', () => collections(c));
-      if (await has(c, 'cdm_transaction')) await once(c, 's2-suzanne-feed', () => suzanne(c));
+      if (await has(c, 'cdm_transaction')) await once(c, 's2-suzanne-undo', () => suzanneUndo(c));
       await once(c, 'large-withdrawals', () => withdrawals(c));
       if (await has(c, 'cal_event')) await once(c, 'tom-user', async () => `${((await c.query("UPDATE cal_event SET owner_user_id = 'emp:2' WHERE owner_user_id = 'user:6002'"))[0] as { affectedRows: number }).affectedRows} appointments moved to emp:2`);
     }

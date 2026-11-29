@@ -8,7 +8,7 @@ import type { ApprovalCardBlock, Block, ListBlock, TableBlock } from '@dinext/bl
 import { usd, type ApprovalRecord as Approval, type GoalScore, type InboxItem, type PayoutBatch, type ScoreExplanation, type Scorecard } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import type { ToolCallRecord } from './audit.ts';
-import type { GatewayContext, GatewayResult, GiChangeDraft, GiPayoutDraft, ToolGateway } from './gateway.ts';
+import { midSentence, type GatewayContext, type GatewayResult, type GiChangeDraft, type GiPayoutDraft, type ToolGateway } from './gateway.ts';
 import type { ModelClient, Usage } from './model.ts';
 import { grounded } from './reportAgent.ts';
 import type { RunSink } from './sink.ts';
@@ -343,8 +343,8 @@ export function tierPath(card: Scorecard, sent: InboxItem[], runId: string): { t
   if (!open.length) return { text: ` None of your referrals is open now, so ${toWhat} you need ${need} new ${need === 1 ? 'referral' : 'referrals'} sold this month.`, block: null };
   const [first] = open;
   return {
-    text: ` You need ${need} more ${need === 1 ? 'referral' : 'referrals'} sold ${toWhat}. ${open.length} of your referrals ${open.length === 1 ? 'is' : 'are'} open; the closest to closing is ${first!.name}’s ${first!.typeLabel.toLowerCase()}, at ${first!.stage.toLowerCase()}${first!.assignee ? ` with ${first!.assignee.name}` : ''}.`,
-    block: { id: newBlockId('tier'), type: 'list', version: '1.0.0', title: 'Closest to closing', provenance: { agent: GI_AGENT, runId, operations: ['referral.inbox.list'], sources: [{ kind: 'workflow', label: 'Referrals you sent', ref: 'workflow:referral' }] }, freshness: { kind: 'workflow_event' }, data: { layout: 'list', items: open.slice(0, 5).map((i) => ({ id: `c${i.comId}`, icon: 'referral' as const, title: `${i.name}: ${i.typeLabel.toLowerCase()}`, subtitle: `${i.stage}, ${i.ageDays} ${i.ageDays === 1 ? 'day' : 'days'} old, ${i.assignee ? `with ${i.assignee.name}` : `in the ${i.queueName} queue`}.`, link: `/workflows/referrals/inbox?id=${i.comId}`, badge: { label: i.stage.slice(0, 30), tone: 'info' as const } })) } },
+    text: ` You need ${need} more ${need === 1 ? 'referral' : 'referrals'} sold ${toWhat}. ${open.length} of your referrals ${open.length === 1 ? 'is' : 'are'} open; the closest to closing is ${first!.name}’s ${midSentence(first!.typeLabel)}, at ${first!.stage.toLowerCase()}${first!.assignee ? ` with ${first!.assignee.name}` : ''}.`,
+    block: { id: newBlockId('tier'), type: 'list', version: '1.0.0', title: 'Closest to closing', provenance: { agent: GI_AGENT, runId, operations: ['referral.inbox.list'], sources: [{ kind: 'workflow', label: 'Referrals you sent', ref: 'workflow:referral' }] }, freshness: { kind: 'workflow_event' }, data: { layout: 'list', items: open.slice(0, 5).map((i) => ({ id: `c${i.comId}`, icon: 'referral' as const, title: `${i.name}: ${midSentence(i.typeLabel)}`, subtitle: `${i.stage}, ${i.ageDays} ${i.ageDays === 1 ? 'day' : 'days'} old, ${i.assignee ? `with ${i.assignee.name}` : `in the ${i.queueName} queue`}.`, link: `/workflows/referrals/inbox?id=${i.comId}`, badge: { label: i.stage.slice(0, 30), tone: 'info' as const } })) } },
   };
 }
 

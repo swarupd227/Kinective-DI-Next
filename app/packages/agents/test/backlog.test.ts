@@ -90,6 +90,8 @@ describe('the requests that act', () => {
     const met = { periodEnd: '2099-12-31', asOf: '2099-12-20', period: 'December 2099', goals: [{ goalId: 'REF', name: 'Referrals sold', unit: 'count', actual: 7, target: 6, pct: 117, pending: 0, qualifier: false, rule: { kind: 'flat' }, next: null }] } as never;
     expect(tierPath(met, open, 'R-t')).toBeNull();
     expect(p.block!.data.items.map((i) => i.id)).toEqual(['c1', 'c2']);
+    // An acronym keeps its capitals mid-sentence.
+    expect(p.block!.data.items.map((i) => i.title)).toEqual(['Ann Lee: auto loan', 'Bo Kim: HELOC']);
   });
 });
 
@@ -146,12 +148,11 @@ describe.skipIf(!up)('the warehouse behind them', () => {
     const [camp] = (await pool.query('SELECT name FROM cmp_campaign WHERE control_size > 0 LIMIT 1'))[0] as { name: string }[];
     const lift = (await new CampaignService(pool).liftByAge(camp!.name))!;
     expect(lift.items.some((x) => x.liftPts !== null)).toBe(true);
-    // Suzanne's payroll stopped in August and she pays another lender every month.
+    // Suzanne has no checking, so the checking feed holds nothing of hers and her record agrees with itself.
     const m = new MorningService(pool);
     const [s] = await m.member('Suzanne Jackson', ['Westport']);
     const t = (await m.moneyTrail(s!.partyId))!;
-    expect(t.deposits.find((d) => d.from === 'HARBORVIEW MEDICAL')?.stopped).toBe(true);
-    expect(t.payments.some((p) => p.to === 'ROCKET MORTGAGE' && p.monthly)).toBe(true);
+    expect([...t.deposits, ...t.payments]).toEqual([]);
     // Large withdrawals are a money-leaving signal now.
     const l = (await m.moneyLeaving(['Westport']))!;
     expect(l.items.some((x) => x.signals.includes('Large withdrawal'))).toBe(true);
