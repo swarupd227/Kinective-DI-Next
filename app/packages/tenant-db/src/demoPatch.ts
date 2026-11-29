@@ -74,7 +74,10 @@ const ref = (typeId: string, party: number, notes: string, stage: string, priori
 const REF_COLUMNS = '(definition, type_id, party_id, fields, notes, stage, priority, sender_user_id, sender_name, sender_employee_id, to_queue_id, assignee_employee_id, routing, created_at, closed_at)';
 const queueFor = async (c: Conn, typeId: string, fallback: string) => (await q<{ to_queue_id: string }>(c, 'SELECT to_queue_id FROM esp_com_items WHERE type_id = ? AND to_queue_id IS NOT NULL LIMIT 1', [typeId]))[0]?.to_queue_id ?? fallback;
 
-/** S3: four open referrals Sofia sent this month, at different stages. */
+/** Days ago in real time: a referral's due date counts from the clock, not from the data's date. */
+const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+
+/** S3: four open referrals Sofia sent in the last few days, at different stages. */
 async function sofia(c: Conn) {
   const members = await q<{ party_id: number }>(c, "SELECT p.party_id FROM cdm_party p JOIN cdm_location l ON l.int_id = p.primary_branch_id WHERE l.name = 'Westport' AND p.is_member = 1 AND NOT EXISTS (SELECT 1 FROM esp_com_items i WHERE i.party_id = p.party_id) ORDER BY MOD(p.party_id * 31, 997) LIMIT 4");
   if (members.length < 4) return 'skipped: no Westport members';
@@ -83,12 +86,24 @@ async function sofia(c: Conn) {
   const cards = await queueFor(c, 'credit_card', lending);
   const [a, b, d, e] = members.map((m) => m.party_id) as [number, number, number, number];
   await c.query(`INSERT INTO esp_com_items ${REF_COLUMNS} VALUES ?`, [[
-    ref('auto_loan', a, 'Wants to refinance a 7.9% dealer loan; brought the payoff letter.', 'Loan App Taken', 'High', sofia, lending, 2, '2026-10-14', null),
-    ref('heloc', b, 'Kitchen remodel in the spring; about $60,000.', 'Active', 'Normal', sofia, lending, 1, '2026-10-17', null),
-    ref('credit_card', d, 'Asked about a card with travel rewards.', 'Follow Up', 'Normal', sofia, cards, null, '2026-10-20', null),
-    ref('personal_loan', e, 'Consolidating two store cards.', 'Left Message', 'Normal', sofia, lending, 2, '2026-10-22', null),
+    ref('auto_loan', a, 'Wants to refinance a 7.9% dealer loan; brought the payoff letter.', 'Loan App Taken', 'Low', sofia, lending, 2, ago(4), null),
+    ref('heloc', b, 'Kitchen remodel in the spring; about $60,000.', 'Active', 'Low', sofia, lending, 1, ago(3), null),
+    ref('credit_card', d, 'Asked about a card with travel rewards.', 'Follow Up', 'Low', sofia, cards, null, ago(2), null),
+    ref('personal_loan', e, 'Consolidating two store cards.', 'Left Message', 'Low', sofia, lending, 2, ago(1), null),
   ]]);
   return '4 open referrals from Sofia Ruiz';
+}
+
+/**
+ * The first run dated Sofia's referrals in October, so they read as a month overdue and crowded the
+ * branch manager's day. They move to the last few days, at the priority with the longest time to work.
+ */
+async function sofiaRecent(c: Conn) {
+  const [r] = await c.query(
+    `UPDATE esp_com_items SET created_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL (com_id MOD 4) + 1 DAY), priority = 'Low'
+      WHERE definition = 'referral' AND JSON_UNQUOTE(JSON_EXTRACT(routing, '$.rule')) = 'demo-patch' AND stage <> 'Done' AND created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 10 DAY)`,
+  );
+  return `${(r as { affectedRows: number }).affectedRows} open referrals moved to the last few days`;
 }
 
 /** F4: Downtown's 60+ loans at the August month-end, sent to the collections team on 2 September. */
@@ -211,6 +226,7 @@ for (const t of TENANTS) {
     if (await has(c, 'esp_com_items')) await once(c, 'e3-leavers', () => leavers(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (cu) {
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
+      if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-recent', () => sofiaRecent(c));
       if (await has(c, 'col_outreach')) await once(c, 'f4-collections', () => collections(c));
       if (await has(c, 'cdm_transaction')) await once(c, 's2-suzanne-feed', () => suzanne(c));
       await once(c, 'large-withdrawals', () => withdrawals(c));
