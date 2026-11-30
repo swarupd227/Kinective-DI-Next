@@ -77,7 +77,10 @@ describe.skipIf(!up)('Marcus’s morning at Westport', () => {
     expect(text).toContain('4 applications have stalled, 2 with no follow-up yet.');
     const cards = morningList(m, 'R-mb')!;
     expect(blockSchema.safeParse(cards).success).toBe(true);
-    for (const c of cards.data.items) expect(c.actions?.length, c.title).toBeGreaterThan(0);
+    for (const c of cards.data.items) expect(c.actions?.length ?? 0, c.title).toBeLessThanOrEqual(2);
+    // A person behind has buttons only when they have a member to prepare for; coaching is offered once, under the list.
+    for (const c of cards.data.items.filter((c) => !c.id.startsWith('mb_pace_'))) expect(c.actions?.length, c.title).toBeGreaterThan(0);
+    expect(cards.data.listActions?.map((a) => a.label)).toEqual(['Send coaching notes to everyone behind']);
     const issue = cards.data.items.find((c) => c.id === 'mb_issue')!;
     expect(issue.actions!.map((a) => a.label)).toContain('Take ownership');
     const apts = appointmentList(m, 'R-mb', deps.memberLink)!;

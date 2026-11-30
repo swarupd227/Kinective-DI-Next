@@ -89,7 +89,7 @@ function applicationItem(a: PipelineApplication, own: boolean, chased = false): 
     actions: chased
       ? [{ label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }]
       : own
-      ? [{ label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }, { label: 'Create a follow-up', ask: `Create a follow-up task for application #${a.applicationId}` }]
+      ? [{ label: 'Create a follow-up', ask: `Create a follow-up task for application #${a.applicationId}` }, { label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }]
       : [...(a.owner ? [{ label: `Follow up with ${a.owner.name.split(' ')[0]}`.slice(0, 30), ask: `Create a follow-up task for application #${a.applicationId}` }] : []), { label: 'Why is it stuck?', ask: `Why is application #${a.applicationId} stuck?` }],
   };
 }
@@ -206,7 +206,7 @@ export function todayList(p: TodayPlan, runId: string, opts: { startsWork?: bool
     ...(opts.label ? { output: { label: opts.label } } : {}),
     data: {
       layout: 'list',
-      items: p.items.map((i) => ({ id: i.id, title: unrepeated(i.title, i.lead ?? leadOf(i.why, i.title)), subtitle: i.why, lead: i.lead ?? leadOf(i.why, i.title), link: opts.startsWork ? `/c/new?q=${encodeURIComponent(i.ask)}` : i.link, badge: { label: i.badge, tone: i.kind === 'payouts' || i.kind === 'certificates' || i.kind === 'module' ? ('warning' as const) : ('danger' as const) }, ...(i.actions?.length ? { actions: i.actions.slice(0, 3).map((a) => ({ label: a.label.slice(0, 30), link: `/c/new?q=${encodeURIComponent(a.ask)}` })) } : {}) })),
+      items: p.items.map((i) => ({ id: i.id, title: unrepeated(i.title, i.lead ?? leadOf(i.why, i.title)), subtitle: i.why, lead: i.lead ?? leadOf(i.why, i.title), link: opts.startsWork ? `/c/new?q=${encodeURIComponent(i.ask)}` : i.link, badge: { label: i.badge, tone: i.kind === 'payouts' || i.kind === 'certificates' || i.kind === 'module' ? ('warning' as const) : ('danger' as const) }, ...(i.actions?.length ? { actions: i.actions.slice(0, 2).map((a) => ({ label: a.label.slice(0, 30), link: `/c/new?q=${encodeURIComponent(a.ask)}` })) } : {}) })),
     },
   };
 }

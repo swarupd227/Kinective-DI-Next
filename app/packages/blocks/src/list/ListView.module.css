@@ -260,7 +260,8 @@ a.main:hover {
     width: 30px;
   }
 
-  .actions {
+  .actions,
+  .listActions {
     padding-left: var(--row-icon);
   }
 }
@@ -280,6 +281,28 @@ a.main:hover {
 
 .action:hover {
   border-color: var(--color-accent-default);
+}
+
+/* A row's first button is the thing to do; any other reads as a link beside it, as on table cards. */
+.actions .action ~ .action {
+  border-color: transparent;
+  background: transparent;
+  text-decoration: underline;
+  text-decoration-color: var(--color-border-default);
+  text-underline-offset: 2px;
+}
+
+.actions .action ~ .action:hover {
+  text-decoration-color: currentcolor;
+}
+
+/* What can be done about the whole list, once, under it, starting where the rows' words start. */
+.listActions {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) 0 0 calc(var(--row-icon) + var(--row-lead));
 }
 
 .action:focus-visible {

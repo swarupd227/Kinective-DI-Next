@@ -283,6 +283,8 @@ export const listData = z.strictObject({
     .max(200),
   groupBy: z.string().optional(),
   layout: z.enum(['list', 'columns']).default('list'),
+  /** What can be done about the whole list at once, shown under it: "Coach everyone behind". */
+  listActions: z.array(z.strictObject({ label: z.string().max(48), link: z.string().regex(/^\/[^/]/) })).max(2).optional(),
 });
 
 // ---- definition_card --------------------------------------------------------------------------

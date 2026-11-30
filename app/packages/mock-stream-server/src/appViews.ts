@@ -50,6 +50,8 @@ const withList = (block: Block, actions: { label: string; ask: string }[]): Bloc
 const usd = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 // "26 Oct 2026", the same as the freshness line under every block, never a raw "2026-10-26".
 // Built by hand: en-GB writes "Sept".
+/** A 24-hour time as a person reads it: "05:15" is "5:15 am". */
+const clock = (hhmm: string) => hhmm.replace(/^(\d{1,2}):(\d{2})$/, (_, h: string, m: string) => `${Number(h) % 12 || 12}:${m} ${Number(h) < 12 ? 'am' : 'pm'}`);
 const day = (iso: string) => {
   if (!/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso;
   const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
@@ -1053,7 +1055,7 @@ export function createAppViews(deps: ViewDeps) {
         ? { id: 'build', lead: `${build.ageDays}d`, title: `No new build for ${build.ageDays} days`, subtitle: `The latest finished ${day(build.finishedOn)}, with data as of ${day(build.asOf)}. Every figure in DI comes from it.`, badge: { label: 'Stale', tone: 'danger' }, link: '/integrations', why: 'A nightly build is expected every night. Check the core extract and the build schedule.' }
         : { id: 'build', lead: '✓', title: `The ${day(build.asOf)} build ${build.state}`, subtitle: 'Figures are current.', badge: { label: 'Current', tone: 'success' }, link: '/integrations' },
       ...(failed.length ? [{ id: 'checks', lead: String(failed.length), title: `Data quality ${failed.length === 1 ? 'check' : 'checks'} failed`, subtitle: failed.map((c) => `${c.name} (${c.rowsFailed.toLocaleString('en-US')} rows)`).join('; ').slice(0, 240), badge: { label: 'Failed', tone: 'danger' as const }, link: '/dq' }] : []),
-      ...late.map((u) => ({ id: `late-${u.source}`, lead: u.arrived, title: `${u.source} arrived late`, subtitle: `Due by ${u.dueBy}, arrived ${u.arrived}. The build ran with what was there.`, badge: { label: 'Late', tone: 'warning' as const }, link: '/integrations' })),
+      ...late.map((u) => ({ id: `late-${u.source}`, lead: clock(u.arrived), title: `${u.source} arrived late`, subtitle: `Due by ${clock(u.dueBy)}, arrived ${clock(u.arrived)}. The build ran with what was there.`, badge: { label: 'Late', tone: 'warning' as const }, link: '/integrations' })),
       { id: 'access', lead: String(users.length - locked), title: `Active users, ${locked ? `${locked} locked` : 'none locked'}`, subtitle: 'Access changes need a second approver.', link: '/admin/users' },
     ];
     return { id: blockId(), type: 'list', version: '1.0.0', title: 'Platform health', provenance: { agent: 'DI', operations: ['build.state.get', 'dq.status_report', 'iam.user.list'], sources: [] }, freshness: { kind: 'workflow_event' }, data: { items, layout: 'list' } } as ListBlock;

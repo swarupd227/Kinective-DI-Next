@@ -46,7 +46,7 @@ type Item = ListBlock['data']['items'][number];
 /** A keyboard-navigable list of items with optional "Why?" explanations (spec 6.3, 9.4). */
 export function ListView({ block }: { block: ListBlock }) {
   const host = useBlockHost();
-  const { items, layout } = block.data;
+  const { items, layout, listActions } = block.data;
   // One text column down the list: where any row has an icon or a figure, every row keeps its place.
   const icon = items.some((i) => i.icon);
   const lead = items.some((i) => i.lead);
@@ -55,6 +55,23 @@ export function ListView({ block }: { block: ListBlock }) {
       {items.map((item) => (
         <Row key={item.id} item={item} columns={{ icon, lead }} onOpen={item.link ? () => host.onNavigate?.(item.link!) : undefined} onAction={(link) => host.onNavigate?.(link)} />
       ))}
+      {!!listActions?.length && (
+        <li className={styles.listActions}>
+          {listActions.map((a) => (
+            <a
+              key={a.label}
+              href={a.link}
+              className={styles.action}
+              onClick={(e) => {
+                e.preventDefault();
+                host.onNavigate?.(a.link);
+              }}
+            >
+              {a.label}
+            </a>
+          ))}
+        </li>
+      )}
     </ul>
   );
 }

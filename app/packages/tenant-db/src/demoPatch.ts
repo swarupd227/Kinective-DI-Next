@@ -11,6 +11,8 @@
 //   suzanne-undo     takes back the payroll and payments the first run gave Suzanne Jackson, who has no checking
 //   withdrawals      a few large withdrawals, so the money-leaving signal is in the data (it was never raised)
 //   tom              Tom Walsh's appointment goes to his DI user, emp:2
+//   referrals-fresh  open referrals months past due move to the last two weeks, so nobody's day reads as
+//                    neglected; recorded by date, so running the patch on a later day freshens them again
 import mysql from 'mysql2/promise';
 import { ADMIN_DB_URL, dbSsl } from './db.ts';
 import { TENANTS } from './generate.ts';
@@ -207,6 +209,40 @@ async function withdrawals(c: Conn) {
   return `${picks.length} large withdrawals`;
 }
 
+/**
+ * The seed dates its open referrals months back, so by now they read "123 days late". Those more than
+ * two weeks past due move so that each is 1 to 9 days late, their history moving with them. Closed
+ * referrals keep their dates, and so do the calls about certificates, whose dates the renewals count.
+ * A history that would run past today is drawn in to fit, in the same order.
+ */
+async function referralsFresh(c: Conn) {
+  // Days to work a referral, by priority, as DI counts its due date.
+  const due = "CASE priority WHEN 'Urgent' THEN 1 WHEN 'High' THEN 2 WHEN 'Low' THEN 10 ELSE 5 END";
+  const stale = await q<{ com_id: number; shift: number }>(
+    c,
+    `SELECT com_id, TIMESTAMPDIFF(SECOND, created_at, DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ((com_id MOD 9) + 1 + ${due}) DAY)) AS shift
+       FROM esp_com_items
+      WHERE definition = 'referral' AND stage NOT IN ('Sold', 'Product Opened', 'Not Interested', 'Denied', 'Done', 'Expired')
+        AND (notes IS NULL OR notes NOT LIKE '%certificate%')
+        AND created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL (14 + ${due}) DAY)`,
+  );
+  for (const r of stale) {
+    const shift = Number(r.shift);
+    // How long the history runs after the referral was made, and how much room the new date leaves before now.
+    const [h] = await q<{ span: number | null; room: number }>(
+      c,
+      `SELECT TIMESTAMPDIFF(SECOND, i.created_at, MAX(l.created_at)) AS span, TIMESTAMPDIFF(SECOND, i.created_at, UTC_TIMESTAMP()) - ? - 3600 AS room
+         FROM esp_com_items i LEFT JOIN esp_com_lines l ON l.com_id = i.com_id WHERE i.com_id = ? GROUP BY i.com_id, i.created_at`,
+      [shift, r.com_id],
+    );
+    const span = Number(h?.span ?? 0);
+    const fit = span > Number(h?.room) ? Math.max(0, Number(h?.room)) / span : 1;
+    await c.query('UPDATE esp_com_lines l JOIN esp_com_items i ON i.com_id = l.com_id SET l.created_at = DATE_ADD(i.created_at, INTERVAL ROUND(? + TIMESTAMPDIFF(SECOND, i.created_at, l.created_at) * ?) SECOND) WHERE l.com_id = ?', [shift, fit, r.com_id]);
+    await c.query('UPDATE esp_com_items SET created_at = DATE_ADD(created_at, INTERVAL ? SECOND) WHERE com_id = ?', [shift, r.com_id]);
+  }
+  return `${stale.length} long-overdue referrals moved to the last two weeks`;
+}
+
 const admin = process.env.DI_DB_ADMIN_URL ?? ADMIN_DB_URL;
 for (const t of TENANTS) {
   const c = await mysql.createConnection({ uri: `${admin.replace(/\/+$/, '')}/${t.schema}`, ...dbSsl() }).catch(() => null);
@@ -222,6 +258,7 @@ for (const t of TENANTS) {
     if (await has(c, 'cmp_campaign')) await once(c, 'p3-control', () => control(c));
     if (await has(c, 'esp_com_items')) await once(c, 'e3-renewals', () => renewals(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (await has(c, 'esp_com_items')) await once(c, 'e3-leavers', () => leavers(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
+    if (await has(c, 'esp_com_items')) await once(c, `referrals-fresh-${ago(0)}`, () => referralsFresh(c));
     if (cu) {
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-recent', () => sofiaRecent(c));

@@ -116,6 +116,15 @@
   font-weight: var(--weight-medium);
 }
 
+/* Phones: a card's links are full touch targets. */
+@media (width < 768px) {
+  .cardAction {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--target-min);
+  }
+}
+
 /* The space a grid takes while its code loads. */
 .loading {
   min-height: 120px;

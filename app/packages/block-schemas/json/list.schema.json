@@ -446,6 +446,28 @@
             "list",
             "columns"
           ]
+        },
+        "listActions": {
+          "maxItems": 2,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "maxLength": 48
+              },
+              "link": {
+                "type": "string",
+                "pattern": "^\\/[^/]"
+              }
+            },
+            "required": [
+              "label",
+              "link"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
