@@ -170,7 +170,7 @@ a.main:hover {
   }
 
   .text {
-    flex-basis: calc(100% - 30px - var(--space-4));
+    flex-basis: calc(100% - var(--row-icon));
     order: -1;
   }
 
