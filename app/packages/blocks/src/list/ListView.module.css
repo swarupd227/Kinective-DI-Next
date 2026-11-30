@@ -260,8 +260,7 @@ a.main:hover {
     width: 30px;
   }
 
-  .actions,
-  .listActions {
+  .actions {
     padding-left: var(--row-icon);
   }
 }
@@ -303,6 +302,14 @@ a.main:hover {
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-3) 0 0 calc(var(--row-icon) + var(--row-lead));
+}
+
+/* Narrow, the figure sits under the name, so the words start after the icon alone. After the rule
+   above, so that it wins. */
+@container list (max-width: 460px) {
+  .listActions {
+    padding-left: var(--row-icon);
+  }
 }
 
 .action:focus-visible {
