@@ -745,7 +745,7 @@ export class ToolGateway {
             // From the Retention agent, the reason to call is the certificate itself.
             const cert = maturing.find((c) => c.partyId === id);
             const reason = cert ? `${usd(cert.amount)} certificate at ${cert.rate}% matures ${new Date(`${cert.matures}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}` : (p.attrition.factors.find((f) => f.weight > 0)?.label ?? 'High attrition score');
-            items.push({ typeId: FOLLOW_UP_TYPE, partyId: id, fields: check.fields, notes: (a.notes ?? (cert ? `${reason}. Attrition score ${p.attrition.score} of 10. ${certOffer(cert.offer)} Offers must stay within the offer rules.` : `Attrition score ${p.attrition.score} of 10: ${reason}.`)).slice(0, 300), priority: 'High', toQueueId: route.queueId, name: `${p.name} (…${p.last4})`, branch: p.branch, to: route.queueName, reason });
+            items.push({ typeId: FOLLOW_UP_TYPE, partyId: id, fields: check.fields, notes: (a.notes ?? (cert ? `${reason}. Attrition score ${p.attrition.score} of 10. ${certOffer(cert.offer)} Offers must stay within the offer rules.` : `Attrition score ${p.attrition.score} of 10: ${midSentence(reason)}.`)).slice(0, 300), priority: 'High', toQueueId: route.queueId, name: `${p.name} (…${p.last4})`, branch: p.branch, to: route.queueName, reason });
           }
           if (!items.length) return { ok: false, code: 'NOT_FOUND', content: { error: 'NOT_FOUND', message: 'Everyone on that list already has an open follow-up.', skipped } };
           const payload: BatchPayload = { items };

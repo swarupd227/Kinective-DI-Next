@@ -162,7 +162,7 @@ export function appointmentList(m: Pick<Morning, 'appointments'>, runId: string,
       items: m.appointments.map((a) => ({
         id: `apt${a.eventId}`,
         icon: 'calendar',
-        title: `${time(a.startsAt)} ${a.member} with ${a.owner}`,
+        title: `${a.member} with ${a.owner}`,
         subtitle: `${a.title}. ${short(a.deposits)} on deposit${a.hasChecking ? '' : ', no checking'}.`,
         lead: time(a.startsAt),
         link: memberLink ? memberLink(a.partyId) : askLink(`Prepare me for my meeting with ${a.member}, ending ${a.memberNumber.slice(-4)}`),

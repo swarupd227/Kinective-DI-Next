@@ -47,22 +47,25 @@ type Item = ListBlock['data']['items'][number];
 export function ListView({ block }: { block: ListBlock }) {
   const host = useBlockHost();
   const { items, layout } = block.data;
+  // One text column down the list: where any row has an icon or a figure, every row keeps its place.
+  const icon = items.some((i) => i.icon);
+  const lead = items.some((i) => i.lead);
   return (
-    <ul className={clsx(styles.list, layout === 'columns' && styles.columns)}>
+    <ul className={clsx(styles.list, layout === 'columns' && styles.columns, icon && styles.hasIcon, lead && styles.hasLead)}>
       {items.map((item) => (
-        <Row key={item.id} item={item} onOpen={item.link ? () => host.onNavigate?.(item.link!) : undefined} onAction={(link) => host.onNavigate?.(link)} />
+        <Row key={item.id} item={item} columns={{ icon, lead }} onOpen={item.link ? () => host.onNavigate?.(item.link!) : undefined} onAction={(link) => host.onNavigate?.(link)} />
       ))}
     </ul>
   );
 }
 
-function Row({ item, onOpen, onAction }: { item: Item; onOpen?: () => void; onAction: (link: string) => void }) {
+function Row({ item, columns, onOpen, onAction }: { item: Item; columns: { icon: boolean; lead: boolean }; onOpen?: () => void; onAction: (link: string) => void }) {
   const [why, setWhy] = useState(false);
   const whyId = useId();
   const body = (
     <>
-      {item.icon && <span className={clsx(styles.icon, item.badge && styles[`icon_${item.badge.tone}`])}>{icons[item.icon]}</span>}
-      {item.lead && <span className={clsx(styles.lead, 'dn-num', item.badge && styles[`lead_${item.badge.tone}`])}>{item.lead}</span>}
+      {item.icon ? <span className={clsx(styles.icon, item.badge && styles[`icon_${item.badge.tone}`])}>{icons[item.icon]}</span> : columns.icon && <span className={styles.iconSpace} />}
+      {item.lead ? <span className={clsx(styles.lead, 'dn-num', item.badge && styles[`lead_${item.badge.tone}`])}>{item.lead}</span> : columns.lead && <span className={styles.leadSpace} />}
       <span className={styles.text}>
         <span className={styles.title}>{item.title}</span>
         {item.subtitle && <span className={styles.subtitle}>{item.subtitle}</span>}
@@ -72,9 +75,14 @@ function Row({ item, onOpen, onAction }: { item: Item; onOpen?: () => void; onAc
       {onOpen && <ChevronRight size={16} aria-hidden className={styles.chev} />}
     </>
   );
+  const whyButton = item.why && (
+    <button type="button" className={styles.why} aria-expanded={why} aria-controls={whyId} onClick={() => setWhy((w) => !w)}>
+      Why?
+    </button>
+  );
   return (
     <li className={styles.item}>
-      <div className={styles.row}>
+      <div className={clsx(styles.row, item.actions?.length && styles.withActions)}>
         {onOpen ? (
           <a
             href={item.link}
@@ -89,25 +97,26 @@ function Row({ item, onOpen, onAction }: { item: Item; onOpen?: () => void; onAc
         ) : (
           <span className={styles.main}>{body}</span>
         )}
-        {item.actions?.map((a) => (
-          <a
-            key={a.label}
-            href={a.link}
-            className={styles.action}
-            aria-label={`${a.label}: ${item.title}`}
-            onClick={(e) => {
-              e.preventDefault();
-              onAction(a.link);
-            }}
-          >
-            {a.label}
-          </a>
-        ))}
-        {item.why && (
-          <button type="button" className={styles.why} aria-expanded={why} aria-controls={whyId} onClick={() => setWhy((w) => !w)}>
-            Why?
-          </button>
+        {!!item.actions?.length && (
+          <div className={styles.actions}>
+            {item.actions.map((a) => (
+              <a
+                key={a.label}
+                href={a.link}
+                className={styles.action}
+                aria-label={`${a.label}: ${item.title}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onAction(a.link);
+                }}
+              >
+                {a.label}
+              </a>
+            ))}
+            {whyButton}
+          </div>
         )}
+        {!item.actions?.length && whyButton}
       </div>
       {item.why && why && (
         <p id={whyId} className={styles.whyText}>

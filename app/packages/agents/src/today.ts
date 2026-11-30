@@ -66,6 +66,8 @@ export const applicationWeight = (a: PipelineApplication) => 30 + Math.min(a.amo
 const overdueDays = (i: InboxItem, now: number) => Math.max(1, Math.ceil((now - Date.parse(i.dueAt)) / DAY));
 const referralWeight = (i: InboxItem, now: number) => 40 + overdueDays(i, now) * 6 + (i.priority === 'Urgent' ? 25 : i.priority === 'High' ? 15 : 0);
 const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
+/** A loan product as it reads inside a sentence: “Credit Card” is “credit card”, “HELOC” stays. */
+const product = (name: string) => lower(name).replace(/ Card\b/g, ' card');
 
 function applicationItem(a: PipelineApplication, own: boolean, chased = false): TodayItem {
   const over = a.daysInStatus - (a.threshold ?? 0);
@@ -74,7 +76,7 @@ function applicationItem(a: PipelineApplication, own: boolean, chased = false): 
   return {
     id: `a${a.applicationId}`,
     kind: 'application',
-    title: `${a.name}: ${money(a.amount)} ${lower(a.product)}`,
+    title: `${a.name}: ${money(a.amount)} ${product(a.product)}`,
     why: `${days(a.daysInStatus)} ${inStatus(a.status)}, ${over} over the ${a.threshold}-day threshold.${a.hold ? ` ${a.hold.label}.` : ''}${own || !a.owner ? '' : ` With ${a.owner.name}.`}${chase}`,
     badge: chased ? 'Stalled' : 'No follow-up',
     link: `/m/lap?id=${a.applicationId}`,
@@ -98,7 +100,7 @@ function referralItem(i: InboxItem, own: boolean, now: number): TodayItem {
     id: `r${i.comId}`,
     kind: 'referral',
     title: `${i.name}: ${lower(i.typeLabel)}`,
-    why: `Overdue by ${days(late)}.${own || !i.assignee ? '' : ` With ${i.assignee.name}.`}${i.notes ? ` ${i.notes}` : ''}`.slice(0, 240),
+    why: `Overdue by ${days(late)}.${own || !i.assignee ? '' : ` With ${i.assignee.name}.`}${i.notes ? ` ${i.notes.replace(/^(Attrition score \d+ of 10: )([A-Z])(?=[a-z])/, (_, said: string, first: string) => said + first.toLowerCase())}` : ''}`.slice(0, 240),
     badge: 'Overdue',
     link: `/workflows/referrals/inbox?id=${i.comId}`,
     ask: `Prepare me for my meeting with ${i.name}${i.last4 ? `, ending ${i.last4}` : ''}`,
@@ -185,6 +187,13 @@ export function todayText(p: TodayPlan) {
 /** Rows that start with their own count lead with it; a payout leads with what it's worth. */
 export const leadOf = (why: string, title: string) => /^\d[\d,]*/.exec(title)?.[0] ?? /\$\d[\d,]*(?:\.\d+)?[KM]?/.exec(why)?.[0]?.replace(/\.00$/, '');
 
+/** A row that leads with its figure doesn't say it again: "Jeffrey Newman: personal loan". */
+export function unrepeated(title: string, lead: string | undefined) {
+  if (!lead) return title;
+  if (title.startsWith(`${lead} `)) return title.slice(lead.length + 1).replace(/^./, (c) => c.toUpperCase());
+  return title.replace(`: ${lead} `, ': ');
+}
+
 /** The ranked list. On Home, each item starts the work; in a conversation it opens the record. */
 export function todayList(p: TodayPlan, runId: string, opts: { startsWork?: boolean; label?: string } = {}): ListBlock {
   return {
@@ -197,7 +206,7 @@ export function todayList(p: TodayPlan, runId: string, opts: { startsWork?: bool
     ...(opts.label ? { output: { label: opts.label } } : {}),
     data: {
       layout: 'list',
-      items: p.items.map((i) => ({ id: i.id, title: i.title, subtitle: i.why, lead: i.lead ?? leadOf(i.why, i.title), link: opts.startsWork ? `/c/new?q=${encodeURIComponent(i.ask)}` : i.link, badge: { label: i.badge, tone: i.kind === 'payouts' || i.kind === 'certificates' || i.kind === 'module' ? ('warning' as const) : ('danger' as const) }, ...(i.actions?.length ? { actions: i.actions.slice(0, 3).map((a) => ({ label: a.label.slice(0, 30), link: `/c/new?q=${encodeURIComponent(a.ask)}` })) } : {}) })),
+      items: p.items.map((i) => ({ id: i.id, title: unrepeated(i.title, i.lead ?? leadOf(i.why, i.title)), subtitle: i.why, lead: i.lead ?? leadOf(i.why, i.title), link: opts.startsWork ? `/c/new?q=${encodeURIComponent(i.ask)}` : i.link, badge: { label: i.badge, tone: i.kind === 'payouts' || i.kind === 'certificates' || i.kind === 'module' ? ('warning' as const) : ('danger' as const) }, ...(i.actions?.length ? { actions: i.actions.slice(0, 3).map((a) => ({ label: a.label.slice(0, 30), link: `/c/new?q=${encodeURIComponent(a.ask)}` })) } : {}) })),
     },
   };
 }
@@ -216,7 +225,7 @@ export function pipelineTake(f: PipelineFound, own: boolean): DiTake {
   const ranked = [...f.items].sort((a, b) => applicationWeight(b) - applicationWeight(a));
   const top = ranked[0]!;
   const n = Math.min(FOLLOW_UPS, ranked.length);
-  const headline = `${f.count} ${f.count === 1 ? 'has' : 'have'} stalled. ${top.name}’s ${money(top.amount)} ${lower(top.product)} matters most: ${days(top.daysInStatus)} ${inStatus(top.status)}, over the ${top.threshold}-day threshold.${top.hold ? ` ${top.hold.label}.` : ''}${mostWaitOn(f)}`;
+  const headline = `${f.count} ${f.count === 1 ? 'has' : 'have'} stalled. ${top.name}’s ${money(top.amount)} ${product(top.product)} matters most: ${days(top.daysInStatus)} ${inStatus(top.status)}, over the ${top.threshold}-day threshold.${top.hold ? ` ${top.hold.label}.` : ''}${mostWaitOn(f)}`;
   if (own) return { headline, action: { label: 'Why is it stuck?', ask: `Why is application #${top.applicationId} stuck?` } };
   return { headline, action: { label: `Create follow-ups for the ${n} most stalled`, ask: `Create follow-up tasks for applications ${ranked.slice(0, n).map((a) => `#${a.applicationId}`).join(', ')}` } };
 }

@@ -1052,9 +1052,9 @@ export function createAppViews(deps: ViewDeps) {
       build.stale
         ? { id: 'build', lead: `${build.ageDays}d`, title: `No new build for ${build.ageDays} days`, subtitle: `The latest finished ${day(build.finishedOn)}, with data as of ${day(build.asOf)}. Every figure in DI comes from it.`, badge: { label: 'Stale', tone: 'danger' }, link: '/integrations', why: 'A nightly build is expected every night. Check the core extract and the build schedule.' }
         : { id: 'build', lead: '✓', title: `The ${day(build.asOf)} build ${build.state}`, subtitle: 'Figures are current.', badge: { label: 'Current', tone: 'success' }, link: '/integrations' },
-      ...(failed.length ? [{ id: 'checks', lead: String(failed.length), title: `${count(failed.length, 'data quality check')} failed`, subtitle: failed.map((c) => `${c.name} (${c.rowsFailed.toLocaleString('en-US')} rows)`).join('; ').slice(0, 240), badge: { label: 'Failed', tone: 'danger' as const }, link: '/dq' }] : []),
+      ...(failed.length ? [{ id: 'checks', lead: String(failed.length), title: `Data quality ${failed.length === 1 ? 'check' : 'checks'} failed`, subtitle: failed.map((c) => `${c.name} (${c.rowsFailed.toLocaleString('en-US')} rows)`).join('; ').slice(0, 240), badge: { label: 'Failed', tone: 'danger' as const }, link: '/dq' }] : []),
       ...late.map((u) => ({ id: `late-${u.source}`, lead: u.arrived, title: `${u.source} arrived late`, subtitle: `Due by ${u.dueBy}, arrived ${u.arrived}. The build ran with what was there.`, badge: { label: 'Late', tone: 'warning' as const }, link: '/integrations' })),
-      { id: 'access', lead: String(users.length - locked), title: `${count(users.length - locked, 'active user')}${locked ? `, ${locked} locked` : ', none locked'}`, subtitle: 'Access changes need a second approver.', link: '/admin/users' },
+      { id: 'access', lead: String(users.length - locked), title: `Active users, ${locked ? `${locked} locked` : 'none locked'}`, subtitle: 'Access changes need a second approver.', link: '/admin/users' },
     ];
     return { id: blockId(), type: 'list', version: '1.0.0', title: 'Platform health', provenance: { agent: 'DI', operations: ['build.state.get', 'dq.status_report', 'iam.user.list'], sources: [] }, freshness: { kind: 'workflow_event' }, data: { items, layout: 'list' } } as ListBlock;
   };
