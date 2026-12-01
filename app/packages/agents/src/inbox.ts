@@ -7,7 +7,7 @@ import type { ApprovalCardBlock, ListBlock } from '@dinext/block-schemas';
 import type { ApprovalRecord as Approval, InboxBox, InboxItem } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import type { ToolCallRecord } from './audit.ts';
-import type { ChangeDraft, GatewayContext, GatewayResult, ToolGateway } from './gateway.ts';
+import type { ChangeDraft, GatewayContext, GatewayResult, ReadOnlyRefusal, ToolGateway } from './gateway.ts';
 import type { ModelClient, Usage } from './model.ts';
 import { grounded } from './reportAgent.ts';
 import type { RunSink } from './sink.ts';
@@ -201,6 +201,7 @@ export async function runInbox(input: InboxInput, deps: { model: ModelClient; ga
         const started = Date.now();
         const r = await deps.gateway.call(use.name, use.input, ctx, 'inbox');
         toolCalls.push({ name: use.name, input: use.input, ok: r.ok, ms: Date.now() - started, error: r.ok ? undefined : r.code });
+        if (!r.ok && r.readOnly) return await refuse(r.readOnly, sink, { toolCalls, usage });
         if (r.ok) {
           corpus.push(JSON.stringify(r.content));
           if (r.inbox) {
@@ -224,6 +225,18 @@ export async function runInbox(input: InboxInput, deps: { model: ModelClient; ga
 interface Shown {
   listed?: { items: InboxItem[]; box: InboxBox; filtered: boolean };
   change?: ChangeDraft;
+}
+
+/**
+ * A change this person may not make. Code words it, so the note they wrote is repeated exactly and can
+ * be passed to whoever holds the item in one step.
+ */
+async function refuse(r: ReadOnlyRefusal, sink: RunSink, base: Pick<InboxOutcome, 'toolCalls' | 'usage'>): Promise<InboxOutcome> {
+  const cannot = `Only lending staff can ${r.kind === 'note' ? 'add notes to' : 'change'} application follow-ups.`;
+  const can = !r.owner ? ` Nobody holds #${r.comId} yet.` : r.note ? ` I can pass this to **${r.owner}**: “${r.note}”` : ` I can ask **${r.owner}** about #${r.comId} for you.`;
+  await sink.text(`${cannot}${can}`, INBOX_AGENT);
+  if (r.owner) sink.suggestion(`Ask ${r.owner} about referral #${r.comId}${r.note ? `: ${r.note}` : ''}`);
+  return { ...base, outcome: 'answer', superseded: [] };
 }
 
 /** Shows an outcome. Shared by the live agent and the offline planner. */
@@ -296,6 +309,7 @@ export async function runInboxOffline(input: InboxInput, deps: { gateway: ToolGa
     id = hits[0]!.comId;
   }
   const r = p.intent === 'stage' ? await call('referral_stage_update', { referral_id: id, stage: p.stage }) : p.intent === 'note' ? await call('referral_note_add', { referral_id: id, note: p.note }) : await call('referral_reassign', { referral_id: id, to: p.to });
+  if (!r.ok && r.readOnly) return refuse(r.readOnly, sink, base);
   if (!r.ok) return show('not_found', String((r.content as { message?: string }).message ?? `I couldn’t change referral #${id}.`), {}, input, sink, base);
   return show('approval', 'Check this and approve it. Nothing changes until you do.', { change: r.change }, input, sink, base);
 }

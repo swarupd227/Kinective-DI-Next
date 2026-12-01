@@ -511,7 +511,7 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
       () => true,
       () => false,
     );
-    if (hasTasks) growthModulesExtra.push(tasksModule(new TaskService(pool), new OperationsService(pool), today));
+    if (hasTasks) growthModulesExtra.push(tasksModule(new TaskService(pool), new OperationsService(pool), today, referrals ?? undefined));
     // Workflow definitions exist once the tenant was seeded with Slice 23 or later.
     const hasDefs = await pool.query('SELECT 1 FROM wf_definition LIMIT 1').then(
       () => true,

@@ -1,7 +1,7 @@
 // Referrals inbox (spec 17.3, FE-REF-001, FE-WF-001): work assigned to you, your team's work and what
 // you sent, with the stage bar, history and actions for one referral beside the list. Clicking here
 // is the person's own action; anything DI proposes in a conversation comes as an approval card.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
@@ -95,7 +95,7 @@ export function ReferralsPage() {
               ))}
             </ul>
           )}
-          {selected && <Detail id={selected} onClose={() => open(null)} />}
+          {selected && <Detail key={selected} id={selected} onClose={() => open(null)} />}
         </div>
       )}
     </div>
@@ -184,6 +184,14 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [note, setNote] = useState('');
   const [closing, setClosing] = useState<'Sold' | 'Not Interested' | 'Done' | null>(null);
+  /** Writing to the holder, by someone who may only read this one. */
+  const [asking, setAsking] = useState(false);
+  const [question, setQuestion] = useState('');
+  const questionRef = useRef<HTMLInputElement>(null);
+  // Opening the box is a click on "Ask", so the words go straight into it.
+  useEffect(() => {
+    if (asking) questionRef.current?.focus();
+  }, [asking]);
   const q = useQuery({ queryKey: ['referral', id], queryFn: () => api.referral(id) });
   const name = q.data?.name;
   // While it's open, DI knows which referral "this" means (FE-EXP-051).
@@ -265,7 +273,13 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
           </div>
         )}
       </dl>
-      {r.notes && <p className={styles.note}>{r.notes}</p>}
+      {r.readOnly ? (
+        <p className={styles.note}>
+          Lending staff work this follow-up and its note.{r.assignee ? ` Ask ${r.assignee.name} if the ${terms.person} needs an update.` : ''}
+        </p>
+      ) : (
+        r.notes && <p className={styles.note}>{r.notes}</p>
+      )}
 
       <div className={styles.actions}>
         <Button icon={<UserRound size={14} aria-hidden />} onClick={() => useUi.getState().openWorkspace({ kind: 'member', ref: r.memberRef, label: r.name })}>
@@ -273,8 +287,9 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
         </Button>
         {/* Someone who may only read it asks its holder, through a task DI prepares for approval. */}
         {r.readOnly ? (
-          r.assignee && (
-            <Button icon={<MessageSquarePlus size={14} aria-hidden />} onClick={() => void startThread(`Create a task for ${r.assignee!.name} to update me on ${r.name}`).then((t) => navigate(`/c/${t}`))}>
+          r.assignee &&
+          !asking && (
+            <Button icon={<MessageSquarePlus size={14} aria-hidden />} onClick={() => setAsking(true)}>
               Ask {r.assignee.name}
             </Button>
           )
@@ -291,7 +306,21 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
           </>
         )}
       </div>
-      {r.readOnly && <p className={styles.rowSub}>Lending staff work this follow-up.</p>}
+      {r.readOnly && asking && r.assignee && (
+        <form
+          className={styles.noteForm}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const words = question.trim();
+            void startThread(`Ask ${r.assignee!.name} about referral #${r.comId}${words ? `: ${words}` : ''}`).then((t) => navigate(`/c/${t}`));
+          }}
+        >
+          <TextInput label={`What should ${r.assignee.name} know?`} placeholder="Such as “called in asking for an update”" maxLength={100} ref={questionRef} value={question} onChange={(e) => setQuestion(e.target.value)} />
+          <Button type="submit" variant="primary" icon={<Send size={14} aria-hidden />}>
+            Prepare
+          </Button>
+        </form>
+      )}
 
       {canAct && (
         <div className={styles.work}>

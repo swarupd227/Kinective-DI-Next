@@ -92,6 +92,8 @@ export interface ModuleSpec {
   agent: string;
   /** Recognises the module's work without a model call. */
   request: RegExp;
+  /** Requests code reads word for word, with no model between: what the person wrote is what is used. */
+  exact?: RegExp;
   /** Requests another agent answers for people without this module, rather than refusing them. */
   shared?: RegExp;
   noAccess: string;
@@ -178,7 +180,8 @@ export class ModuleGateway {
 
   /** The module this request belongs to, among those the person may use. */
   match(text: string) {
-    return this.specs.find((s) => s.request.test(text)) ?? null;
+    // An exact request goes to its module whatever else its words mention.
+    return this.specs.find((s) => s.exact?.test(text)) ?? this.specs.find((s) => s.request.test(text)) ?? null;
   }
 
   /** Waiting work across the modules this person can use. A module's failure never blanks the plan. */
@@ -353,7 +356,7 @@ Rules for every turn:
 export async function runModuleOffline(spec: ModuleSpec, input: ModuleTurn, deps: { gateway: ModuleGateway }, sink: RunSink): Promise<ModuleOutcome> {
   const toolCalls: ToolCallRecord[] = [];
   const base = { toolCalls, usage: [] as Usage[] };
-  sink.routing(spec.agent, 'Language model unavailable: deterministic planner');
+  sink.routing(spec.agent, spec.exact?.test(input.text) ? spec.agent : 'Language model unavailable: deterministic planner');
   const ctx = contextOf(input);
   const plan = spec.plan(input.text, ctx);
   if ('say' in plan) return show(spec, {}, plan.say, input, sink, base);

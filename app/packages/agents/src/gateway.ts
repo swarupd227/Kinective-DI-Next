@@ -389,9 +389,16 @@ export interface DeclineDraft {
   superseded: string[];
 }
 
+export interface ReadOnlyRefusal {
+  comId: number;
+  owner: string | null;
+  kind: 'note' | 'change';
+  note?: string;
+}
+
 export type GatewayResult =
   | { ok: true; content: unknown; draft?: DraftResult; decline?: DeclineDraft; batch?: BatchDraft; inbox?: InboxItem[]; item?: InboxDetail; change?: ChangeDraft; summary?: PipelineSummary; found?: PipelineFound; followUpOpen?: number[]; application?: PipelineApplication & { history: { status: string; at: string }[]; asOf: string; stale: boolean }; statuses?: PipelineStatus[]; rate?: LapRate; tasks?: LapTaskDraft; threshold?: ThresholdDraft; atRisk?: { total: number; items: (AtRiskMember & { ref: string; followedUp: boolean })[] }; hits?: (PartyHit & { matchedOn?: string })[]; profile?: MemberProfile; topics?: Topic[]; explained?: ReturnType<RelationshipService['explain']>; scorecard?: Scorecard; team?: Scorecard[]; explanation?: ScoreExplanation; batch2?: PayoutBatch; batches?: PayoutBatch[]; payouts?: GiPayoutDraft; giChange?: GiChangeDraft; maturing?: { found: MaturingCertificates; atRiskOnly: boolean }; memberRefs?: string[]; offerCost?: OfferCost; offerRules?: string }
-  | { ok: false; code: 'UNKNOWN_TOOL' | 'NOT_ALLOWED' | 'INVALID_INPUT' | 'RESERVED_KEY' | 'UNKNOWN_REF' | 'NO_ACCESS' | 'NOT_FOUND' | 'FORM_INCOMPLETE'; content: unknown };
+  | { ok: false; code: 'UNKNOWN_TOOL' | 'NOT_ALLOWED' | 'INVALID_INPUT' | 'RESERVED_KEY' | 'UNKNOWN_REF' | 'NO_ACCESS' | 'NOT_FOUND' | 'FORM_INCOMPLETE'; content: unknown; /** Refused because this person may only read the item: who to ask, and any words to pass on. */ readOnly?: ReadOnlyRefusal };
 
 interface BatchDone {
   created: { comId: number; name: string; queueName: string; assignee: string | null; assigneeId?: number; branch: string }[];
@@ -722,7 +729,7 @@ export class ToolGateway {
         case 'referral.reassign': {
           const item = await this.deps.referrals.item(Number(args.referral_id), { userId: ctx.user.id, employeeId: ctx.employeeId }, ctx);
           if (ctx.purviewBranches && !ctx.purviewBranches.includes(item.branch)) return { ok: false, code: 'NO_ACCESS', content: { error: 'NO_ACCESS', message: `Referral #${item.comId} is outside your purview.` } };
-          if (item.readOnly) return { ok: false, code: 'NO_ACCESS', content: { error: 'NO_ACCESS', message: `Application follow-ups are worked by lending staff. Ask ${item.assignee?.name ?? 'the lending team'} about #${item.comId}.` } };
+          if (item.readOnly) return { ok: false, code: 'NO_ACCESS', content: { error: 'NO_ACCESS', message: `Application follow-ups are worked by lending staff. Ask ${item.assignee?.name ?? 'the lending team'} about #${item.comId}.` }, readOnly: { comId: item.comId, owner: item.assignee?.name ?? null, kind: def.operation === 'referral.note.add' ? 'note' : 'change', ...(args.note ? { note: String(args.note) } : {}) } };
           const payload: ChangePayload = { comId: item.comId };
           if (def.operation === 'referral.stage.update') {
             const named = await this.deps.referrals.stageNamed(String(args.stage));

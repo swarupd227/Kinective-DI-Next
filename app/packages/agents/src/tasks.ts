@@ -2,7 +2,7 @@
 // risk; giving a task to someone else is medium. My Time shows only where the tenant has it
 // (FE-TASK-003).
 import { z } from 'zod';
-import { CoreError, type OperationsService, type TaskService } from '@dinext/di-core';
+import { CoreError, type OperationsService, type ReferralService, type TaskService } from '@dinext/di-core';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const clean = (t: string) => t.trim().replace(/[.!?]+$/, '').replace(/’/g, "'");
@@ -11,7 +11,11 @@ const plusDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`)
 /** 2026-10-25 → 25 Oct 2026. */
 const dayLabel = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`)).replace('Sept', 'Sep') : d);
 
-export function tasksModule(tasks: TaskService, people: OperationsService, today: () => string): ModuleSpec {
+/** "Ask Ana Ruiz about referral #92686: they called for an update": a question to whoever holds it. */
+export const ASK_HOLDER = /^\s*ask [^:?]{2,60}? about referral #?(\d{1,9})\s*(?::\s*([\s\S]*))?$/i;
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+export function tasksModule(tasks: TaskService, people: OperationsService, today: () => string, referrals?: Pick<ReferralService, 'item'>): ModuleSpec {
   const noAccess = 'Tasks aren’t part of your DI access.';
   const need = (ctx: ModuleContext) => {
     if (!ctx.modules.includes('tasks')) throw new CoreError('NO_ACCESS', noAccess);
@@ -26,6 +30,7 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
     prefix: 'tsk',
     agent: 'To-dos',
     request: /\btasks? I (?:gave|assigned|handed)\b|\bwaiting on (?:others|other people|my team)\b|\bwhat (?:have|did) I (?:delegate|delegated|hand(?:ed)? off)\b|\bmy tasks\b|\btasks? (for )?(today|this week)\b|\bcreate a task\b|\bmark (the |my )?.+ task (as )?done\b|\bmy to-?dos?\b|\bto-?dos? (for )?(today|this week)\b|\b(create|add) a to-?do\b|\bmark (the |my )?.+ to-?do (as )?done\b|\blog \d+(\.\d+)? hours?\b|\bmy hours\b|\bhours (this|last) month\b|\bmy time\b/i,
+    exact: ASK_HOLDER,
     noAccess,
     sources: [{ kind: 'table', label: 'To-dos', ref: 'table:tsk_task' }],
     prompt: ({ tenant, user, title }) => `You are the To-dos agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) is managing their work.
@@ -33,6 +38,7 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
 - "What are my tasks today?": tsk_list. It includes referrals, touch points and the person's own tasks.
 - "Create a task for Maria to call the three Northgate members": tsk_create with owner Maria.
 - "Mark the board pack task done: sent to Dana": tsk_complete.
+- "Ask Ana about referral #123: they called": tsk_ask, with the words after the colon exactly as written.
 - "Show the tasks I gave others", "what's waiting on others?": tsk_delegated, open first, with what was done.
 - "Log 2 hours to the Q4 board pack project for today": time_log. "Show my hours this month": time_summary.`,
     // Follow-through (F4): what this person handed to others stays on their day until it's done.
@@ -45,6 +51,8 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
       return { id: 'delegated', title: `${d.open.length} ${d.open.length === 1 ? 'task' : 'tasks'} waiting on others`, why: `${first.owner}: ${first.title}${first.due ? `, due ${dayLabel(first.due)}` : ''}.${late ? ` ${late} past due.` : ''}`, badge: late ? 'Past due' : 'Waiting', ask: 'Show the tasks I gave others', weight: late ? 70 : 40 };
     },
     plan: (text) => {
+      const asked = ASK_HOLDER.exec(text);
+      if (asked) return { tool: 'tsk_ask', args: { referral_id: Number(asked[1]), ...(asked[2]?.trim() ? { message: asked[2].trim().slice(0, 400) } : {}) } };
       const t = clean(text);
       if (/\btasks? I (?:gave|assigned|handed)\b|\bwaiting on (?:others|other people|my team)\b|\bwhat (?:have|did) I (?:delegate|delegated|hand(?:ed)? off)\b/i.test(t)) return { tool: 'tsk_delegated', args: {} };
       const log = /\blog (\d+(?:\.\d+)?) hours? (?:to|on|for) (?:the )?(.+?)(?: project)?(?: for today| today| yesterday)?$/i.exec(t);
@@ -94,6 +102,24 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
           const mine = !owner || owner.userId === ctx.user.id;
           const ownerName = mine ? ctx.user.name : owner!.name;
           return { change: { summary: mine ? `Add a task: ${a.title}` : `Give ${ownerName} a task: ${a.title}`, changes: [{ label: 'Task', before: '—', after: a.title }, { label: 'For', before: '—', after: ownerName }, { label: 'Due', before: '—', after: a.due ?? 'No date' }], text: `I’ve prepared the task${mine ? '' : ` for **${ownerName}**`}.`, done: `Added the task${mine ? '' : ` for **${ownerName}**`}: ${a.title}.`, risk: mine ? 'low' : 'medium', apply: { title: a.title, notes: a.notes ?? null, owner: { userId: mine ? ctx.user.id : owner!.userId, name: ownerName }, due: a.due ?? null } } };
+        },
+        apply: async (p: Parameters<TaskService['create']>[0], meta, ctx) => tasks.create(p, { approvalId: meta.approvalId, actor: ctx.user.name, on: today() }),
+      },
+      {
+        name: 'tsk_ask',
+        description: 'Prepare a question to whoever holds a referral or follow-up, as a task for them due today, with the user’s own words. Returns approval_required.',
+        input: z.object({ referral_id: z.number().int().positive(), message: z.string().max(400).optional() }).strict(),
+        run: async (a: { referral_id: number; message?: string }, ctx) => {
+          need(ctx);
+          if (!referrals) throw new CoreError('NOT_FOUND', 'Referrals aren’t set up here.');
+          const r = await referrals.item(a.referral_id, { userId: ctx.user.id, employeeId: ctx.employeeId }, { purviewBranches: ctx.purviewBranches });
+          if (!r.assignee) return { text: `Nobody holds #${r.comId} yet, so there’s no one to ask.` };
+          const owner = await people.user(r.assignee.name);
+          if (owner.userId === ctx.user.id) return { text: `You hold #${r.comId} yourself.` };
+          const message = a.message?.trim();
+          const title = cut(`Update ${ctx.user.name.split(' ')[0]} on ${r.name} (#${r.comId})${message ? `: ${message}` : ''}`, 160);
+          const due = today();
+          return { change: { summary: `Ask ${owner.name} about ${r.name} (#${r.comId})`, changes: [{ label: 'Task', before: '—', after: title }, { label: 'For', before: '—', after: owner.name }, ...(message ? [{ label: 'Your message', before: '—', after: message }] : []), { label: 'Due', before: '—', after: dayLabel(due) }], text: `I’ve prepared the question for **${owner.name}**.`, done: `Asked **${owner.name}**. It’s in the tasks you’ve given others.`, risk: 'medium', apply: { title, notes: message ? cut(`${ctx.user.name} wrote about #${r.comId}: “${message}”`, 500) : null, owner: { userId: owner.userId, name: owner.name }, due } } };
         },
         apply: async (p: Parameters<TaskService['create']>[0], meta, ctx) => tasks.create(p, { approvalId: meta.approvalId, actor: ctx.user.name, on: today() }),
       },
