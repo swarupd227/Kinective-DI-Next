@@ -11,7 +11,7 @@ import { cfoScorecard } from '@dinext/agents';
 import { decisionRulesModule } from '@dinext/agents';
 import { DecisionTableService } from '@dinext/di-core';
 import { MonteCarloService } from '@dinext/di-core';
-import { netWorthModule, stuckModule, branchKpiModule, followThroughModule, moneyTrailModule, morningModule, morningList, morningSummary, appointmentList, readMorning, type MorningDeps } from '@dinext/agents';
+import { netWorthModule, netWorthWatch, stuckModule, branchKpiModule, followThroughModule, moneyTrailModule, morningModule, morningList, morningSummary, appointmentList, readMorning, type MorningDeps } from '@dinext/agents';
 import { BranchKpiService, FollowThroughService, MorningService } from '@dinext/di-core';
 import { ensureDemoAppointments } from '@dinext/tenant-db';
 import { fundingOptimizerModule } from '@dinext/agents';
@@ -1105,6 +1105,11 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
       if (finance) {
         const concerns = await financeConcerns(tenant.runtime.semantic, tenant.pool).catch((err) => (console.error('[home]', err), []));
         lookAt.data.items = [...concerns, ...lookAt.data.items].slice(0, 5);
+      }
+      // A credit union's capital ratio is listed first for whoever watches it, when there's a reason to look.
+      if (tenant.runtime.institutionType === 'credit_union' && PERSONAS[persona].modules?.includes('networth')) {
+        const watch = await netWorthWatch(new NetWorthService(tenant.pool)).catch(() => null);
+        if (watch) lookAt.data.items = [watch, ...lookAt.data.items].slice(0, 5);
       }
       // Scheduled reports with their last result; failures carry "Why?" (spec 8.8 acceptance).
       const gw = tenant.runtime.reports?.gateway;

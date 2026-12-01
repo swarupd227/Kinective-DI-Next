@@ -3,10 +3,10 @@
 // plan and peers, and sizes standard moves. A move is only ever handed to people: an ALCO item, a
 // board note or a task, each on an approval card. DI sizes; the board or ALCO decides.
 import { z } from 'zod';
-import type { Block } from '@dinext/block-schemas';
-import { assetRoom, capitalOptions, CoreError, holdingGrowthPct, NET_WORTH_FLOORS, OPTION_SIZES, projectNetWorth, ratioBridge, recentPace, type CapitalOption, type CapitalQuarter, type NetWorthService, type RateCut, type TaskService } from '@dinext/di-core';
+import type { Block, ListBlock } from '@dinext/block-schemas';
+import { assetRoom, capitalOptions, CoreError, holdingGrowthPct, NET_WORTH_FLOORS, OPTION_SIZES, projectNetWorth, ratioBridge, recentPace, shortDay, type CapitalOption, type CapitalQuarter, type NetWorthService, type RateCut, type TaskService } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
-import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec, type ModuleWork } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 export const NET_WORTH_AGENT = 'Net Worth';
 const NO_ACCESS = 'Net worth planning is for leadership and finance.';
@@ -52,6 +52,39 @@ export function scenarioIn(text: string, pace: { roaPct: number; growthPct: numb
   return { roaPct: Math.round(roaPct * 100) / 100, growthPct };
 }
 
+const standing = (ratio: number, plan: number | undefined, peer: number | undefined) =>
+  [plan !== undefined ? `${Math.round(Math.abs(ratio - plan) * 100)} bp ${ratio >= plan ? 'above' : 'below'} the board’s ${p2(plan)} plan` : '', peer !== undefined ? `${Math.round(Math.abs(ratio - peer) * 100)} bp ${ratio >= peer ? 'above' : 'below'} the ${p2(peer)} peer median` : ''].filter(Boolean).join(' and ');
+
+/**
+ * The ratio under "Worth a look" on Home, only when there's a reason: below the board's plan, heading
+ * below it within a year, down on the last quarter, or only a little above plan.
+ */
+export async function netWorthWatch(capital: NetWorthService): Promise<ListBlock['data']['items'][number] | null> {
+  const q = await capital.quarters();
+  const [now, before] = [q.at(-1), q.at(-2)];
+  if (!now || !before) return null;
+  const bench = await capital.benchmarks();
+  const pace = recentPace(q);
+  const plan = bench.plan?.value;
+  const ahead = pace ? projectNetWorth(now, pace) : [];
+  const crosses = plan !== undefined && now.ratio >= plan ? ahead.find((x) => x.ratio < plan) : undefined;
+  const below = plan !== undefined && now.ratio < plan;
+  const fell = now.ratio < before.ratio;
+  const thin = plan !== undefined && now.ratio - plan < THIN_PLAN_MARGIN;
+  if (!below && !crosses && !fell && !thin) return null;
+  const why = [fell ? `Down ${Math.round((before.ratio - now.ratio) * 100)} bp in ${now.label}.` : '', crosses ? `On course to cross the plan in ${crosses.label}.` : ahead.length ? `At the last year’s pace it reaches ${p2(ahead.at(-1)!.ratio)} by ${ahead.at(-1)!.label}.` : ''].filter(Boolean).join(' ');
+  return {
+    id: 'nw_watch',
+    icon: 'alert',
+    title: `Net worth ratio ${p2(now.ratio)}`,
+    subtitle: `${standing(now.ratio, plan, bench.peer?.value)}.`.replace(/^./, (c) => c.toUpperCase()).slice(0, 240),
+    why: `${why} It is listed when it is below the board’s plan, heading below it, falling, or less than ${THIN_PLAN_MARGIN * 100} bp above it.`.trim(),
+    link: askLink('What moved our net worth ratio?'),
+    badge: { label: below ? 'Below plan' : crosses ? 'Heading below plan' : fell ? 'Falling' : 'Thin margin', tone: below ? 'danger' : 'warning' },
+    actions: [{ label: 'What moved it?', link: askLink('What moved our net worth ratio?') }, { label: 'See options', link: askLink('How can we improve our net worth ratio?') }],
+  };
+}
+
 export interface NetWorthDeps {
   capital: NetWorthService;
   tasks: TaskService;
@@ -81,12 +114,15 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
     if (i < 1) throw new CoreError('NOT_FOUND', asked ? `DI has no quarter before ${asked} to compare it with.` : 'There’s no earlier quarter to compare with.');
     return { now: q[i]!, before: q[i - 1]! };
   };
-  const standing = (ratio: number, plan: number | undefined, peer: number | undefined) =>
-    [plan !== undefined ? `${Math.round(Math.abs(ratio - plan) * 100)} bp ${ratio >= plan ? 'above' : 'below'} the board’s ${p2(plan)} plan` : '', peer !== undefined ? `${Math.round(Math.abs(ratio - peer) * 100)} bp ${ratio >= peer ? 'above' : 'below'} the ${p2(peer)} peer median` : ''].filter(Boolean).join(' and ');
   const task = (p: { owner: { userId: string; name: string }; title: string; notes: string; due: string }, change: { summary: string; label: string; after: string; text: string; done: string; risk: 'low' | 'medium' }) => ({ summary: change.summary, changes: [{ label: change.label, before: 'None', after: change.after }], text: change.text, done: change.done, risk: change.risk, apply: p });
   const applyTask = async (p: { owner: { userId: string; name: string }; title: string; notes: string; due: string }, meta: { approvalId: string }, ctx: ModuleContext) => deps.tasks.create({ ...p, notes: p.notes.slice(0, 500) }, { approvalId: meta.approvalId, actor: ctx.user.name, on: deps.today() });
   const inDays = (n: number) => new Date(Date.parse(`${deps.today()}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
   const options = async (q: CapitalQuarter[]) => capitalOptions(q, await deps.rateCut().catch(() => null));
+  /** A table under an answer: the answer already shows where the figures come from. */
+  const tableOf = (title: string, runId: string, operation: string, columns: Parameters<typeof moduleTable>[4], found: Parameters<typeof moduleTable>[5]): Block => {
+    const block = moduleTable(spec, title, runId, operation, columns, found);
+    return { ...block, provenance: { ...block.provenance, sources: [] } };
+  };
 
   const spec: ModuleSpec = {
     id: 'networth',
@@ -129,19 +165,6 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       if (GREW.test(t)) return { tool: 'nw_assets', args: asked };
       return { tool: 'nw_drivers', args: /\b(?:lower|fall\w*|fell|drop\w*|declin\w*|slipp?\w*|down|trending down)\b/i.test(t) ? { expects: 'lower' } : {} };
     },
-    today: async (ctx): Promise<ModuleWork | null> => {
-      if (!ctx.modules.includes('networth')) return null;
-      const { now, before, bench, pace } = await load();
-      const plan = bench.plan?.value;
-      const ahead = pace ? projectNetWorth(now, pace) : [];
-      const crosses = plan !== undefined && now.ratio >= plan ? ahead.find((x) => x.ratio < plan) : undefined;
-      const below = plan !== undefined && now.ratio < plan;
-      const fell = now.ratio < before.ratio;
-      const thin = plan !== undefined && now.ratio - plan < THIN_PLAN_MARGIN;
-      if (!below && !crosses && !fell && !thin) return null;
-      const why = [standing(now.ratio, plan, bench.peer?.value), fell ? `down ${Math.round((before.ratio - now.ratio) * 100)} bp in ${now.label}` : '', crosses ? `on course to cross the plan in ${crosses.label}` : ahead.length ? `at the recent pace ${p2(ahead.at(-1)!.ratio)} by ${ahead.at(-1)!.label}` : ''].filter(Boolean).join('; ');
-      return { id: 'nw_watch', title: 'Net worth ratio', lead: p2(now.ratio), why: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`.slice(0, 240), badge: below ? 'Below plan' : crosses ? 'Heading below plan' : fell ? 'Falling' : 'Thin margin', ask: 'What moved our net worth ratio?', weight: 60, actions: [{ label: 'What moved it?', ask: 'What moved our net worth ratio?' }, { label: 'See options', ask: 'How can we improve our net worth ratio?' }] };
-    },
     tools: [
       {
         name: 'nw_drivers',
@@ -157,7 +180,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const grew = now.netWorth - first.netWorth;
           const tied = Math.abs(grew - earned) < 10_000;
           const way = (n: number) => (n > 0 ? 'up' : n < 0 ? 'down' : 'unchanged at');
-          const table = moduleTable(spec, 'What moved the ratio, quarter by quarter', ctx.runId, 'networth.bridge', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ratio', headerName: 'Ratio', type: 'percent' }, { field: 'change', headerName: 'Change', type: 'text' }, { field: 'earned', headerName: 'From net worth growth', type: 'text' }, { field: 'assets', headerName: 'From asset growth', type: 'text' }], q.slice(1).map((x, i) => {
+          const table = tableOf('What moved the ratio, quarter by quarter', ctx.runId, 'networth.bridge', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ratio', headerName: 'Ratio', type: 'percent' }, { field: 'change', headerName: 'Change', type: 'text' }, { field: 'earned', headerName: 'From net worth growth', type: 'text' }, { field: 'assets', headerName: 'From asset growth', type: 'text' }], q.slice(1).map((x, i) => {
             const b = ratioBridge(q[i]!, x);
             return { quarter: x.label, ratio: x.ratio, change: bp(b.change), earned: bp(b.fromNetWorth), assets: bp(b.fromAssets) };
           }));
@@ -196,7 +219,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const effects = lines.slice(0, -1).map((l) => ({ name: `${l.now >= l.was ? 'higher' : 'lower'} ${l.name.toLowerCase()}`, effect: (l.now - l.was) * l.sign })).sort((x, y) => Math.abs(y.effect) - Math.abs(x.effect));
           const diff = f.netIncome - g.netIncome;
           const roa = ((f.netIncome * 4) / ((now.assets + before.assets) / 2)) * 100;
-          const table = moduleTable(spec, `What earned it: ${now.label} against ${before.label}`, ctx.runId, 'networth.earnings', [{ field: 'line', headerName: 'Line', type: 'text' }, { field: 'now', headerName: now.label, type: 'currency' }, { field: 'was', headerName: before.label, type: 'currency' }, { field: 'effect', headerName: 'Effect on net income', type: 'text' }], lines.map((l) => ({ line: l.name, now: Math.round(l.now), was: Math.round(l.was), effect: signed((l.now - l.was) * l.sign) })));
+          const table = tableOf(`What earned it: ${now.label} against ${before.label}`, ctx.runId, 'networth.earnings', [{ field: 'line', headerName: 'Line', type: 'text' }, { field: 'now', headerName: now.label, type: 'currency' }, { field: 'was', headerName: before.label, type: 'currency' }, { field: 'effect', headerName: 'Effect on net income', type: 'text' }], lines.map((l) => ({ line: l.name, now: Math.round(l.now), was: Math.round(l.was), effect: signed((l.now - l.was) * l.sign) })));
           return {
             text: `**${now.label} earned ${money(f.netIncome)}, ${diff >= 0 ? 'up' : 'down'} ${money(Math.abs(diff))} on ${before.label}**, a return on assets of ${p2(roa)} a year. The largest moves: ${effects.slice(0, 3).map((e) => `${e.name} ${e.effect >= 0 ? 'added' : 'took'} ${money(Math.abs(e.effect))}`).join('; ')}.`,
             blocks: [withRowActions(table, lines.map((l) => (l.act ? { actions: [{ label: l.act.label, link: askLink(l.act.ask) }] } : undefined)))],
@@ -224,10 +247,10 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
             { side: 'Funded by', item: 'Net worth', was: before.netWorth, now: now.netWorth, act: null },
             { side: 'Funded by', item: 'Other liabilities and equity', was: owed(before), now: owed(now), act: null },
           ];
-          const table = moduleTable(spec, `What grew: ${before.label} to ${now.label}`, ctx.runId, 'networth.assets', [{ field: 'item', headerName: 'Item', type: 'text' }, { field: 'side', headerName: 'Side', type: 'text' }, { field: 'now', headerName: now.label, type: 'currency' }, { field: 'change', headerName: 'Change', type: 'text' }], sides.map((s) => ({ item: s.item, side: s.side, now: Math.round(s.now), change: signed(s.now - s.was) })));
+          const table = tableOf(`What grew: ${before.label} to ${now.label}`, ctx.runId, 'networth.assets', [{ field: 'item', headerName: 'Item', type: 'text' }, { field: 'side', headerName: 'Side', type: 'text' }, { field: 'now', headerName: now.label, type: 'currency' }, { field: 'change', headerName: 'Change', type: 'text' }], sides.map((s) => ({ item: s.item, side: s.side, now: Math.round(s.now), change: signed(s.now - s.was) })));
           const growth = await deps.capital.shareGrowth(before.end, now.end);
           const blocks: Block[] = [withRowActions(table, sides.map((s) => (s.act ? { actions: [{ label: s.act.label, link: askLink(s.act.ask) }] } : undefined)))];
-          if (growth.products.length) blocks.push(moduleTable(spec, `Member shares by product, ${before.label} to ${now.label}`, ctx.runId, 'networth.shares', [{ field: 'name', headerName: 'Product', type: 'text' }, { field: 'now', headerName: now.label, type: 'currency' }, { field: 'change', headerName: 'Change', type: 'text' }], growth.products.map((p) => ({ name: p.name, now: Math.round(p.now), change: signed(p.now - p.was) }))));
+          if (growth.products.length) blocks.push(tableOf(`Member shares by product, ${before.label} to ${now.label}`, ctx.runId, 'networth.shares', [{ field: 'name', headerName: 'Product', type: 'text' }, { field: 'now', headerName: now.label, type: 'currency' }, { field: 'change', headerName: 'Change', type: 'text' }], growth.products.map((p) => ({ name: p.name, now: Math.round(p.now), change: signed(p.now - p.was) }))));
           const diff = now.assets - before.assets;
           const moves = sides.slice(0, 3).map((s) => `${s.item.toLowerCase()} ${signed(s.now - s.was)}`).join(', ');
           const top = growth.products[0];
@@ -261,7 +284,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const holds = holdingGrowthPct(now, roa ?? pace.roaPct);
           const room = plan !== undefined && base[0] ? base[0].netWorth / (plan / 100) - now.assets : null;
           const how = what ? `If total assets grow **${(growth ?? pace.growthPct).toFixed(1)}% a year** and return on assets is **${p2(roa ?? pace.roaPct)}**` : `At the last year’s pace (total assets growing ${pace.growthPct.toFixed(1)}% a year, return on assets ${p2(pace.roaPct)})`;
-          const table = moduleTable(spec, 'The next four quarters', ctx.runId, 'networth.outlook', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'base', headerName: 'At the recent pace', type: 'percent' }, ...(scenario ? [{ field: 'scenario', headerName: 'What if', type: 'percent' as const }] : []), { field: 'assets', headerName: scenario ? 'Assets, what if' : 'Total assets', type: 'currency' }], path.map((x, i) => ({ quarter: x.label, base: base[i]!.ratio, ...(scenario ? { scenario: x.ratio } : {}), assets: Math.round(x.assets) })));
+          const table = tableOf('The next four quarters', ctx.runId, 'networth.outlook', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'base', headerName: 'At the recent pace', type: 'percent' }, ...(scenario ? [{ field: 'scenario', headerName: 'What if', type: 'percent' as const }] : []), { field: 'assets', headerName: scenario ? 'Assets, what if' : 'Total assets', type: 'currency' }], path.map((x, i) => ({ quarter: x.label, base: base[i]!.ratio, ...(scenario ? { scenario: x.ratio } : {}), assets: Math.round(x.assets) })));
           return {
             text: `${how}, the ratio goes from ${p2(now.ratio)} to **${p2(end.ratio)}** by ${end.label}${what ? `, against ${p2(base.at(-1)!.ratio)} at the recent pace` : ''}. ${crossed.length ? `It would fall ${crossed.join(' and ')}. ` : plan !== undefined && end.ratio >= plan ? `It stays above the board’s ${p2(plan)} plan. ` : ''}It holds level while assets grow **${holds.toFixed(1)}% a year**; faster than that and it falls.${room !== null && room > 0 && !what ? ` Next quarter, assets could grow ${money(room)} before it dropped under plan.` : ''} DI’s projection, not a forecast: it keeps the rate of return steady.`,
             blocks: [table],
@@ -277,7 +300,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           guard(ctx);
           const { now, bench } = await load();
           const marks = [bench.plan ? { name: 'Board plan, 2026', value: bench.plan.value, source: bench.plan.source } : null, bench.peer ? { name: 'Peer median', value: bench.peer.value, source: bench.peer.source } : null, { name: 'CCULR minimum', value: NET_WORTH_FLOORS.cculr, source: 'NCUA, 12 CFR 702' }, { name: 'Well capitalized', value: NET_WORTH_FLOORS.wellCapitalized, source: 'NCUA, 12 CFR 702.102' }].filter((x) => x !== null);
-          const table = moduleTable(spec, `The ratio at ${now.label} against its marks`, ctx.runId, 'networth.target', [{ field: 'mark', headerName: 'Mark', type: 'text' }, { field: 'value', headerName: 'At', type: 'percent' }, { field: 'gap', headerName: 'We are', type: 'text' }, { field: 'room', headerName: 'Room in assets', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }], marks.map((m) => ({ mark: m.name, value: m.value, gap: bp(Math.round((now.ratio - m.value) * 100)), room: now.ratio >= m.value ? `${signed(assetRoom(now, m.value))}` : 'Already below', source: m.source })));
+          const table = tableOf(`The ratio at ${now.label} against its marks`, ctx.runId, 'networth.target', [{ field: 'mark', headerName: 'Mark', type: 'text' }, { field: 'value', headerName: 'At', type: 'percent' }, { field: 'gap', headerName: 'We are', type: 'text' }, { field: 'room', headerName: 'Room in assets', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }], marks.map((m) => ({ mark: m.name, value: m.value, gap: bp(Math.round((now.ratio - m.value) * 100)), room: now.ratio >= m.value ? `${signed(assetRoom(now, m.value))}` : 'Already below', source: m.source })));
           const plan = bench.plan?.value;
           return {
             text: `**${p2(now.ratio)} at ${now.label}**: ${standing(now.ratio, plan, bench.peer?.value)}. It is far above NCUA’s 7% well-capitalized line and the 9% the CCULR needs.${plan !== undefined && now.ratio >= plan ? ` With net worth unchanged, ${money(assetRoom(now, plan))} more in total assets would take it under plan.` : ''}`,
@@ -297,8 +320,8 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           if (!all.length || !pace) throw new CoreError('NOT_FOUND', 'DI needs a year’s figures to size options.');
           const ahead = projectNetWorth(now, pace).at(-1)!;
           const [first, second] = all;
-          const table = moduleTable(spec, `Options, sized for ${ahead.label}`, ctx.runId, 'networth.options', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'effect', headerName: 'Ratio effect', type: 'text' }, { field: 'dollars', headerName: 'Dollars', type: 'text' }, { field: 'cost', headerName: 'What it costs', type: 'text' }], all.map((o) => ({ option: `${o.name.charAt(0).toUpperCase()}${o.name.slice(1)}`, effect: bp(o.bp), dollars: worth(o), cost: o.cost })));
-          const acted = withRowActions(table, all.map((o) => ({ actions: [{ label: 'Add to ALCO agenda', link: askLink(`Add the net worth option to ${o.name} to the ALCO agenda`) }] })));
+          const table = tableOf(`Options, sized for ${ahead.label}`, ctx.runId, 'networth.options', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'effect', headerName: 'Ratio effect', type: 'text' }, { field: 'cost', headerName: 'What it costs', type: 'text' }], all.map((o) => ({ option: `${o.name.charAt(0).toUpperCase()}${o.name.slice(1)}: ${worth(o)}`, effect: bp(o.bp), cost: o.cost })));
+          const acted = withRowActions(table, all.map((o) => ({ actions: [{ label: 'Add to ALCO', link: askLink(`Add the net worth option to ${o.name} to the ALCO agenda`) }] })));
           return {
             text: `At the recent pace the ratio reaches **${p2(ahead.ratio)}** by ${ahead.label}${bench.peer && ahead.ratio < bench.peer.value ? `, still under the ${p2(bench.peer.value)} peer median` : ''}. The largest move is to **${first!.name}** (${bp(first!.bp)}, ${worth(first!)})${second ? `, then to ${second.name} (${bp(second.bp)})` : ''}. ${first!.basis} Effects are DI’s estimates, don’t simply add up, and the board or ALCO decides. Sizes assumed: ${OPTION_SIZES.fewerLossesPct}% fewer loan losses, ${OPTION_SIZES.lessExpensePct}% less operating expense, ${OPTION_SIZES.slowerGrowthPoints} point slower growth.`,
             blocks: [withTableActions(acted, [{ label: 'Draft a board note', ask: 'Draft a board note on our net worth ratio' }])],
@@ -318,7 +341,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const title = `Net worth: ${o.name}`;
           const notes = `For ALCO, from ${ctx.user.name}. ${o.name}: about ${bp(o.bp)} on the net worth ratio a year ahead (${worth(o)}). Ratio ${p2(now.ratio)} at ${now.label}. Basis: ${o.basis} Cost: ${o.cost} DI’s estimate; ALCO decides.`;
           const due = inDays(14);
-          return { change: task({ owner: ALCO, title, notes, due }, { summary: `Add to the ALCO agenda: ${o.name}`, label: 'ALCO agenda', after: `${o.name}, ${bp(o.bp)} · due ${due}`, text: `I’ve prepared the item for **ALCO**: ${o.name}, about **${bp(o.bp)}** a year ahead. ${o.cost} Nothing changes in rates, balances or budgets unless ALCO decides to.`, done: `On the ALCO agenda: ${o.name}. “What have we done about our net worth ratio?” shows where it stands.`, risk: 'medium' }) };
+          return { change: task({ owner: ALCO, title, notes, due }, { summary: `Add to the ALCO agenda: ${o.name}`, label: 'ALCO agenda', after: `${o.name}, ${bp(o.bp)} · due ${shortDay(due)}`, text: `I’ve prepared the item for **ALCO**: ${o.name}, about **${bp(o.bp)}** a year ahead. ${o.cost} Nothing changes in rates, balances or budgets unless ALCO decides to.`, done: `On the ALCO agenda: ${o.name}. “What have we done about our net worth ratio?” shows where it stands.`, risk: 'medium' }) };
         },
         apply: applyTask,
       },
@@ -343,7 +366,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const text = words.join('\n\n');
           const due = inDays(7);
           const preview: Block = { id: newBlockId('nw'), type: 'text', version: '1.0.0', title: 'Draft board note', provenance: { agent: NET_WORTH_AGENT, runId: ctx.runId, operations: ['networth.note'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: text } };
-          return { change: { ...task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: 'Net worth: review the board note', notes: words.slice(1).join(' '), due }, { summary: 'Save the net worth board note to review', label: `Task for ${ctx.user.name}`, after: `Review the board note · due ${due} · text below`, text: 'I’ve drafted the board note shown below, to save as your task. DI sends nothing.', done: `Saved the board note as your task, due ${due}.`, risk: 'low' }), blocks: [preview] } };
+          return { change: { ...task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: 'Net worth: review the board note', notes: words.slice(1).join(' '), due }, { summary: 'Save the net worth board note to review', label: `Task for ${ctx.user.name}`, after: `Review the board note · due ${shortDay(due)} · text below`, text: 'I’ve drafted the board note shown below, to save as your task. DI sends nothing.', done: `Saved the board note as your task, due ${shortDay(due)}.`, risk: 'low' }), blocks: [preview] } };
         },
         apply: applyTask,
       },
@@ -359,7 +382,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const open = found.filter((t) => t.status === 'Open').length;
           return {
             text: `**${found.length} ${found.length === 1 ? 'item' : 'items'}** about net worth, ${open} still open. ${since}`,
-            blocks: [moduleTable(spec, 'Net worth: what’s in hand', ctx.runId, 'networth.actions', [{ field: 'item', headerName: 'Item', type: 'text' }, { field: 'owner', headerName: 'With', type: 'text' }, { field: 'due', headerName: 'Due', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }, { field: 'by', headerName: 'Asked by', type: 'text' }], found.map((t) => ({ item: t.title.replace(/^Net worth: /, ''), owner: t.owner, due: t.due ?? '—', status: t.status, by: t.by })))],
+            blocks: [tableOf('Net worth: what’s in hand', ctx.runId, 'networth.actions', [{ field: 'item', headerName: 'Item', type: 'text' }, { field: 'owner', headerName: 'With', type: 'text' }, { field: 'due', headerName: 'Due', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }, { field: 'by', headerName: 'Asked by', type: 'text' }], found.map((t) => ({ item: t.title.replace(/^Net worth: /, ''), owner: t.owner, due: t.due ? shortDay(t.due) : '—', status: t.status, by: t.by })))],
           };
         },
       },

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
 import { AlcoService, capitalOptions, depositRateMoves, holdingGrowthPct, NetWorthService, projectNetWorth, ratioBridge, TaskService, type CapitalQuarter } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
-import { netWorthModule, NET_WORTH_REQUEST, scenarioIn, type NetWorthDeps } from '../src/netWorth.ts';
+import { netWorthModule, netWorthWatch, NET_WORTH_REQUEST, scenarioIn, type NetWorthDeps } from '../src/netWorth.ts';
 import { tiedNetWorth } from '../../tenant-db/src/capitalTie.ts';
 
 const spec = netWorthModule({} as NetWorthDeps);
@@ -141,7 +141,7 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     }
     expect((await run('nw_note')).change?.blocks?.length).toBe(1);
     await expect(netWorthModule(deps).tools[0]!.run({} as never, { ...ctx, modules: [] })).rejects.toThrow(/leadership and finance/);
-    const work = await netWorthModule(deps).today!(ctx);
-    expect(work).toMatchObject({ title: 'Net worth ratio', badge: 'Thin margin' });
+    const watch = await netWorthWatch(deps.capital);
+    expect(watch).toMatchObject({ title: 'Net worth ratio 10.58%', badge: { label: 'Thin margin' }, actions: [{ label: 'What moved it?' }, { label: 'See options' }] });
   });
 });

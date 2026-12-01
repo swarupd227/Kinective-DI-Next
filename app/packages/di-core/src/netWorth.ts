@@ -151,8 +151,8 @@ export function capitalOptions(q: CapitalQuarter[], rate: RateCut | null): Capit
   const repay = Math.min(now.borrowings, now.cash);
   if (repay > 0) out.push({ key: 'borrowings', name: 'repay borrowings from cash', unit: 'off the balance sheet', dollars: repay, bp: smaller(repay), basis: 'Fewer assets for the same net worth.', cost: 'Less cash on hand: check liquidity first.' });
   if (losses > 0) out.push({ key: 'losses', name: `cut loan losses ${OPTION_SIZES.fewerLossesPct}%`, unit: 'a year', dollars: losses, bp: kept(losses), basis: `${OPTION_SIZES.fewerLossesPct}% off the last year’s net charge-offs, by working late loans sooner.`, cost: 'Collections time; results take quarters.' });
-  if (expense > 0) out.push({ key: 'expense', name: `trim operating expense ${OPTION_SIZES.lessExpensePct}%`, unit: 'a year', dollars: expense, bp: kept(expense), basis: `${OPTION_SIZES.lessExpensePct}% off the last year’s operating expense.`, cost: 'Choosing what to stop.' });
-  out.push({ key: 'growth', name: `slow asset growth ${OPTION_SIZES.slowerGrowthPoints} point`, unit: 'off the balance sheet', dollars: slower, bp: smaller(slower), basis: 'For example, ending a deposit rate special sooner.', cost: 'Less funding for new loans.' });
+  if (expense > 0) out.push({ key: 'expense', name: `trim operating expense ${OPTION_SIZES.lessExpensePct}%`, unit: 'a year', dollars: expense, bp: kept(expense), basis: `${OPTION_SIZES.lessExpensePct}% off the last year’s operating expense.`, cost: 'Means choosing what to stop doing.' });
+  out.push({ key: 'growth', name: `slow asset growth ${OPTION_SIZES.slowerGrowthPoints} point`, unit: 'off the balance sheet', dollars: slower, bp: smaller(slower), basis: 'For example, ending a deposit rate special sooner.', cost: 'Leaves less funding for new loans.' });
   return out.sort((a, b) => b.bp - a.bp);
 }
 
