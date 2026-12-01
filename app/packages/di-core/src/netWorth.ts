@@ -89,14 +89,22 @@ export interface Projected {
   ratio: number;
 }
 
+/** A year's return and asset growth; `laterRoaPct` is the return after the first year, when it differs. */
+export interface Pace {
+  roaPct: number;
+  growthPct: number;
+  laterRoaPct?: number;
+}
+
 /** Net worth keeps what the assets earn; assets grow at the annual rate. Quarter by quarter. */
-export function projectNetWorth(from: Pick<CapitalQuarter, 'end' | 'netWorth' | 'assets'>, pace: { roaPct: number; growthPct: number }, quarters = 4): Projected[] {
+export function projectNetWorth(from: Pick<CapitalQuarter, 'end' | 'netWorth' | 'assets'>, pace: Pace, quarters = 4): Projected[] {
   const out: Projected[] = [];
   let netWorth = from.netWorth;
   let assets = from.assets;
   for (let n = 1; n <= quarters; n += 1) {
     const next = from.assets * (1 + pace.growthPct / 100) ** (n / 4);
-    netWorth += (pace.roaPct / 100 / 4) * ((assets + next) / 2);
+    const roa = n > 4 ? (pace.laterRoaPct ?? pace.roaPct) : pace.roaPct;
+    netWorth += (roa / 100 / 4) * ((assets + next) / 2);
     assets = next;
     out.push({ label: quarterAfter(from.end, n), netWorth, assets, ratio: round((netWorth / assets) * 100, 2) });
   }
@@ -115,6 +123,56 @@ export function holdingGrowthPct(from: Pick<CapitalQuarter, 'end' | 'netWorth' |
     else high = mid;
   }
   return round(low, 1);
+}
+
+/** The stress case DI runs unless asked for another: loan losses double and rates rise 200 bp. */
+export const STRESS = { lossesUpPct: 100, ratesBp: 200 };
+
+export interface Stress {
+  /** How much higher credit loss expense runs than the last year's, in percent. */
+  lossesUpPct: number;
+  /** A parallel rate move, or 0 for none. */
+  ratesBp: number;
+}
+
+/** What the rate model says a move does to net interest income, in each of the next two years. */
+export interface RateShock {
+  year1Pct: number;
+  year2Pct: number;
+}
+
+/**
+ * The recent pace with a stress on it: dearer losses, and net interest income as the rate model has it,
+ * each taken out of the return on assets. Asset growth stays at the recent pace.
+ */
+export function stressPace(q: CapitalQuarter[], pace: Pace, stress: Stress, shock: RateShock | null) {
+  const year = q.slice(-4).filter((x) => x.flows);
+  const span = q.slice(-5);
+  const average = span.reduce((s, x) => s + x.assets, 0) / span.length;
+  const annual = (k: 'creditLoss' | 'netInterest') => (year.reduce((s, x) => s + x.flows![k], 0) / Math.max(1, year.length)) * 4;
+  const losses = (annual('creditLoss') * stress.lossesUpPct) / 100;
+  const margin = [shock?.year1Pct ?? 0, shock?.year2Pct ?? 0].map((pct) => (annual('netInterest') * pct) / 100);
+  const [first, later] = margin.map((m) => round(pace.roaPct + ((m - losses) / average) * 100, 2)) as [number, number];
+  return { roaPct: first, laterRoaPct: later, growthPct: pace.growthPct, losses, margin: margin as [number, number] };
+}
+
+/**
+ * How much higher loan losses would have to run, with the same rate move, for the ratio to go under a
+ * floor within the quarters projected. Null when it takes more than twenty times today's.
+ */
+export function lossesToCross(q: CapitalQuarter[], pace: Pace, stress: Stress, shock: RateShock | null, floorPct: number, quarters = 8) {
+  const now = q.at(-1)!;
+  const crosses = (lossesUpPct: number) => projectNetWorth(now, stressPace(q, pace, { ...stress, lossesUpPct }, shock), quarters).some((p) => p.ratio < floorPct);
+  if (!crosses(2000)) return null;
+  let low = 0;
+  let high = 2000;
+  while (high - low > 1) {
+    const mid = (low + high) / 2;
+    if (crosses(mid)) high = mid;
+    else low = mid;
+  }
+  // Rounded up, so the figure given does cross.
+  return Math.ceil(high);
 }
 
 /** How much total assets could grow, net worth unchanged, before the ratio fell below a floor. */
@@ -199,6 +257,13 @@ export class NetWorthService {
       const flows = before || starts ? { ...(Object.fromEntries(Object.entries(FLOW_LINES).map(([k, code]) => [k, own(code)])) as Omit<QuarterFlows, 'chargeOffs'>), chargeOffs: own('550') - own('551') } : null;
       return [{ end, label: label(end), netWorth: get('997'), assets: get('NW0010'), ratio: get('998'), loans: get('025B'), investments: get('AS0013'), cash: get('AS0009'), shares: get('018'), borrowings: get('860C'), flows }];
     });
+  }
+
+  /** Whether the latest 5300 says the leverage ratio framework (CCULR) is elected; null when it doesn't say. */
+  async cculrElected(): Promise<boolean | null> {
+    const found = await rows<{ answer: string | null }>(this.pool, "SELECT text_value AS answer FROM cr_value WHERE code = 'LR0001' ORDER BY quarter_end DESC LIMIT 1").catch(() => []);
+    const answer = found[0]?.answer?.trim().toLowerCase();
+    return answer === 'yes' ? true : answer === 'no' ? false : null;
   }
 
   /** The board's plan and the peer median for the ratio, where loaded. */

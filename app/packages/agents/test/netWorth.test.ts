@@ -2,9 +2,10 @@
 // and every move handed to people for approval.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
-import { AlcoService, capitalOptions, depositRateMoves, holdingGrowthPct, NetWorthService, projectNetWorth, ratioBridge, TaskService, type CapitalQuarter } from '@dinext/di-core';
+import { AlcoService, capitalOptions, depositRateMoves, holdingGrowthPct, IrrService, lossesToCross, NetWorthService, projectNetWorth, ratioBridge, recentPace, stressPace, TaskService, type CapitalQuarter } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { netWorthModule, netWorthWatch, NET_WORTH_REQUEST, scenarioIn, type NetWorthDeps } from '../src/netWorth.ts';
+import { stressIn } from '../src/netWorthAsks.ts';
 import { tiedNetWorth } from '../../tenant-db/src/capitalTie.ts';
 
 const spec = netWorthModule({} as NetWorthDeps);
@@ -46,6 +47,51 @@ describe('asking about the net worth ratio', () => {
     for (const text of ['What’s our net worth ratio?', 'Show our net worth ratio by quarter', 'How likely is our net worth ratio to fall below 10% next year?', 'Why did 997 go up?', 'How has return on assets trended?', 'Why did net interest income change?']) expect(NET_WORTH_REQUEST.test(text), text).toBe(false);
   });
 
+  it('reads the CEO’s own questions, and never answers one with another', () => {
+    const cases: [string, string, Record<string, unknown>?][] = [
+      ['Show me how much of the drop in our net worth ratio came from growth and how much from earnings. Explain the earnings part line by line, show the trend for the last two years, project the next four quarters, and tell me what you recommend.', 'nw_brief', { expects: 'lower' }],
+      ['Brief me on our net worth ratio', 'nw_brief', {}],
+      ['How much of the change in our net worth ratio came from growth and how much from earnings?', 'nw_drivers', {}],
+      ['Where did our deposit growth come from this quarter: core shares or certificates, a promotion, large depositors or public units?', 'nw_assets', { sources: true }],
+      ['Will the new deposits stay, or is some of it seasonal or one-time money?', 'nw_limits', { topic: 'deposit_stay' }],
+      ['Were there any one-time items in our earnings, like securities losses, a legal settlement, merger costs or a special dividend?', 'nw_limits', { topic: 'one_time' }],
+      ['Show our net worth ratio for the last 12 quarters on one chart', 'nw_trend', { asked_quarters: 12 }],
+      ['How far is our net worth ratio from 7%, the board floor and the risk-based capital requirement?', 'nw_target', {}],
+      ['What happens to our net worth ratio under a stress case with higher loan losses and rates up 200 basis points?', 'nw_outlook', { losses_up_pct: 100, rates_bp: 200 }],
+      ['What happens to our net worth ratio if loan losses triple?', 'nw_outlook', { losses_up_pct: 200, rates_bp: 0 }],
+      ['What happens to our net worth ratio under a stress case?', 'nw_outlook', { losses_up_pct: 100, rates_bp: 200 }],
+      ['What happens to our net worth ratio if rates fall 100 bp?', 'nw_outlook', { losses_up_pct: 0, rates_bp: -100 }],
+      ['Project our net worth ratio over the next eight quarters', 'nw_outlook', {}],
+      ['How do we compare with peers on net worth, and are they seeing the same pattern?', 'nw_target', { peer_trend: true }],
+      ['Is subordinated debt an option for us?', 'nw_limits', { topic: 'sub_debt' }],
+      ['What would selling $50 million of loans do to our net worth ratio?', 'nw_limits', { topic: 'loan_sale' }],
+      ['What would we have to do if our net worth ratio fell below 7%?', 'nw_limits', { topic: 'below_7' }],
+      ['Where can we defer or cut discretionary spending?', 'nw_limits', { topic: 'discretionary' }],
+      ['How concentrated are our deposits in large depositors?', 'nw_limits', { topic: 'depositors' }],
+      ['Should we tighten underwriting on the portfolio causing the losses?', 'nw_limits', { topic: 'underwriting' }],
+      ['Brief the board and the supervisory committee on our net worth ratio', 'nw_note', { committee: true }],
+      ['Draft a board note on our net worth ratio', 'nw_note', {}],
+    ];
+    for (const [text, tool, args] of cases) {
+      expect(NET_WORTH_REQUEST.test(text), text).toBe(true);
+      expect(toolFor(text).tool, text).toBe(tool);
+      if (args) expect(toolFor(text).args, text).toEqual(args);
+    }
+    // The briefing, a stress and a limit are read word for word; odds still go to the simulation.
+    expect(spec.exact!.test(cases[0]![0])).toBe(true);
+    expect(spec.exact!.test('Is subordinated debt an option for us?')).toBe(true);
+    expect(spec.exact!.test('How likely is our net worth ratio to fall below 7% under stress?')).toBe(false);
+    expect(spec.exact!.test('What moved our net worth ratio?')).toBe(false);
+  });
+
+  it('reads a stress in plain words', () => {
+    const usual = { lossesUpPct: 100, ratesBp: 200 };
+    expect(stressIn('if loan losses rise 50%', usual)).toEqual({ lossesUpPct: 50, ratesBp: 0 });
+    expect(stressIn('if losses double and rates fall 100 bp', usual)).toEqual({ lossesUpPct: 100, ratesBp: -100 });
+    expect(stressIn('with a +300 basis point rate shock', usual)).toEqual({ lossesUpPct: 0, ratesBp: 300 });
+    expect(stressIn('if shares grow 10%', usual)).toBeNull();
+  });
+
   it('reads a what-if in plain words', () => {
     const pace = { roaPct: 0.9, growthPct: 4 };
     expect(scenarioIn('if deposits fall 5%', pace)).toEqual({ roaPct: 0.9, growthPct: -5 });
@@ -85,6 +131,28 @@ describe('the arithmetic', () => {
     expect(none.every((o) => o.bp > 0 && o.cost.length > 5)).toBe(true);
   });
 
+  it('takes dearer losses and the rate move out of the return, later years too', () => {
+    const q = [quarter('2025-09-30', 94, 960, 2), quarter('2025-12-31', 96, 975, 2), quarter('2026-03-31', 98, 990, 2), a, b];
+    const pace = recentPace(q)!;
+    const losses = stressPace(q, pace, { lossesUpPct: 100, ratesBp: 0 }, null);
+    expect(losses.losses).toBeCloseTo(2, 5);
+    expect(losses.roaPct).toBeLessThan(pace.roaPct);
+    expect(losses.laterRoaPct).toBe(losses.roaPct);
+    const rates = stressPace(q, pace, { lossesUpPct: 0, ratesBp: 200 }, { year1Pct: 0, year2Pct: -10 });
+    expect(rates.roaPct).toBe(pace.roaPct);
+    expect(rates.laterRoaPct).toBeLessThan(pace.roaPct);
+    const two = projectNetWorth(b, rates, 8);
+    const plain = projectNetWorth(b, pace, 8);
+    expect(two[3]!.ratio).toBe(plain[3]!.ratio);
+    expect(two[7]!.ratio).toBeLessThan(plain[7]!.ratio);
+    // The losses that would take it under a floor do, and a little less doesn't.
+    const floor = b.ratio - 1;
+    const over = lossesToCross(q, pace, { lossesUpPct: 0, ratesBp: 0 }, null, floor)!;
+    const under = (pct: number) => projectNetWorth(b, stressPace(q, pace, { lossesUpPct: pct, ratesBp: 0 }, null), 8).some((p) => p.ratio < floor);
+    expect(under(over)).toBe(true);
+    expect(under(over - 2)).toBe(false);
+  });
+
   it('works earlier net worth back from the income since, across a new year', () => {
     const tied = tiedNetWorth([{ end: '2025-09-30', netWorth: 1, incomeYtd: 90 }, { end: '2025-12-31', netWorth: 1, incomeYtd: 125 }, { end: '2026-03-31', netWorth: 1, incomeYtd: 30 }, { end: '2026-06-30', netWorth: 1000, incomeYtd: 62 }]);
     expect(tied).toEqual([903, 938, 968, 1000]);
@@ -108,6 +176,10 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
         const pr = await new AlcoService(pool, 'credit_union').pricing();
         const top = pr ? depositRateMoves(pr).moves.find((m) => m.cutBp > 0) : null;
         return top ? { category: top.category, cutBp: top.cutBp, niiGain: top.niiGain, breakEvenPct: top.breakEvenPct } : null;
+      },
+      rateShock: async (bp) => {
+        const r = (await new IrrService(pool).analysis()).ramps.find((x) => x.shockBp === bp && !x.ramp);
+        return r ? { year1Pct: r.year1Pct, year2Pct: r.year2Pct } : null;
       },
       today: () => '2026-10-26',
     };
@@ -137,8 +209,41 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     expect((await run('nw_drivers', { expects: 'lower' })).text).toMatch(/^\*\*It isn’t trending lower on the filed 5300s\*\*.*faster than \d+\.\d% a year/);
     const shares = await run('nw_outlook', { asset_growth_pct: 15, of: 'shares' });
     expect(shares.text).toMatch(/^If shares grow \*\*15\.0% a year\*\* and total assets grow with them/);
-    expect(JSON.stringify(shares.blocks![0]!.data.columns)).toContain('Shares +15%');
+    expect(JSON.stringify(shares.blocks![1]!.data.columns)).toContain('Shares +15%');
     expect((await run('nw_outlook', { asset_growth_pct: 15 })).text).toMatch(/fall below the board’s 10\.50% plan in \*\*Q\d 202\d\*\*/);
+  });
+
+  it('briefs the CEO in one answer: the split, the earnings, the trend, a stress and a recommendation', async () => {
+    const brief = await run('nw_brief', { expects: 'lower' });
+    expect(brief.text).toMatch(/^\*\*It didn’t drop\. The ratio is 10\.58%, up \d+ bp since Q3 2025:\*\*/);
+    expect(brief.text).toContain('**Earnings:** Q3 2026 earned');
+    expect(brief.text).toContain('not yet two years');
+    expect(brief.text).toMatch(/Under stress \(loan losses double and rates rise 200 bp\) \d+\.\d\d% and \d+\.\d\d%/);
+    expect(brief.text).toContain('**DI’s recommendation:**');
+    expect(brief.text).toContain('**Not covered:**');
+    expect(brief.text).not.toMatch(/NaN|undefined|Infinity/);
+    expect(brief.blocks!.map((b) => b.title)).toEqual(['Net worth ratio: filed, and ahead', 'What moved the ratio, quarter by quarter', 'What earned it: Q3 2026 against Q2 2026', 'Options, sized for Q3 2027']);
+    for (const b of brief.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
+
+    const stress = await run('nw_outlook', { losses_up_pct: 100, rates_bp: 200 });
+    expect(stress.text).toMatch(/^\*\*Under stress \(loan losses double and rates rise 200 bp\) the ratio goes from 10\.58%/);
+    expect(stress.text).toContain('DI’s rate model');
+    for (const b of stress.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
+    expect((await run('nw_outlook', { rates_bp: 400 })).text).toContain('Rates are left out');
+
+    expect((await run('nw_trend', { asked_quarters: 12 })).text).toMatch(/^\*\*DI has 5 quarters on file, not the 12 asked\.\*\*/);
+    expect((await run('nw_target', { peer_trend: true })).text).toMatch(/358 bp above NCUA’s 7%.*CCULR elected.*no separate board floor.*can’t say whether peers/);
+    expect((await run('nw_assets', { sources: true })).text).toMatch(/^DI doesn’t yet show whether/);
+    for (const topic of ['loan_sale', 'below_7', 'sub_debt', 'deposit_stay', 'depositors', 'one_time', 'discretionary', 'underwriting']) {
+      const said = await run('nw_limits', { topic });
+      expect(said.text, topic).toMatch(/^\*\*DI (?:doesn’t|can’t)/);
+      expect(said.text, topic).not.toMatch(/NaN|undefined|Infinity/);
+    }
+    const note = (await run('nw_note', { committee: true })) as unknown as { change: { summary: string; apply: { notes: string } } };
+    expect(note.change.summary).toContain('board and supervisory committee');
+    expect(note.change.apply.notes).toContain('DI’s recommendation');
+    // The saved task holds 500 characters: the whole note has to fit.
+    expect(note.change.apply.notes.length).toBeLessThanOrEqual(500);
   });
 
   it('prepares each option and the board note for approval, and refuses someone without the module', async () => {
