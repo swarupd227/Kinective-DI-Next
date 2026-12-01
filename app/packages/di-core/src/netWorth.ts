@@ -259,6 +259,16 @@ export class NetWorthService {
     });
   }
 
+  /** The board's own floor for the ratio, when one has been recorded. */
+  async boardFloor(): Promise<{ value: number; note: string | null; by: string | null } | null> {
+    const found = await rows<{ value: unknown; note: string | null; by: string | null }>(this.pool, "SELECT value, note, updated_by AS `by` FROM fin_capital_plan WHERE setting = 'nw_board_floor'").catch(() => []);
+    return found[0] ? { value: Number(found[0].value), note: found[0].note, by: found[0].by } : null;
+  }
+
+  async setBoardFloor(value: number, meta: { approvalId: string; by: string }) {
+    await this.pool.query("INSERT INTO fin_capital_plan (setting, value, note, updated_by, approval_id) VALUES ('nw_board_floor', ?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), note = VALUES(note), updated_by = VALUES(updated_by), approval_id = VALUES(approval_id)", [value, 'Board net worth floor, recorded in DI', meta.by, meta.approvalId]);
+  }
+
   /** Whether the latest 5300 says the leverage ratio framework (CCULR) is elected; null when it doesn't say. */
   async cculrElected(): Promise<boolean | null> {
     const found = await rows<{ answer: string | null }>(this.pool, "SELECT text_value AS answer FROM cr_value WHERE code = 'LR0001' ORDER BY quarter_end DESC LIMIT 1").catch(() => []);

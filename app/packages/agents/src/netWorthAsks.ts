@@ -21,33 +21,83 @@ export const TARGET = re(String.raw`${NW}[^.?!]*\b(?:target|plan|peers?|budget|b
 export const EARNED = /\bwhat earned (?:our )?net worth\b/i;
 /** Where deposit growth came from, which what grew the assets answers as far as the figures go. */
 export const SOURCES = /\bwhere did (?:our |the )?(?:deposit|share) growth come from\b/i;
-export const GREW = re(String.raw`\bwhat (?:grew|drove|changed) (?:our )?(?:total )?assets?(?: growth)?\b`, String.raw`\btotal assets? growth\b`, SOURCES.source);
+export const GREW = re(String.raw`\bwhat (?:grew|drove|changed) (?:our )?(?:total )?assets?(?: growth)?\b`, String.raw`\btotal assets? growth\b`);
 export const MOVED = re(String.raw`\b(?:what|why)\b[^.?!]*${NW}[^.?!]*\b(?:mov|chang|fall|fell|drop|declin|trend|rose|ris|go(?:ing|ne)? (?:up|down)|went|lower|higher|slip)\w*`, String.raw`\bwhat(?: has)? (?:moved|drove|changed|lowered|raised) (?:our |the )?${NW}`, String.raw`\bwhat(?:['’]s| is| has been)? (?:driving|moving|behind) (?:our |the )?${NW}`, String.raw`${NW} (?:drivers?|bridge)\b`, String.raw`\bnet worth and total assets\b`, String.raw`\bhow much\b[^?!]*${NW}[^?!]*\b(?:growth|earnings)\b`);
 
 /**
- * What a credit union's CEO may ask next that DI can't work out yet. Each gets a plain answer saying
- * so, with what DI can show, rather than an answer to a different question.
+ * What sits behind the ratio, each with its own answer: deposits and whether they stay, where the money is
+ * parked, growth against plan, losses, underwriting, fee income and spending. Checked in this order.
+ */
+export const WHY = {
+  sources: SOURCES,
+  stay: re(String.raw`\bwill (?:the |this |these |that |our )?(?:new |recent )?(?:deposits?|money|shares?) (?:stay|stick)\b`, String.raw`\bseasonal (?:deposits?|money|shares)\b`, String.raw`\b(?:deposits?|money)\b[^.?!]*\bseasonal\b`),
+  concentration: re(String.raw`\bhow concentrated\b[^.?!]*\b(?:deposits?|shares)\b`, String.raw`\b(?:deposit|share) concentration\b`),
+  parked: re(String.raw`\b(?:sitting|parked) (?:in|as) (?:cash|investments)\b`, String.raw`\bin cash or low[- ]yield`, String.raw`\blow[- ]yield(?:ing)? investments?\b`, String.raw`\bwhere is (?:the |our )?(?:new )?money (?:parked|sitting)\b`),
+  plan: re(String.raw`\bgrowth\b[^.?!]*\b(?:ahead of|outrunning|outpacing)\b[^.?!]*\b(?:budget|plan|capital)\b`, String.raw`\bgrowth\b[^.?!]*\bcapital plan\b`, String.raw`\bwas (?:the |our )?growth (?:planned|in (?:the )?(?:budget|plan))\b`),
+  underwriting: re(String.raw`\btighten(?:ing)?\b[^.?!]{0,30}\bunderwriting\b`),
+  losses: re(String.raw`\bprovision(?: for (?:credit |loan )?losses)?\b[^.?!]*\b(?:jump\w*|rise|risen|rose|spik\w*|increas\w*|go up|went up)\b`, String.raw`\bwhich (?:loan )?portfolios?\b[^.?!]*\b(?:loss\w*|caus\w*|charge\w*)`),
+  fees: re(String.raw`\bnon[- ]interest income\b[^.?!]*\b(?:drop\w*|fall\w*|fell|declin\w*|plans?|why)\b`, String.raw`\b(?:review|check)\b[^.?!]*\b(?:fee|non[- ]interest) income\b`, String.raw`\bfee (?:and non[- ]interest )?income plans?\b`),
+  spending: re(String.raw`\bdiscretionary (?:spending|spend|expenses?|costs?)\b`),
+};
+export type Why = keyof typeof WHY;
+export const whyIn = (text: string): Why | null => (Object.keys(WHY) as Why[]).find((k) => WHY[k].test(text)) ?? null;
+
+/** A move to size before anyone decides it. */
+export const MOVES = {
+  certificates: re(String.raw`\b(?:cut|cutting|lower|lowering|reduc\w+)\b[^.?!]*\bcertificate (?:renewal )?rates?\b[^?!]*\b(?:net[ -]worth|growth|leav\w*)`, String.raw`\bcertificate (?:renewal )?rates?\b[^?!]*\bnet[ -]worth\b`, String.raw`\bslow(?:ing)? (?:down )?(?:deposit|share) growth\b`, String.raw`\bpromotional (?:certificate )?rates?\b`),
+  runoff: re(String.raw`\blet(?:ting)?\b[^?!]*\b(?:wholesale|high[- ]cost|borrowings?|certificates?)\b[^?!]*\b(?:run ?off|leave)\b`, String.raw`\b(?:wholesale funding|high[- ]cost deposits?|borrowings?)\b[^.?!]*\brun ?off\b`),
+  loan_sale: re(String.raw`\bsell(?:ing)?\b[^?!]{0,50}\bloans?\b[^?!]*\bnet[ -]worth\b`, String.raw`\bnet[ -]worth\b[^.?!]*\bsell(?:ing)?\b[^.?!]{0,50}\bloans?\b`, String.raw`\bshould we (?:consider )?sell(?:ing)?\b[^.?!]{0,40}\bloans\b`, String.raw`\bsell(?:ing)? (?:a (?:block|pool) of |\$[\d.,]+ ?(?:m|mm|million)? of )loans\b`),
+  loan_rates: re(String.raw`\bpric(?:e|ing) new loans\b`, String.raw`\brais(?:e|ing) (?:new )?loan rates\b[^.?!]*\bnet[ -]worth\b`),
+};
+export type MoveKey = keyof typeof MOVES;
+export const moveIn = (text: string): MoveKey | null => (Object.keys(MOVES) as MoveKey[]).find((k) => MOVES[k].test(text)) ?? null;
+export const REPRICE = re(String.raw`\breprice\w*\b[^.?!]*\bloans?\b[^.?!]*\bdeposits?\b`, String.raw`\breprice\w*\b[^.?!]*\bdeposits?\b[^.?!]*\bloans?\b`, String.raw`\breprice\b[^.?!]*\bprotect\b[^.?!]*\bmargin\b`);
+export const GROWTH_TARGET = re(String.raw`\b(?:should|could) we (?:lower|adjust|change|cut|reduce) (?:the |our )?(?:asset|share|deposit) growth target\b`, String.raw`\badjust(?:ing)? (?:the |our )?asset growth target\b`, String.raw`\b(?:asset|share|deposit) growth target\b[^.?!]*\bnet[ -]worth\b`);
+export const FLOOR = re(String.raw`\b(?:set|record|change)\b[^.?!]*\b(?:board(?:['’]s)? (?:net[ -]worth )?|net[ -]worth )floor\b`);
+/** A what-if's own words on the way to ALCO, and a request to review a portfolio's underwriting. */
+export const AGENDA = /\bput the net worth what-if [“"]([^”"]{8,90})[”"] on the alco agenda\b/i;
+export const REVIEW = /\bask for an underwriting review of ([a-z ,]{3,40}?) loans\b/i;
+
+/** The sizes a question names for a move. */
+export function sizesIn(move: MoveKey, text: string) {
+  const plain = text.replace(/(\d),(\d{3})/g, '$1$2');
+  const bps = /\b(\d{1,3})\s*(?:bp|basis points?)\b/i.exec(plain)?.[1];
+  const leave = /\b(\d{1,3}(?:\.\d+)?)\s*% (?:of [^.?!]{0,30}?)?(?:leav\w*|run\w*)/i.exec(plain)?.[1];
+  const sum = /\$\s?(\d+(?:\.\d+)?)\s*(m|mm|million|k|thousand|b|bn|billion)?\b/i.exec(plain);
+  const unit = (sum?.[2] ?? '').toLowerCase();
+  // "$50" in a bank's mouth is fifty million.
+  const scale = unit.startsWith('b') ? 1e9 : unit === 'k' || unit === 'thousand' ? 1e3 : unit || Number(sum?.[1]) < 1000 ? 1e6 : 1;
+  const amount = sum ? Number(sum[1]) * scale : null;
+  const price = /\bat (?:a price of )?(\d{2,3}(?:\.\d+)?)(?![\d.]|\s*(?:bp|%|basis))/i.exec(plain)?.[1];
+  return {
+    ...(move === 'certificates' && bps ? { cut_bp: Number(bps) } : {}),
+    ...(move === 'certificates' && leave ? { leave_pct: Number(leave) } : {}),
+    ...((move === 'runoff' || move === 'loan_sale') && amount ? { amount } : {}),
+    ...(move === 'loan_sale' && price ? { price: Number(price) } : {}),
+    ...(move === 'loan_rates' && bps ? { raise_bp: Number(bps) } : {}),
+  };
+}
+
+/**
+ * What a credit union's CEO may ask next that DI can't work out. Each gets a plain answer saying so, with
+ * what DI can show, rather than an answer to a different question.
  */
 export const LIMITS = {
-  loan_sale: re(String.raw`\bsell(?:ing)?\b[^.?!]{0,50}\bloans?\b[^.?!]*${NW}`, String.raw`${NW}[^.?!]*\bsell(?:ing)?\b[^.?!]{0,50}\bloans?\b`, String.raw`\bshould we (?:consider )?sell(?:ing)?\b[^.?!]{0,40}\bloans\b`),
   below_7: re(String.raw`\b(?:have to do|need to do|would we do|steps|required|must)\b[^?!]*\b(?:below|under) (?:7(?:\.0+)? ?%|well[- ]capitali[sz]ed)`, String.raw`\bnet worth restoration\b`, String.raw`\bprompt corrective action\b[^?!]*${NW}`),
   sub_debt: re(String.raw`\bsubordinated debt\b`, String.raw`\bsub[- ]debt\b`),
-  deposit_stay: re(String.raw`\bwill (?:the |this |these |that |our )?(?:new |recent )?(?:deposits?|money|shares?) (?:stay|stick)\b`, String.raw`\bseasonal (?:deposits?|money|shares)\b`, String.raw`\b(?:deposits?|money)\b[^.?!]*\bseasonal\b`),
-  depositors: re(String.raw`\bhow concentrated\b[^.?!]*\b(?:deposits?|shares)\b`, String.raw`\b(?:deposit|share) concentration\b`),
   one_time: re(String.raw`\bone[- ]time (?:items?|gains?|loss(?:es)?|costs?|charges?|expenses?)\b`, String.raw`\bnon-?recurring (?:items?|income|expenses?|costs?)\b`),
-  discretionary: re(String.raw`\bdiscretionary (?:spending|spend|expenses?|costs?)\b`),
-  underwriting: re(String.raw`\btighten(?:ing)?\b[^.?!]{0,30}\bunderwriting\b`),
 };
 export type Limit = keyof typeof LIMITS;
 export const limitIn = (text: string): Limit | null => (Object.keys(LIMITS) as Limit[]).find((k) => LIMITS[k].test(text)) ?? null;
 
 /** Odds belong to the simulation, which draws thousands of paths. */
 const NOT_ODDS = String.raw`^(?![^]*\b(?:how likely|chance|odds|probability)\b)`;
-const ANY = [DONE, SEND, NOTE, BRIEF, OPTIONS, OUTLOOK, TREND, TARGET, EARNED, GREW, MOVED, ...Object.values(LIMITS)];
+const FOLLOW_UPS = [...Object.values(WHY), ...Object.values(MOVES), REPRICE, GROWTH_TARGET, FLOOR, AGENDA, REVIEW, ...Object.values(LIMITS)];
+const ANY = [DONE, SEND, NOTE, BRIEF, OPTIONS, OUTLOOK, TREND, TARGET, EARNED, GREW, MOVED, ...FOLLOW_UPS];
 const among = (all: RegExp[]) => new RegExp(String.raw`${NOT_ODDS}[^]*?(?:${all.map((r) => r.source.replace(/^\^/, '(?<![^])')).join('|')})`, 'i');
 export const NET_WORTH_REQUEST = among(ANY);
-/** Read word for word, with no model between: the briefing, a stress case and what DI can't answer. */
-export const NET_WORTH_EXACT = among([BRIEF, STRESS_ASK, ...Object.values(LIMITS)]);
+/** Read word for word, with no model between: the briefing, a stress case, the follow-ups and what DI can't answer. */
+export const NET_WORTH_EXACT = among([BRIEF, STRESS_ASK, ...FOLLOW_UPS]);
 
 /** The stress a question describes over the recent pace, or null when it describes none. */
 export function stressIn(text: string, usual: { lossesUpPct: number; ratesBp: number }) {

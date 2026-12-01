@@ -4,10 +4,13 @@
 // board note or a task, each on an approval card. DI sizes; the board or ALCO decides.
 import { z } from 'zod';
 import type { Block, ListBlock } from '@dinext/block-schemas';
-import { assetRoom, capitalOptions, CoreError, holdingGrowthPct, lossesToCross, NET_WORTH_FLOORS, OPTION_SIZES, periodBridge, projectNetWorth, ratioBridge, recentPace, shortDay, STRESS, stressPace, type CapitalOption, type CapitalQuarter, type NetWorthService, type Projected, type RateCut, type RateShock, type Stress, type TaskService } from '@dinext/di-core';
+import { assetRoom, capitalOptions, CoreError, holdingGrowthPct, lossesToCross, NET_WORTH_FLOORS, OPTION_SIZES, periodBridge, projectNetWorth, ratioBridge, recentPace, shortDay, STRESS, stressPace, type CapitalOption, type CapitalQuarter, type NetWorthDrillService, type NetWorthService, type Projected, type RateCut, type RateShock, type Stress, type TaskService } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec, type ModuleView } from './moduleAgent.ts';
-import { BRIEF, DONE, EARNED, GREW, limitIn, NET_WORTH_EXACT, NET_WORTH_REQUEST, NOTE, OPTIONS, OUTLOOK, SEND, SOURCES, stressIn, TARGET, TREND, type Limit } from './netWorthAsks.ts';
+import { AGENDA, BRIEF, DONE, EARNED, FLOOR, GREW, GROWTH_TARGET, limitIn, moveIn, NET_WORTH_EXACT, NET_WORTH_REQUEST, NOTE, OPTIONS, OUTLOOK, REPRICE, REVIEW, SEND, sizesIn, stressIn, TARGET, TREND, whyIn, type Limit } from './netWorthAsks.ts';
+import { bp, capital1, gap, money, p2, signed, type NwKit, type Scorecard } from './netWorthKit.ts';
+import { moveFrom, whatIfTools, type WhatIfDeps } from './netWorthWhatIf.ts';
+import { whyTools } from './netWorthWhy.ts';
 
 export { NET_WORTH_REQUEST };
 
@@ -20,18 +23,9 @@ const THIN_PLAN_MARGIN = 0.25;
 /** The rate moves DI's rate model runs month by month, which a stress can draw on. */
 const RATE_MOVES = [-200, -100, 100, 200, 300];
 
-const money = (n: number) => {
-  const a = Math.abs(n);
-  const s = a >= 1e9 ? `$${(a / 1e9).toFixed(2)}B` : a >= 1e6 ? `$${(a / 1e6).toFixed(a >= 1e8 ? 1 : 2)}M` : `$${Math.round(a / 1e3).toLocaleString('en-US')}K`;
-  return n < 0 ? `−${s}` : s;
-};
-const signed = (n: number) => `${n >= 0 ? '+' : ''}${money(n)}`;
-const bp = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)} bp`;
-const p2 = (n: number) => `${n.toFixed(2)}%`;
 const times = (n: number) => `${n >= 0 ? 'grew' : 'shrank'} ${Math.abs(n).toFixed(1)}%`;
 
 const worth = (o: CapitalOption) => `${money(o.dollars)} ${o.unit}`;
-const capital1 = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
 /** The peer group and quarter a median stands for, from where it was loaded. */
 const peerGroup = (source: string) => source.replace(/^Peer median:\s*/i, '').replace(/ \(illustrative\)$/i, ', illustrative');
 const askOption = (o: CapitalOption) => `Put “${o.name}” on the ALCO agenda`;
@@ -44,8 +38,6 @@ const stressWords = (s: Stress) => [s.lossesUpPct ? dearer(s.lossesUpPct) : '', 
 const times10 = (pct: number) => `${(1 + pct / 100).toFixed(1)} times`;
 /** How much dearer losses would have to be to take the ratio under plan, naming the rate move held. */
 const breaking = (b: { breaks: number | null; stress: Stress }) => (b.breaks === null ? '' : ` ${b.stress.ratesBp ? `With rates ${b.stress.ratesBp > 0 ? 'up' : 'down'} ${Math.abs(b.stress.ratesBp)} bp, it` : 'It'} takes losses of ${times10(b.breaks)} the last year’s to go under plan within eight quarters.`);
-/** "8 bp above", "32 bp below": where a ratio stands against a mark. */
-const gap = (ratio: number, mark: number) => `${Math.round(Math.abs(ratio - mark) * 100)} bp ${ratio >= mark ? 'above' : 'below'}`;
 /** What a stressed path does, in words, and why: the ratio rises only while net worth outgrows assets. */
 const course = (now: number, hard: Projected[], base: Projected[]) => {
   const [year, end] = [hard[3]!.ratio, hard[7]!.ratio];
@@ -108,6 +100,11 @@ export interface NetWorthDeps {
   rateShock?: (bp: number) => Promise<RateShock | null>;
   /** The work day. */
   today: () => string;
+  /** The account, loan and ledger detail behind the ratio; without it the follow-ups say so. */
+  drill?: NetWorthDrillService;
+  scorecard?: Scorecard;
+  depositMoves?: WhatIfDeps['depositMoves'];
+  budgetLines?: WhatIfDeps['budgetLines'];
 }
 
 export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
@@ -261,22 +258,15 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
 
   /** What DI can't work out yet, said plainly, with what it can show instead. */
   const limit = async (topic: Limit): Promise<ModuleView> => {
-    const { q, now } = await load();
+    const { now } = await load();
     const above = `We are at ${p2(now.ratio)} (${now.label}), ${bp(Math.round((now.ratio - NET_WORTH_FLOORS.wellCapitalized) * 100)).replace('+', '')} above the 7% well-capitalized line`;
-    const repay = (await options(q)).find((o) => o.key === 'borrowings');
     const said: Record<Limit, { text: string; ask: string[] }> = {
-      loan_sale: { text: `**DI doesn’t size a loan sale yet.** What it does to the ratio depends on the cash. If it is kept, total assets don’t shrink; if it repays borrowings or lets deposits go, they do, and the ratio rises. A loss on the sale lowers it, and DI has no buyer’s price.${repay ? ` What it can size today is repaying borrowings from cash: ${bp(repay.bp)} a year ahead.` : ''}`, ask: ['How can we improve our net worth ratio?', 'Where is our net worth ratio heading?'] },
       below_7: { text: `**DI doesn’t work out the steps required below 7%.** NCUA’s prompt corrective action rules (12 CFR 702) set them, and compliance or counsel should confirm what applies. ${above}: with net worth unchanged, total assets would have to grow ${money(assetRoom(now, NET_WORTH_FLOORS.wellCapitalized))} to reach it.`, ask: ['How far is our net worth ratio from the thresholds?', 'What happens to our net worth ratio under a stress case?'] },
       sub_debt: { text: `**DI doesn’t assess subordinated debt.** Whether it would count toward capital depends on the credit union’s designation and the terms of the debt, which DI doesn’t hold or rule on: ask counsel. ${above}.`, ask: ['How can we improve our net worth ratio?', 'How far is our net worth ratio from the thresholds?'] },
-      deposit_stay: { text: '**DI can’t yet say whether new deposits will stay.** It doesn’t tell seasonal or one-time money from the rest. It can show what grew, by product and branch.', ask: [`What grew our total assets in ${now.label}?`] },
-      depositors: { text: '**DI doesn’t show how concentrated a credit union’s deposits are yet,** so it can’t say how much sits with large depositors or public units. It can show growth by product and branch.', ask: [`What grew our total assets in ${now.label}?`] },
       one_time: { text: '**DI doesn’t separate one-time items from the run rate yet.** Securities losses, settlements, merger costs and special dividends aren’t marked as such. It can show each earnings line against the quarter before.', ask: [`What earned our net worth in ${now.label}?`] },
-      discretionary: { text: '**DI doesn’t mark which spending is discretionary:** that is management’s call. It can show operating expense against budget, account by account.', ask: ['Are operating expenses over budget, and which expense lines caused it?'] },
-      underwriting: { text: '**DI doesn’t judge underwriting policy.** It can show where losses and late loans are, so the people who own the policy can.', ask: ['Did the provision for credit losses jump, and which loan portfolio caused it?', 'Show delinquency 60+ by branch'] },
     };
     // An answer that gives no figure names no source.
-    const figures = topic === 'loan_sale' || topic === 'below_7' || topic === 'sub_debt';
-    return { text: said[topic].text, suggestions: said[topic].ask, ...(figures ? {} : { sources: [] }) };
+    return { text: said[topic].text, suggestions: said[topic].ask, ...(topic === 'one_time' ? { sources: [] } : {}) };
   };
 
   const spec: ModuleSpec = {
@@ -294,7 +284,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
 - nw_brief (quarters 4 when asked to project the next four): the whole question at once: how much of a change came from growth and how much from earnings, the earnings line by line, the trend, eight quarters ahead with a stress case, and what DI recommends. Use it when more than one of those is asked, or a recommendation.
 - nw_drivers: what moved the ratio, quarter by quarter, earnings against asset growth. "Why is it trending lower?"
 - nw_earnings (quarter, such as "Q3 2026"): what earned the net worth, line by line against the quarter before.
-- nw_assets (quarter, sources): what grew total assets and what funded them; sources when asked where deposit growth came from.
+- nw_assets (quarter): what grew total assets and what funded them.
 - nw_trend (asked_quarters): the filed ratio on one chart.
 - nw_outlook (asset_growth_pct, roa_pct, losses_up_pct, rates_bp, all optional; of: shares, deposits or assets, the word the question used for what grows): where the ratio is heading over eight quarters, a what-if, and a stress case (losses_up_pct 100 and rates_bp 200 unless the question gives others).
 - nw_target (lines, peer_trend): the ratio against the board's plan, peers and NCUA's lines.
@@ -302,7 +292,11 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
 - nw_send (option: rates, borrowings, losses, expense or growth): put an option on the ALCO agenda. Returns approval_required.
 - nw_note (committee): draft a note to the board, and to the supervisory committee when named. Returns approval_required.
 - nw_actions: what has been put in hand.
-- nw_limits (topic): a loan sale, steps below 7%, subordinated debt, whether deposits will stay, deposit concentration, one-time items, discretionary spending or underwriting policy: DI says it can't yet, and what it can show. Never answer one of these with another tool.
+- nw_deposits (focus: concentration): where deposit growth came from, and large depositors. nw_stay: will it stay. nw_parked: money in cash and investments and what it earns. nw_plan: growth against budget and capital.
+- nw_losses (focus: underwriting): losses by portfolio. nw_fees: non-interest income. nw_spending: discretionary spending. nw_review (portfolio): ask lending leadership to review underwriting.
+- nw_whatif (move: certificates, runoff, loan_sale, loan_rates; cut_bp, leave_pct, amount, price, raise_bp): size a move. nw_agenda puts one on the ALCO agenda. nw_reprice: repricing loans and deposits. nw_growth: the growth target.
+- nw_floor (value): record the board's own floor, only when the person gives the number.
+- nw_limits (topic): steps below 7%, subordinated debt, one-time items: DI says it can't, and what it can show. Never answer one of these with another tool.
 Projections and option sizes are DI's estimates, not forecasts or advice.`,
     plan: (t) => {
       const quarter = /\bQ([1-4]) (20\d{2})\b/i.exec(t);
@@ -312,16 +306,35 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
         const said = m[1]!.toLowerCase();
         return { tool: 'nw_send', args: { option: /rate special|growth/.test(said) ? 'growth' : /rates/.test(said) ? 'rates' : /borrow/.test(said) ? 'borrowings' : /loss/.test(said) ? 'losses' : 'expense' } };
       }
+      const agenda = AGENDA.exec(t);
+      if (agenda) {
+        const m = moveFrom(agenda[1]!);
+        return m ? { tool: 'nw_agenda', args: m } : { say: 'I couldn’t read that what-if. Size it again, then add it to the ALCO agenda.' };
+      }
       if (DONE.test(t)) return { tool: 'nw_actions', args: {} };
       if (NOTE.test(t)) return { tool: 'nw_note', args: /supervisory committee/i.test(t) ? { committee: true } : {} };
       const lower = /\b(?:lower|fall\w*|fell|drop\w*|declin\w*|slipp?\w*|down|trending down)\b/i.test(t) ? { expects: 'lower' as const } : {};
       const stress = stressIn(t, STRESS);
       const stressArgs = stress ? { losses_up_pct: stress.lossesUpPct, rates_bp: stress.ratesBp } : {};
-      if (SOURCES.test(t)) return { tool: 'nw_assets', args: { ...asked, sources: true } };
-      // One-line requests for the lot come before any single thing DI can't do within them.
-      const whole = BRIEF.test(t) && /\bline[- ]by[- ]line\b/i.test(t);
-      const topic = whole ? null : limitIn(t);
-      if (topic) return { tool: 'nw_limits', args: { topic } };
+      if (FLOOR.test(t)) {
+        const value = /\b(\d{1,2}(?:\.\d+)?)\s*%/.exec(t)?.[1];
+        return value ? { tool: 'nw_floor', args: { value: Number(value) } } : { say: 'What floor did the board adopt? For example: “Set the board’s net worth floor to 9.5%”.' };
+      }
+      const review = REVIEW.exec(t);
+      if (review) return { tool: 'nw_review', args: { portfolio: review[1]!.trim() } };
+      // A one-line request for the lot comes before any single question within it.
+      if (!(BRIEF.test(t) && /\bline[- ]by[- ]line\b/i.test(t))) {
+        if (REPRICE.test(t)) return { tool: 'nw_reprice', args: {} };
+        if (GROWTH_TARGET.test(t)) return { tool: 'nw_growth', args: {} };
+        const move = moveIn(t);
+        if (move) return { tool: 'nw_whatif', args: { move, ...sizesIn(move, t) } };
+        const why = whyIn(t);
+        if (why === 'sources' || why === 'concentration') return { tool: 'nw_deposits', args: why === 'concentration' ? { focus: why } : {} };
+        if (why === 'losses' || why === 'underwriting') return { tool: 'nw_losses', args: why === 'underwriting' ? { focus: why } : {} };
+        if (why) return { tool: `nw_${why}`, args: {} };
+        const topic = limitIn(t);
+        if (topic) return { tool: 'nw_limits', args: { topic } };
+      }
       if (BRIEF.test(t)) return { tool: 'nw_brief', args: { ...lower, ...(/\bnext (?:four|4) quarters\b/i.test(t) ? { quarters: 4 as const } : {}), ...stressArgs } };
       if (OPTIONS.test(t)) return { tool: 'nw_options', args: {} };
       if (OUTLOOK.test(t)) {
@@ -385,7 +398,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
             history,
             outlook,
             `**DI’s recommendation:** ${say.text} ALCO and the board decide.`,
-            `**Not covered:** one-time items, whether new deposits will stay, and how peers are trending (DI has one peer median${bench.peer ? `, ${p2(bench.peer.value)}` : ''}). Projections and option sizes are DI’s estimates.`,
+            `**Not covered:** one-time items, and how peers are trending (DI has one peer median${bench.peer ? `, ${p2(bench.peer.value)}` : ''}). Projections and option sizes are DI’s estimates.`,
           ].join('\n\n');
           return {
             text,
@@ -413,8 +426,8 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       },
       {
         name: 'nw_limits',
-        description: 'For a question DI can’t work out yet (a loan sale, steps below 7%, subordinated debt, whether deposits will stay, deposit concentration, one-time items, discretionary spending, underwriting policy): says so, and what it can show.',
-        input: z.object({ topic: z.enum(['loan_sale', 'below_7', 'sub_debt', 'deposit_stay', 'depositors', 'one_time', 'discretionary', 'underwriting']) }).strict(),
+        description: 'For a question DI can’t work out (steps below 7%, subordinated debt, one-time items): says so, and what it can show.',
+        input: z.object({ topic: z.enum(['below_7', 'sub_debt', 'one_time']) }).strict(),
         run: async (a: { topic: Limit }, ctx) => {
           guard(ctx);
           return limit(a.topic);
@@ -466,8 +479,8 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       {
         name: 'nw_assets',
         description: 'What grew total assets in a quarter and what funded them: loans, investments and cash; shares, borrowings and net worth; and which share products and branches grew.',
-        input: z.object({ quarter: z.string().max(8).optional(), sources: z.boolean().optional().describe('Set when asked where deposit growth came from.') }).strict(),
-        run: async (a: { quarter?: string; sources?: boolean }, ctx) => {
+        input: z.object({ quarter: z.string().max(8).optional() }).strict(),
+        run: async (a: { quarter?: string }, ctx) => {
           guard(ctx);
           const { q } = await load();
           const { now, before } = pick(q, a.quarter);
@@ -496,7 +509,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const cost = ratioBridge(before, now).fromAssets;
           const soWhat = diff > 0 && rise.now > rise.was ? ` The largest rise was in ${rise.item.toLowerCase()} (${signed(rise.now - rise.was)})${cost < 0 ? `, and asset growth took ${Math.abs(cost)} bp off the ratio` : ''}.` : '';
           return {
-            text: `${a.sources ? 'DI doesn’t yet show whether deposit growth came from a promotion, a large depositor or a public unit; by product and branch it can. ' : ''}**Total assets ${diff >= 0 ? 'grew' : 'shrank'} ${money(Math.abs(diff))} (${((Math.abs(diff) / before.assets) * 100).toFixed(1)}%) in ${now.label}**: ${moves}. On the funding side, member shares moved ${signed(now.shares - before.shares)} and borrowings ${signed(now.borrowings - before.borrowings)}.${top && top.now > top.was ? ` ${top.name} grew most among share products (${signed(top.now - top.was)})` : ''}${branch && branch.now > branch.was ? `${top && top.now > top.was ? ', and' : ''} ${branch.name} among branches (${signed(branch.now - branch.was)})` : ''}${(top && top.now > top.was) || (branch && branch.now > branch.was) ? '.' : ''}${soWhat}`,
+            text: `**Total assets ${diff >= 0 ? 'grew' : 'shrank'} ${money(Math.abs(diff))} (${((Math.abs(diff) / before.assets) * 100).toFixed(1)}%) in ${now.label}**: ${moves}. On the funding side, member shares moved ${signed(now.shares - before.shares)} and borrowings ${signed(now.borrowings - before.borrowings)}.${top && top.now > top.was ? ` ${top.name} grew most among share products (${signed(top.now - top.was)})` : ''}${branch && branch.now > branch.was ? `${top && top.now > top.was ? ', and' : ''} ${branch.name} among branches (${signed(branch.now - branch.was)})` : ''}${(top && top.now > top.was) || (branch && branch.now > branch.was) ? '.' : ''}${soWhat}`,
             blocks,
             suggestions: [`What earned our net worth in ${now.label}?`, 'Where is our net worth ratio heading?'],
           };
@@ -560,7 +573,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
         run: async (a: { lines?: boolean; peer_trend?: boolean }, ctx) => {
           guard(ctx);
           const { now, bench } = await load();
-          const elected = await deps.capital.cculrElected();
+          const [elected, floor] = await Promise.all([deps.capital.cculrElected(), deps.capital.boardFloor()]);
           if (a.peer_trend) {
             const peer = bench.peer;
             return {
@@ -570,7 +583,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
               suggestions: ['How far is our net worth ratio from the thresholds?', 'What moved our net worth ratio?'],
             };
           }
-          const marks = [bench.plan ? { name: 'Board plan, 2026', value: bench.plan.value, source: bench.plan.source } : null, bench.peer ? { name: 'Peer median', value: bench.peer.value, source: bench.peer.source } : null, { name: 'CCULR minimum', value: NET_WORTH_FLOORS.cculr, source: 'NCUA, 12 CFR 702' }, { name: 'Well capitalized', value: NET_WORTH_FLOORS.wellCapitalized, source: 'NCUA, 12 CFR 702.102' }].filter((x) => x !== null);
+          const marks = [floor ? { name: 'Board floor', value: floor.value, source: `${floor.note ?? 'Recorded in DI'}${floor.by ? `, by ${floor.by}` : ''}` } : null, bench.plan ? { name: 'Board plan, 2026', value: bench.plan.value, source: bench.plan.source } : null, bench.peer ? { name: 'Peer median', value: bench.peer.value, source: bench.peer.source } : null, { name: 'CCULR minimum', value: NET_WORTH_FLOORS.cculr, source: 'NCUA, 12 CFR 702' }, { name: 'Well capitalized', value: NET_WORTH_FLOORS.wellCapitalized, source: 'NCUA, 12 CFR 702.102' }].filter((x) => x !== null);
           // Asked about the lines, NCUA's come first.
           if (a.lines) marks.sort((x, y) => x.value - y.value);
           const table = tableOf(`The ratio at ${now.label} against its marks`, ctx.runId, 'networth.target', [{ field: 'mark', headerName: 'Mark', type: 'text' }, { field: 'value', headerName: 'At', type: 'percent' }, { field: 'gap', headerName: 'We are', type: 'text' }, { field: 'room', headerName: 'Room in assets', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }], marks.map((m) => ({ mark: m.name, value: m.value, gap: bp(Math.round((now.ratio - m.value) * 100)), room: now.ratio >= m.value ? `${signed(assetRoom(now, m.value))}` : 'Already below', source: m.source })));
@@ -580,11 +593,11 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const text = a.lines
             ? [
               `**${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized).replace(/^./, (c) => c.toUpperCase())} NCUA’s 7% well-capitalized line**, at ${p2(now.ratio)} in ${now.label}.`,
-              `**Board floor:** no separate board floor on file${plan !== undefined ? `; against the ${p2(plan)} plan it is ${gap(now.ratio, plan)}` : ''}.`,
+              floor ? `**Board floor:** ${p2(floor.value)}; the ratio is ${gap(now.ratio, floor.value)} it${plan !== undefined ? `, and ${gap(now.ratio, plan)} the ${p2(plan)} plan` : ''}.` : `**Board floor:** no separate board floor on file${plan !== undefined ? `; against the ${p2(plan)} plan it is ${gap(now.ratio, plan)}` : ''}.`,
               `**Risk-based capital:** ${elected ? `not filed, as the 5300 shows the CCULR elected; it is ${cculr}` : `DI doesn’t calculate it; it is ${cculr}`}.`,
               `${bench.peer ? `It is ${gap(now.ratio, bench.peer.value)} the ${p2(bench.peer.value)} peer median.` : ''}${under}`.trim(),
             ].filter(Boolean).join('\n\n')
-            : `**${p2(now.ratio)} at ${now.label}**: ${standing(now.ratio, plan, bench.peer?.value)}. It is ${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized)} NCUA’s 7% well-capitalized line and ${cculr}.${under}`;
+            : `**${p2(now.ratio)} at ${now.label}**: ${standing(now.ratio, plan, bench.peer?.value)}. It is ${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized)} NCUA’s 7% well-capitalized line and ${cculr}.${floor ? ` It is ${gap(now.ratio, floor.value)} the board’s ${p2(floor.value)} floor.` : ''}${under}`;
           return {
             text,
             blocks: [table],
@@ -644,7 +657,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const thin = plan !== undefined && now.ratio >= plan && now.ratio - plan < THIN_PLAN_MARGIN;
           const words = [
             `At ${now.label}: ${p2(now.ratio)}, ${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized)} the 7% well-capitalized line.`,
-            `${b.change >= 0 ? 'Up' : 'Down'} ${Math.abs(b.change)} bp since ${q[0]!.label}: ${tied ? 'earnings' : 'net worth growth'} ${b.fromNetWorth >= 0 ? 'added' : 'took away'} ${Math.abs(b.fromNetWorth)}, asset growth ${b.fromAssets <= 0 ? 'took away' : 'added'} ${Math.abs(b.fromAssets)}.`,
+            `${b.change >= 0 ? 'Up' : 'Down'} ${Math.abs(b.change)} bp since ${q[0]!.label}: ${tied ? 'earnings' : 'net worth growth'} ${b.fromNetWorth >= 0 ? 'added' : 'took away'} ${Math.abs(b.fromNetWorth)} bp, asset growth ${b.fromAssets <= 0 ? 'took away' : 'added'} ${Math.abs(b.fromAssets)} bp.`,
             [plan !== undefined ? `${gap(now.ratio, plan)} the ${p2(plan)} plan${thin ? ', a thin margin' : ''}` : '', bench.peer ? `${gap(now.ratio, bench.peer.value)} the ${p2(bench.peer.value)} peer median` : ''].filter(Boolean).join('; ').concat('.'),
             base && hard ? `By ${base[7]!.label}: ${p2(base[7]!.ratio)} at recent pace, ${p2(hard.path[7]!.ratio)} if ${hard.words.replace('loan losses', 'losses')}.` : '',
             say ? `DI’s recommendation: ${say.short}.` : '',
@@ -676,5 +689,17 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       },
     ],
   };
+  const kit: NwKit = {
+    guard,
+    load: async () => {
+      const { pace, ...loaded } = await load();
+      if (!pace) throw new CoreError('NOT_FOUND', 'DI needs a year’s income figures for this.');
+      return { ...loaded, pace };
+    },
+    table: tableOf,
+    apply: applyTask,
+    task: (p, say) => task({ owner: p.owner, title: p.title, notes: p.notes, due: inDays(p.dueInDays) }, say),
+  };
+  spec.tools.push(...whyTools(deps, kit), ...whatIfTools(deps, kit));
   return spec;
 }

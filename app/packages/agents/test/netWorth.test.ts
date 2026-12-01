@@ -2,10 +2,13 @@
 // and every move handed to people for approval.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
-import { AlcoService, capitalOptions, depositRateMoves, holdingGrowthPct, IrrService, lossesToCross, NetWorthService, projectNetWorth, ratioBridge, recentPace, stressPace, TaskService, type CapitalQuarter } from '@dinext/di-core';
+import { AlcoService, BudgetService, capitalOptions, depositRateMoves, holdingGrowthPct, IrrService, NetWorthDrillService, lossesToCross, NetWorthService, projectNetWorth, ratioBridge, recentPace, stressPace, TaskService, type CapitalQuarter } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { netWorthModule, netWorthWatch, NET_WORTH_REQUEST, scenarioIn, type NetWorthDeps } from '../src/netWorth.ts';
 import { stressIn } from '../src/netWorthAsks.ts';
+import { moveName } from '../src/netWorthWhatIf.ts';
+import { boardScorecard } from '../src/scorecard.ts';
+import { SemanticService } from '@dinext/semantic';
 import { tiedNetWorth } from '../../tenant-db/src/capitalTie.ts';
 
 const spec = netWorthModule({} as NetWorthDeps);
@@ -52,8 +55,8 @@ describe('asking about the net worth ratio', () => {
       ['Show me how much of the drop in our net worth ratio came from growth and how much from earnings. Explain the earnings part line by line, show the trend for the last two years, project the next four quarters, and tell me what you recommend.', 'nw_brief', { expects: 'lower', quarters: 4 }],
       ['Brief me on our net worth ratio', 'nw_brief', {}],
       ['How much of the change in our net worth ratio came from growth and how much from earnings?', 'nw_drivers', {}],
-      ['Where did our deposit growth come from this quarter: core shares or certificates, a promotion, large depositors or public units?', 'nw_assets', { sources: true }],
-      ['Will the new deposits stay, or is some of it seasonal or one-time money?', 'nw_limits', { topic: 'deposit_stay' }],
+      ['Where did our deposit growth come from this quarter: core shares or certificates, a promotion, large depositors or public units?', 'nw_deposits', {}],
+      ['Will the new deposits stay, or is some of it seasonal or one-time money?', 'nw_stay', {}],
       ['Were there any one-time items in our earnings, like securities losses, a legal settlement, merger costs or a special dividend?', 'nw_limits', { topic: 'one_time' }],
       ['Show our net worth ratio for the last 12 quarters on one chart', 'nw_trend', { asked_quarters: 12 }],
       ['How far is our net worth ratio from 7%, the board floor and the risk-based capital requirement?', 'nw_target', { lines: true }],
@@ -64,11 +67,26 @@ describe('asking about the net worth ratio', () => {
       ['Project our net worth ratio over the next eight quarters', 'nw_outlook', {}],
       ['How do we compare with peers on net worth, and are they seeing the same pattern?', 'nw_target', { peer_trend: true }],
       ['Is subordinated debt an option for us?', 'nw_limits', { topic: 'sub_debt' }],
-      ['What would selling $50 million of loans do to our net worth ratio?', 'nw_limits', { topic: 'loan_sale' }],
+      ['What would selling $50 million of loans do to our net worth ratio?', 'nw_whatif', { move: 'loan_sale', amount: 50e6 }],
       ['What would we have to do if our net worth ratio fell below 7%?', 'nw_limits', { topic: 'below_7' }],
-      ['Where can we defer or cut discretionary spending?', 'nw_limits', { topic: 'discretionary' }],
-      ['How concentrated are our deposits in large depositors?', 'nw_limits', { topic: 'depositors' }],
-      ['Should we tighten underwriting on the portfolio causing the losses?', 'nw_limits', { topic: 'underwriting' }],
+      ['Where can we defer or cut discretionary spending?', 'nw_spending', {}],
+      ['How concentrated are our deposits in large depositors?', 'nw_deposits', { focus: 'concentration' }],
+      ['Should we tighten underwriting on the portfolio causing the losses?', 'nw_losses', { focus: 'underwriting' }],
+      ['How much of our asset growth is sitting in cash or low-yield investments, and what is it earning?', 'nw_parked', {}],
+      ['Is our asset and loan growth ahead of the budget and the capital plan?', 'nw_plan', {}],
+      ['Did the provision for credit losses jump, and which loan portfolio caused it?', 'nw_losses', {}],
+      ['Did non-interest income drop, and why?', 'nw_fees', {}],
+      ['Review fee income and non-interest income plans', 'nw_fees', {}],
+      ['Should we cut certificate rates to slow deposit growth?', 'nw_whatif', { move: 'certificates' }],
+      ['What would lowering certificate rates 50 bp do to our net worth ratio if 10% leaves?', 'nw_whatif', { move: 'certificates', cut_bp: 50, leave_pct: 10 }],
+      ['Should we let wholesale or high-cost deposits run off?', 'nw_whatif', { move: 'runoff' }],
+      ['Should we sell $75M of loans at 98?', 'nw_whatif', { move: 'loan_sale', amount: 75e6, price: 98 }],
+      ['What if we price new loans 50 bp higher?', 'nw_whatif', { move: 'loan_rates', raise_bp: 50 }],
+      ['How should we reprice loans and deposits to protect the margin?', 'nw_reprice', {}],
+      ['Should we lower the asset growth target in the budget?', 'nw_growth', {}],
+      ['Set the board’s net worth floor to 9.5%', 'nw_floor', { value: 9.5 }],
+      ['Ask for an underwriting review of auto, indirect loans', 'nw_review', { portfolio: 'auto, indirect' }],
+      ['Put the net worth what-if “sell $50.0M of loans at 98” on the ALCO agenda', 'nw_agenda', { move: 'loan_sale', amount: 50e6, price: 98 }],
       ['Brief the board and the supervisory committee on our net worth ratio', 'nw_note', { committee: true }],
       ['Draft a board note on our net worth ratio', 'nw_note', {}],
     ];
@@ -181,6 +199,13 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
         const r = (await new IrrService(pool).analysis()).ramps.find((x) => x.shockBp === bp && !x.ramp);
         return r ? { year1Pct: r.year1Pct, year2Pct: r.year2Pct } : null;
       },
+      drill: new NetWorthDrillService(pool),
+      scorecard: async () => (await boardScorecard(await SemanticService.create(pool, 'test_cu', 'credit_union'), pool, 'credit_union')).rows,
+      depositMoves: async () => {
+        const pr = await new AlcoService(pool, 'credit_union').pricing();
+        return pr ? depositRateMoves(pr).moves.filter((m) => m.cutBp > 0).map((m) => ({ category: m.category, cutBp: m.cutBp, niiGain: m.niiGain, breakEvenPct: m.breakEvenPct })) : [];
+      },
+      budgetLines: (year) => new BudgetService(pool).lines(year),
       today: () => '2026-10-26',
     };
   });
@@ -242,8 +267,8 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     expect((await run('nw_trend', { asked_quarters: 12 })).text).toMatch(/^\*\*DI has 5 quarters on file, not the 12 asked\.\*\*/);
     expect((await run('nw_target', { peer_trend: true })).text).toMatch(/^\*\*10\.58% against the 10\.90% peer median, 32 bp below\.\*\* .*Q2 2026.*ours is Q3 2026.*can’t say whether peers/);
     expect((await run('nw_target', { lines: true })).text).toMatch(/^\*\*358 bp above NCUA’s 7%[\s\S]*no separate board floor[\s\S]*CCULR elected/);
-    expect((await run('nw_assets', { sources: true })).text).toMatch(/^DI doesn’t yet show whether/);
-    for (const topic of ['loan_sale', 'below_7', 'sub_debt', 'deposit_stay', 'depositors', 'one_time', 'discretionary', 'underwriting']) {
+
+    for (const topic of ['below_7', 'sub_debt', 'one_time']) {
       const said = await run('nw_limits', { topic });
       expect(said.text, topic).toMatch(/^\*\*DI (?:doesn’t|can’t)/);
       expect(said.text, topic).not.toMatch(/NaN|undefined|Infinity/);
@@ -251,9 +276,48 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     const note = (await run('nw_note', { committee: true })) as unknown as { change: { summary: string; apply: { notes: string } } };
     expect(note.change.summary).toContain('board and supervisory committee');
     expect(note.change.apply.notes).toContain('DI’s recommendation');
-    expect(note.change.apply.notes).toMatch(/358 bp above the 7% well-capitalized line.*earnings added 94, asset growth took away 38.*a thin margin/);
+    expect(note.change.apply.notes).toMatch(/358 bp above the 7% well-capitalized line.*earnings added 94 bp, asset growth took away 38 bp.*a thin margin/);
     // The saved task holds 500 characters: the whole note has to fit.
     expect(note.change.apply.notes.length).toBeLessThanOrEqual(500);
+  });
+
+  it('answers each follow-up from the accounts, loans and ledger', async () => {
+    const asks: [string, Record<string, unknown>, RegExp][] = [
+      ['nw_deposits', {}, /^\*\*Deposits grew \$[\d.]+M in Q3 2026: certificates \+\$[\d.]+M[\s\S]*more than \$250K[\s\S]*promotion or a public unit/],
+      ['nw_deposits', { focus: 'concentration' }, /^\*\*[\d,]+ members hold more than \$250K each/],
+      ['nw_stay', {}, /^\*\*Q3 2026’s \+\$[\d.]+M is (?:much like|more than|less than)[\s\S]*mature in Q4 2026/],
+      ['nw_parked', {}, /loans earned \d\.\d\d%, investments \d\.\d\d% and cash \d\.\d\d%/],
+      ['nw_plan', {}, /^\*\*Growth is not outrunning capital\.\*\*[\s\S]*share growth [\d.]+% against 4\.5% planned/],
+      ['nw_losses', {}, /^\*\*Credit loss expense was \$1\.72M in Q3 2026, up \$167K[\s\S]*lost the most: \$\d+K/],
+      ['nw_losses', { focus: 'underwriting' }, /^\*\*Whether to tighten underwriting is for its policy owners/],
+      ['nw_fees', {}, /^\*\*Non-interest income [\s\S]*budget[\s\S]*overdraft/],
+      ['nw_spending', {}, /^\*\*Discretionary spending is \$[\d.]+M[\s\S]*management’s call/],
+      ['nw_whatif', { move: 'certificates' }, /^\*\*Lowering certificate rates 25 bp[\s\S]*moves the ratio [+−]\d+ bp by Q3 2027/],
+      ['nw_whatif', { move: 'runoff' }, /^\*\*Letting \$25\.00M of certificates leave/],
+      ['nw_whatif', { move: 'loan_sale' }, /^\*\*Selling \$50\.00M of loans at 100 moves the ratio \+\d+ bp[\s\S]*kept as cash/],
+      ['nw_whatif', { move: 'loan_rates' }, /^\*\*Pricing new loans 25 bp higher/],
+      ['nw_reprice', {}, /^\*\*The largest repricing move/],
+      ['nw_growth', {}, /^\*\*Each point less asset growth adds about \d+ bp/],
+    ];
+    for (const [name, args, says] of asks) {
+      const shown = await run(name, args);
+      expect(shown.text, `${name} ${JSON.stringify(args)}`).toMatch(says);
+      expect(shown.text, name).not.toMatch(/NaN|undefined|Infinity/);
+      for (const b of shown.blocks ?? []) {
+        expect(blockSchema.safeParse(b).success, `${name} ${b.title}`).toBe(true);
+        expect(JSON.stringify(b.data), `${name} ${b.title}`).not.toMatch(/NaN|undefined|Infinity/);
+      }
+    }
+  });
+
+  it('prepares the follow-ups’ hand-offs for approval', async () => {
+    for (const args of [{ move: 'certificates', cut_bp: 25, leave_pct: 5 }, { move: 'runoff', amount: 25e6 }, { move: 'loan_sale', amount: 50e6, price: 98 }, { move: 'loan_rates', raise_bp: 25 }, { move: 'spending' }] as const) {
+      // The words on the card's button name the same move again.
+      expect(toolFor(`Put the net worth what-if “${moveName(args)}” on the ALCO agenda`)).toEqual({ tool: 'nw_agenda', args });
+      expect((await run('nw_agenda', args)).change?.summary).toMatch(/^Add to the ALCO agenda:/);
+    }
+    expect((await run('nw_review', { portfolio: 'auto, indirect' })).change?.summary).toBe('Ask lending leadership to review auto, indirect underwriting');
+    expect((await run('nw_floor', { value: 9.5 })).change?.summary).toBe('Record the board’s net worth floor: 9.50%');
   });
 
   it('prepares each option and the board note for approval, and refuses someone without the module', async () => {

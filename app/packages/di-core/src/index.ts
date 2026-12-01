@@ -99,4 +99,6 @@ export { SURVIVAL_FEATURES, SURVIVAL_LABELS, SurvivalModelService, fitCox, outlo
 export { ActivityService } from './activity.ts';
 export { AiBudgetStore, AiConnectionStore, ANTHROPIC_KEY, settingsKeyFrom, type AiConnectionStatus } from './aiSettings.ts';
 export { StuckService, OUTCOMES, DRAFT_NOTICE_FROM, NOTICE_DAYS, COUNTER_NOTICE_DAYS, UNFUNDED_AFTER, payrollOf, type Payroll, counterOptions, monthlyPayment, shortDay, type StuckApp, type StuckDetail, type StuckOutcome, type StuckReason, type StuckWho, type CounterOption, type CreditPolicy, type Card, type Evidence, type PullThrough } from './stuck.ts';
+export { NetWorthDrillService, LARGE_DEPOSITOR, quarterEndBefore, type LedgerLine, type Portfolio } from './netWorthDrill.ts';
+export { moveEffect, certificateMove, loanSale, loanRepricing, type MoveEffect } from './netWorthMoves.ts';
 export { NetWorthService, NET_WORTH_FLOORS, OPTION_SIZES, ratioBridge, periodBridge, recentPace, projectNetWorth, holdingGrowthPct, assetRoom, capitalOptions, quarterAfter, stressPace, lossesToCross, STRESS, type Pace, type Stress, type RateShock, type CapitalQuarter, type CapitalOption, type RateCut, type QuarterFlows, type Projected, type OptionKey } from './netWorth.ts';
