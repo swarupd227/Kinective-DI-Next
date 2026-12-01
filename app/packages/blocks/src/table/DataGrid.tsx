@@ -52,6 +52,9 @@ const WRAP_MAX_ROWS = 100;
 /** Rough width of one character of grid text, and a cell's side padding, to size columns. */
 const CHAR_PX = 8;
 const CELL_PADDING_PX = 34;
+/** The same for a row's action links, which are set smaller, and the space between two of them. */
+const ACTION_CHAR_PX = 7.5;
+const ACTION_GAP_PX = 12;
 /** Text this short stays on one line; longer text wraps at word breaks. */
 const SHORT_TEXT = 28;
 
@@ -113,6 +116,8 @@ export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', fi
   const { density, resolvedTheme } = usePreferences();
   const firstShown = columns.find((c) => !c.hidden)?.field;
   const anyActions = !!nav?.actions.some((a) => a?.length);
+  // The actions column asks only for the room its widest row of links needs, so short links don't push a table into scrolling sideways.
+  const actionsWidth = Math.min(180, Math.max(110, ...(nav?.actions ?? []).map((a) => Math.round((a ?? []).reduce((n, x) => n + x.label.length * ACTION_CHAR_PX, 0)) + Math.max(0, (a?.length ?? 0) - 1) * ACTION_GAP_PX + CELL_PADDING_PX)));
 
   const columnDefs = useMemo<ColDef[]>(
     () => [
@@ -155,10 +160,10 @@ export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', fi
         };
       }),
       ...(nav && anyActions
-        ? [{ colId: 'row_actions', headerName: 'Next step', sortable: false, resizable: true, minWidth: 180, flex: 2, wrapText: true, autoHeight: true, cellRenderer: ActionsCell, cellRendererParams: { nav } } satisfies ColDef]
+        ? [{ colId: 'row_actions', headerName: 'Next step', sortable: false, resizable: true, minWidth: actionsWidth, flex: 2, wrapText: true, autoHeight: true, cellRenderer: ActionsCell, cellRendererParams: { nav } } satisfies ColDef]
         : []),
     ],
-    [columns, rows, sort, filters, nav, firstShown, anyActions],
+    [columns, rows, sort, filters, nav, firstShown, anyActions, actionsWidth],
   );
 
   return (
