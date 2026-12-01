@@ -359,7 +359,7 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-STK-010', set: 'golden', persona: 'lender', q: 'Record application #2531: withdrawn', agent: 'Stuck Applications', contains: ['compliance confirms whether any notice'], approval: 'low' },
   { id: 'GQ-STK-011', set: 'golden', persona: 'lender', q: 'Draft the message for application #1769', agent: 'Stuck Applications', contains: ['secure upload link', 'DI sends nothing'], approval: 'low' },
   { id: 'GQ-STK-012', set: 'golden', persona: 'lender', q: 'Record application #1769: documents received', agent: 'Stuck Applications', contains: ['update the loan system'], approval: 'low' },
-  { id: 'GQ-STK-013', set: 'golden', persona: 'lender', q: 'Record application #2531: closed as incomplete', agent: 'Stuck Applications', contains: ['draft notice', 'Once you approve'], approval: 'low' },
+  { id: 'GQ-STK-013', set: 'golden', persona: 'lender', q: 'Record application #2531: closed as incomplete', agent: 'Stuck Applications', contains: ['draft closing letter', 'notice of what’s missing went first'], approval: 'low' },
   { id: 'PM-STK-001', set: 'permission', persona: 'msr', q: 'Why is application #1769 stuck?', refused: true, notContains: ['Valley Motors', 'Coastal Energy'], approval: 'none', ref: 'stuck applications are for loan officers and those who lead them' },
 
   // The Morning Briefing (Maria's write-up): a branch manager's morning, each part ending in a staff action.

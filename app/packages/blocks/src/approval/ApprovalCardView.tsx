@@ -183,7 +183,7 @@ export function ApprovalCardView({ block }: { block: ApprovalCardBlock }) {
           </div>
         ) : (
           <div className={styles.section}>
-            <h4 className={styles.sectionTitle}>What will change</h4>
+            <h4 className={styles.sectionTitle}>{resolved?.decision === 'expired' || (!resolved && expired) ? 'What would have changed' : 'What will change'}</h4>
             <Preview preview={d.preview} />
             <Affected affected={d.affected} />
           </div>

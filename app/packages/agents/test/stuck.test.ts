@@ -76,7 +76,8 @@ describe('wording and follow-ups', () => {
     const me = { userId: 'user:6101', name: 'Ana Ruiz' };
     expect(followUp('financed_elsewhere', app, me, '2026-10-26').due).toBe('2026-12-25');
     expect(followUp('not_reached', app, me, '2026-10-26').due).toBe('2026-10-28');
-    expect(followUp('incomplete', app, me, '2026-10-26')).toMatchObject({ due: '2026-11-17' });
+    expect(followUp('incomplete', app, me, '2026-10-26')).toMatchObject({ due: '2026-10-31' });
+    expect(followUp('incomplete', app, me, '2026-11-15')).toMatchObject({ due: '2026-11-17' });
     expect(followUp('withdrawn', app, me, '2026-10-26').title).toMatch(/withdrawal letter/);
     expect(followUp('counter_accepted', app, me, '2026-10-26').owner.userId).toBe('team:underwriting');
   });
@@ -339,7 +340,11 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     expect(withdrawn.change.apply.next.notes).toMatch(/^Withdrawal of application \(draft for compliance review/);
     expect(withdrawn.change.text).toContain('Once you approve, DI records it');
     const lapsed = await run('stk_outcome', { application_id: 2531, outcome: 'incomplete' });
-    expect(lapsed.change.apply.next.notes).toMatch(/Notice of incomplete application[\s\S]*Date: \[add when sent\][\s\S]*confirm it in our app[\s\S]*Harborview Federal Credit Union$/);
+    expect(lapsed.change.apply.next.notes).toMatch(/^Closing of incomplete application \(draft for compliance review[\s\S]*We’ve closed your application[\s\S]*didn’t receive confirmation of your current address[\s\S]*Harborview Federal Credit Union$/);
+    expect(lapsed.change.apply.next.notes).not.toMatch(/within 14 days|please/i);
+    // The notice of what's missing still asks, and offers the app.
+    const notice = await run('stk_draft', { application_id: 2531, kind: 'notice' });
+    expect((notice.change.apply as unknown as { notes: string }).notes).toMatch(/Date: \[add when sent\][\s\S]*confirm it in our app[\s\S]*within 14 days/);
     for (const out of [withdrawn, lapsed]) {
       expect(out.change.apply.next.notes.length).toBeLessThanOrEqual(500);
       expect(out.change.blocks).toHaveLength(1);

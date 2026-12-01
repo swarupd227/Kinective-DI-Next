@@ -180,13 +180,15 @@ export function advice(a: StuckDetail) {
 }
 
 /** Wording a staff member can use. It never mentions what DI inferred (a dealer, an inquiry, a payment). */
-export function draft(kind: 'script' | 'message' | 'notice' | 'withdrawal', a: StuckDetail, officer: string, institution: string) {
+export function draft(kind: 'script' | 'message' | 'notice' | 'withdrawal' | 'closing', a: StuckDetail, officer: string, institution: string) {
   const who = first(a.name);
   const loan = product(a.product);
   const payment = a.rate && a.term ? ` The approved rate is ${a.rate}% for ${a.term} months, about ${usd(monthlyPayment(a.amount, a.rate, a.term))} a month.` : '';
   if (kind === 'withdrawal') return `Withdrawal of application (draft for compliance review, not sent)\n\nDate: [add when sent]\n\nDear ${a.name},\n\nOur records show your application of ${shortDay(a.applied)} for a ${usd(a.amount)} ${loan} as withdrawn. If that isn’t right, or you’d like to apply again, please contact us.\n\n${institution}`;
+  const needed = a.hold ? a.hold.label.replace(/ (?:hasn’t|isn’t) .*$| is outstanding$/, '').toLowerCase() : 'the information listed in our earlier request';
+  // A closing letter says what never arrived; it asks for nothing on a file that is closed.
+  if (kind === 'closing') return `Closing of incomplete application (draft for compliance review, not sent)\n\nDate: [add when sent]\n\nDear ${a.name},\n\nWe’ve closed your application of ${shortDay(a.applied)} for a ${usd(a.amount)} ${loan} because we didn’t receive ${a.reason === 'identity' ? 'confirmation of your current address' : needed}. You’re welcome to apply again.\n\n${institution}`;
   if (kind === 'notice') {
-    const needed = a.hold ? a.hold.label.replace(/ (?:hasn’t|isn’t) .*$| is outstanding$/, '').toLowerCase() : 'the information listed in our earlier request';
     const them = / and |s$/.test(needed) ? 'them' : 'it';
     const ask = a.reason === 'identity'
       ? 'To continue we need to confirm your current address.\n\nPlease confirm it in our app, or send proof of it with a photo ID, within 14 days of the date of this notice. If we don’t hear from you, we can’t consider your application further.'
@@ -245,7 +247,8 @@ export function followUp(outcome: StuckOutcome, a: Pick<StuckDetail, 'applicatio
   if (outcome === 'counter_accepted') return { owner: UNDERWRITING, due: today, title: `Update #${id} (${a.name}) to the accepted counteroffer`, notes: `${a.name} accepted the counteroffer. Update the application in the loan system.` };
   if (outcome === 'not_reached') return { owner: me, due: addDays(today, 2), title: `Try ${a.name} again about #${id}`, notes: 'Not reached. Call once more and send a secure message.' };
   if (outcome === 'financed_elsewhere') return { owner: me, due: addDays(today, 60), title: `Review ${a.name}’s rate for a refinance`, notes: `#${id} was financed elsewhere. Dealer rates are often higher than ours: check theirs and offer a refinance if it saves them money.` };
-  if (outcome === 'incomplete') return { owner: me, due: a.notice ? a.notice.due : addDays(today, 5), title: `Review the notice of incompleteness for #${id} (${a.name})`, notes: 'Closed as incomplete. Send the notice after compliance review.' };
+  // Never later than the notice date, in case the notice of what's missing hasn't gone.
+  if (outcome === 'incomplete') return { owner: me, due: a.notice && a.notice.due < addDays(today, 5) ? a.notice.due : addDays(today, 5), title: `Review the closing letter for #${id} (${a.name})`, notes: 'Closed as incomplete. Compliance confirms the notice of what’s missing went first.' };
   return { owner: me, due: addDays(today, 5), title: `Review the withdrawal letter for #${id} (${a.name})`, notes: 'Withdrawn. Compliance confirms whether any notice is needed.' };
 }
 
@@ -490,12 +493,12 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const ends = a.outcome === 'financed_elsewhere' || a.outcome === 'withdrawn' || a.outcome === 'incomplete';
           if (a.outcome === 'incomplete' && !d.notice) throw new CoreError('INVALID', `Application #${d.applicationId} isn’t incomplete, so it can’t be closed that way.`);
           // The letter each ending needs is drafted with the outcome, for compliance to review.
-          const letterWords = a.outcome === 'withdrawn' ? draft('withdrawal', d, ctx.user.name, deps.institution) : a.outcome === 'incomplete' ? draft('notice', d, ctx.user.name, deps.institution) : null;
+          const letterWords = a.outcome === 'withdrawn' ? draft('withdrawal', d, ctx.user.name, deps.institution) : a.outcome === 'incomplete' ? draft('closing', d, ctx.user.name, deps.institution) : null;
           if (letterWords) next.notes = letterWords;
-          const extra = a.outcome === 'withdrawn' ? ' The draft letter is below and goes in your task: compliance confirms whether any notice is also needed.' : a.outcome === 'incomplete' ? ' The draft notice is below and goes in your task, for compliance to review before it’s sent.' : a.outcome === 'counter_offered' ? ` The 90-day clock starts today: if it isn’t accepted by ${shortDay(addDays(deps.today(), COUNTER_NOTICE_DAYS))}, compliance confirms whether a notice is due.` : '';
+          const extra = a.outcome === 'withdrawn' ? ' The draft letter is below and goes in your task: compliance confirms whether any notice is also needed.' : a.outcome === 'incomplete' ? ' The draft closing letter is below and goes in your task. Before it’s sent, compliance confirms the notice of what’s missing went first; if it didn’t, Regulation B may need a different notice.' : a.outcome === 'counter_offered' ? ` The 90-day clock starts today: if it isn’t accepted by ${shortDay(addDays(deps.today(), COUNTER_NOTICE_DAYS))}, compliance confirms whether a notice is due.` : '';
           const before = d.outcomes[0] ? OUTCOME_WORDS[d.outcomes[0].outcome] : 'No outcome';
           const change = { summary: `Record #${d.applicationId}: ${word.toLowerCase()}`, changes: [{ label: `#${d.applicationId}, ${d.name}`, before, after: word }, { label: 'Follow-up', before: 'None', after: `${next.title}, ${shortDay(next.due)}${letterWords ? ' · draft below' : ''}` }], text: `I’ve prepared the outcome and its follow-up. Once you approve, DI records it; update the loan system as usual.${extra}${ends ? ' It then leaves your stuck list.' : ''}`, done: `Recorded “${word.toLowerCase()}” on #${d.applicationId} and set the follow-up for ${shortDay(next.due)}.`, risk: 'low' as const, apply: { record: { applicationId: d.applicationId, outcome: a.outcome, lenderType: a.lender_type ?? null, note: null }, next } };
-          const preview: Block[] = letterWords ? [{ id: newBlockId('stk'), type: 'text', version: '1.0.0', title: a.outcome === 'incomplete' ? 'Draft notice of what’s missing' : 'Draft withdrawal letter', provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: letterWords } }] : [];
+          const preview: Block[] = letterWords ? [{ id: newBlockId('stk'), type: 'text', version: '1.0.0', title: a.outcome === 'incomplete' ? 'Draft closing letter' : 'Draft withdrawal letter', provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: letterWords } }] : [];
           return { change: { ...change, blocks: preview } };
         },
         apply: async (p: { record: { applicationId: number; outcome: StuckOutcome; lenderType: string | null; note: string | null }; next: { owner: { userId: string; name: string }; title: string; notes: string; due: string } }, meta, ctx) => {
