@@ -4,6 +4,7 @@ import type { CatalogResult, SemanticQueryInput, SemanticService } from '@dinext
 import { buildBlock, formatMetric, noticeBlock } from './answer.ts';
 import { freshnessAnswer } from './analytics.ts';
 import { conceptLine, readConcepts } from './concepts.ts';
+import { notByBranch, scopeToBranches } from './pinnedBranch.ts';
 import type { RunSink } from './sink.ts';
 
 export const OFFLINE_AGENT = 'Analytics Q&A (offline)';
@@ -27,7 +28,7 @@ export function planOffline(question: string, catalog: CatalogResult, svc: Seman
   return { metrics: [metric.name], dimensions: dimension ? [dimension] : [], filters, time, order: dimension && !time ? [{ field: metric.name, dir: 'desc' }] : [], limit: 50 };
 }
 
-export async function runOffline(question: string, svc: SemanticService, ctx: { purviewBranches?: string[]; canViewSql: boolean }, runId: string, sink: RunSink, type: 'credit_union' | 'bank' = 'credit_union') {
+export async function runOffline(question: string, svc: SemanticService, ctx: { purviewBranches?: string[]; canViewSql: boolean }, runId: string, sink: RunSink, type: 'credit_union' | 'bank' = 'credit_union', branches: string[] = []) {
   sink.routing(OFFLINE_AGENT, 'Language model unavailable: deterministic planner');
   // DI's ontology reads the words first, as in the live agent: "CDs" are Certificates, "owners" are members.
   const { concepts, hints } = readConcepts(question, type, svc.dimensionValues, await svc.refreshWords());
@@ -38,11 +39,14 @@ export async function runOffline(question: string, svc: SemanticService, ctx: { 
     await sink.text(fresh, OFFLINE_AGENT);
     return { outcome: 'answer' as const, catalog };
   }
-  const request = planOffline(question, catalog, svc);
-  if (!request) {
+  const planned = planOffline(question, catalog, svc);
+  if (!planned) {
     await sink.block(noticeBlock('uncertain', 'I couldn’t map that question to a defined metric, so I won’t guess.', OFFLINE_AGENT, runId, { detail: 'Live AI is off in this environment, so only simple questions about defined metrics can be answered. Set DI_ANTHROPIC_API_KEY in app/.env to turn it on.' }));
     return { outcome: 'unmatched' as const, catalog };
   }
+  // A branch picked with "@" filters the query; a breakdown by branch would then be one row, so it goes.
+  const { request: pinnedReq, pin } = scopeToBranches(planned, branches, svc);
+  const request = pin.applied ? { ...pinnedReq, dimensions: (pinnedReq.dimensions ?? []).filter((d) => d !== 'branch'), order: (pinnedReq.dimensions ?? []).includes('branch') ? [] : pinnedReq.order } : pinnedReq;
   const result = await svc.query(request, ctx);
   const results = new Map([['r1', result]]);
   const metric = result.columns.find((c) => c.kind === 'metric')!;
@@ -51,7 +55,7 @@ export async function runOffline(question: string, svc: SemanticService, ctx: { 
   const first = result.rows[0];
   // The filter is said, so "How much is in CDs?" doesn't read as the whole share balance.
   const only = request.filters?.length ? ` for ${request.filters.map((f) => f.values.join(', ')).join(' and ')}` : '';
-  const said = read ? ` (I read ${read}.)` : '';
+  const said = `${read ? ` (I read ${read}.)` : ''}${!pin.applied && pin.reason === 'not_by_branch' ? ` ${notByBranch(pin.metric!, branches)}` : ''}`;
   const summary = !first
     ? `No rows matched.`
     : dim && !hasPeriod

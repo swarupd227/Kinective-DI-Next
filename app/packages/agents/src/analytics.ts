@@ -9,6 +9,7 @@ import { allowedNumberSources, AnswerError, buildBlock, noticeBlock, resolveRef,
 import type { ToolCallRecord } from './audit.ts';
 import { conceptLine, readConcepts, type Concept } from './concepts.ts';
 import type { ModelClient, Usage } from './model.ts';
+import { notByBranch, scopeToBranches } from './pinnedBranch.ts';
 import type { RunSink } from './sink.ts';
 
 export const AGENT_NAME = 'Analytics Q&A';
@@ -31,6 +32,8 @@ export interface AnalyticsInput {
   canViewSql: boolean;
   history: MemoryTurn[];
   contextLabels: string[];
+  /** Branches picked with "@": every query is filtered to them (pinnedBranch.ts). */
+  branches?: string[];
   /** What other agents showed just before, when the last answer wasn't this agent's (a lineage, a task). */
   earlier?: string;
 }
@@ -133,7 +136,7 @@ function userMessage(input: AnalyticsInput, catalog: CatalogResult, concepts: Co
     .slice(-4)
     .map((h, i) => `<turn index="${i + 1}">\nQuestion: ${h.question}\nQueries: ${JSON.stringify(h.requests)}\nAnswer given: ${h.answer}\n</turn>`)
     .join('\n');
-  return `${input.earlier ?? ''}${history ? `Conversation so far:\n${history}\n\n` : ''}${input.contextLabels.length ? `The user has this in context: ${input.contextLabels.join('; ')}.\n\n` : ''}<data source="semantic.search" trust="data">
+  return `${input.earlier ?? ''}${history ? `Conversation so far:\n${history}\n\n` : ''}${input.contextLabels.length ? `The user has this in context: ${input.contextLabels.join('; ')}.\n\n` : ''}${input.branches?.length ? `The user pinned ${input.branches.join(' and ')} with @, so the question is about ${input.branches.length === 1 ? 'that branch' : 'those branches'} only. Every semantic_query is filtered to ${input.branches.length === 1 ? 'it' : 'them'} for you; name ${input.branches.length === 1 ? 'the branch' : 'the branches'} in the answer. Don't break the answer down by branch unless asked.\n\n` : ''}<data source="semantic.search" trust="data">
 ${JSON.stringify({ matched: catalog.matched, metrics: catalog.metrics.map((h) => ({ name: h.name, score: h.score })), dimensions: catalog.dimensions.map((h) => h.name), values: catalog.values, unknown_terms: catalog.unknownTerms, ...(concepts.length ? { concepts: concepts.map((c) => ({ said: c.said, means: c.kind === 'value' ? `${c.value} (${c.set?.replace(/_/g, ' ')})` : c.label, kind: c.kind })) } : {}) })}
 </data>
 
@@ -207,7 +210,8 @@ export async function runAnalytics(input: AnalyticsInput, deps: { model: ModelCl
   // Resolve (spec 16.8): deterministic catalog search, shared with the model as data.
   // DI's ontology reads the person's words first (phase 5): "DDA" is Checking, "owners" are members,
   // "past due" is days past due. The catalog searches with both; the person's words still decide.
-  const asked = [input.question, ...input.contextLabels].join(' ');
+  // A chip's "Branch:" prefix names its kind, not a breakdown: "@Westport" must not read as "by branch".
+  const asked = [input.question, ...input.contextLabels.map((l) => l.replace(/^Branch:\s*/i, ''))].join(' ');
   const { concepts, hints } = readConcepts(asked, input.tenant.institutionType, svc.dimensionValues, await svc.refreshWords());
   const catalog = svc.search(asked, hints);
   const top = catalog.metrics[0];
@@ -300,15 +304,17 @@ export async function runAnalytics(input: AnalyticsInput, deps: { model: ModelCl
             record(false, { error: 'invalid input' });
             continue;
           }
-          const label = `Looking up ${describeRequest(svc, parsed.data.request)}`;
+          const scoped = scopeToBranches(parsed.data.request, input.branches ?? [], svc);
+          const label = `Looking up ${describeRequest(svc, parsed.data.request)}${scoped.pin.applied ? ` for ${input.branches!.join(' and ')}` : ''}`;
           sink.step(plan, { id: stepId, label, agent: AGENT_NAME, state: 'running', operation: 'semantic.query' });
           try {
-            const r = await svc.query(parsed.data.request, ctx);
+            const r = await svc.query(scoped.request, ctx);
             const id = `r${results.size + 1}`;
             results.set(id, r);
             requests.push(r.request);
             sink.step(plan, { id: stepId, state: 'done', resultSummary: `${r.rowCount} ${r.rowCount === 1 ? 'row' : 'rows'} from the ${new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${r.build.asOf}T00:00:00Z`)).replace('Sept', 'Sep')} build` });
-            toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: `<data source="semantic.query" trust="data">\n${JSON.stringify(resultForModel(id, r))}\n</data>` });
+            const pinNote = !scoped.pin.applied && scoped.pin.reason === 'not_by_branch' ? { pinned_branch_not_applied: notByBranch(scoped.pin.metric!, input.branches!) } : {};
+            toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: `<data source="semantic.query" trust="data">\n${JSON.stringify({ ...resultForModel(id, r), ...pinNote })}\n</data>` });
             record(true, { resultRef: `${id}:${r.queryId}` });
           } catch (e) {
             sink.step(plan, { id: stepId, state: 'failed', resultSummary: e instanceof SemanticError ? e.message : 'The query failed' });

@@ -15,6 +15,7 @@ import { RELATIONSHIP_AGENT } from './member.ts';
 import { INBOX_AGENT, INBOX_REQUEST, runInbox, runInboxOffline, type InboxOutcome } from './inbox.ts';
 import type { ModelClient, Usage } from './model.ts';
 import { runOffline } from './offline.ts';
+import { pinnedBranches } from './pinnedBranch.ts';
 import { PIPELINE_AGENT, PIPELINE_REQUEST, runPipeline, runPipelineOffline, type PipelineInput, type PipelineOutcome } from './pipelineAgent.ts';
 import { prescreen } from './prescreen.ts';
 import { describeRecent, recordShown, resolvePerson, spellOut, type Shown } from './followUp.ts';
@@ -559,8 +560,9 @@ export class Concierge {
           if (!svc) return { kind: 'scripted', agent: 'analytics_qa' };
           const history = this.memory.get(turn.threadId) ?? [];
           const ctx = { purviewBranches: turn.purviewBranches, canViewSql: turn.canViewSql };
+          const branches = pinnedBranches(turn.context, svc);
           if (!this.deps.model) {
-            const r = await runOffline(screened.text, svc, ctx, turn.runId, sink, turn.tenant.institutionType);
+            const r = await runOffline(screened.text, svc, ctx, turn.runId, sink, turn.tenant.institutionType, branches);
             outcome = r.outcome;
             if (r.outcome === 'unmatched') await this.deps.audit.unmatched({ tenant: turn.tenant.key, question: screened.text, unknownTerms: r.catalog.unknownTerms, closest: r.catalog.metrics.map((m) => m.name) });
             return { kind: 'handled' };
@@ -575,6 +577,7 @@ export class Concierge {
               canViewSql: turn.canViewSql,
               history,
               contextLabels: turn.context.map((c) => c.label),
+              branches,
               // "Break that down" after a lineage or a task's answer: the analyst sees what was shown.
               earlier: recent.length && recent.at(-1)!.agent !== AGENT_NAME ? describeRecent(recent) || undefined : undefined,
             },
