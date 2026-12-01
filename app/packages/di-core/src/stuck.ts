@@ -47,6 +47,9 @@ export interface Card {
   payment: number;
 }
 
+/** "COASTAL ENERGY CO" as a feed sends it, read as "Coastal Energy Co". */
+export const tidyName = (s: string) => (s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s(-])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase()) : s);
+
 export interface CounterOption {
   key: 'asked' | 'smaller' | 'consolidate';
   label: string;
@@ -57,6 +60,8 @@ export interface CounterOption {
   monthlyChange: number;
   dti: number;
   fits: boolean;
+  /** Interest over the whole term. */
+  interest: number;
   /** Interest saved in the first year, when a dearer balance is paid off. */
   saves: number | null;
 }
@@ -79,7 +84,7 @@ export function counterOptions(p: { amount: number; income: number; debt: number
     const payment = monthlyPayment(amount, policy.rate, months);
     const change = payment - (paidOff?.payment ?? 0);
     const dti = pct((p.debt + change) / p.income);
-    return { key, label, amount, months, payment: Math.round(payment), monthlyChange: Math.round(change), dti, fits: dti <= policy.maxDti, saves: paidOff ? Math.round((paidOff.balance * (paidOff.apr - policy.rate)) / 100) : null };
+    return { key, label, amount, months, payment: Math.round(payment), monthlyChange: Math.round(change), dti, fits: dti <= policy.maxDti, interest: Math.round(payment * months - amount), saves: paidOff ? Math.round((paidOff.balance * (paidOff.apr - policy.rate)) / 100) : null };
   };
   const out = [option('asked', `As asked: ${usd(p.amount)}`, p.amount, policy.term, null)];
   for (let amount = Math.ceil(p.amount / 500) * 500 - 500; amount >= 500; amount -= 500) {
@@ -144,6 +149,8 @@ export interface PullThrough {
   asOf: string;
   days: number;
   categories: { category: string; approved: number; funded: number; late: number }[];
+  /** Approved and still not funded, largest first. */
+  unfunded: { applicationId: number; name: string; amount: number; product: string; decided: string; scheduled: string | null }[];
   lost: { reason: string; count: number }[];
 }
 
@@ -349,7 +356,8 @@ export class StuckService {
     const read = this.read(r, asOf, signals, conditions, policy, held, addresses) ?? this.quiet(r, asOf);
     const income = num(r.monthly_income);
     const debt = num(r.monthly_debt);
-    const pay = payroll[0] ? { from: payroll[0].counterparty, each: Number(payroll[0].amount), last: day(payroll[0].post_date), count: payroll.filter((p) => p.counterparty === payroll[0]!.counterparty).length } : null;
+    const pay = payroll[0] ? { from: tidyName(payroll[0].counterparty), each: Number(payroll[0].amount), last: day(payroll[0].post_date), count: payroll.filter((p) => p.counterparty === payroll[0]!.counterparty).length } : null;
+    // The payroll name was tidied for reading; the count above matches on the feed's own spelling.
     const evidence: Evidence[] = [
       ...history.map((h) => ({ date: day(h.entered_date), what: h.label, source: 'Loan system status' })),
       ...conditions.map((c) => ({ date: day(c.requested_on), what: `${c.label} requested; opened ${c.times_opened} ${c.times_opened === 1 ? 'time' : 'times'}${c.last_opened_on ? `, last ${shortDay(day(c.last_opened_on))}` : ''}; ${c.received_on ? `received ${shortDay(day(c.received_on))}` : 'not received'}`, source: 'Document requests' })),
@@ -357,7 +365,7 @@ export class StuckService {
       ...addresses.map((a) => ({ date: day(a.effective_on), what: `${a.source === 'core' ? 'Our address' : 'Credit bureau address'}: ${a.street}, ${a.city} ${a.zip}`, source: a.source === 'core' ? 'Core' : 'Credit report in the loan system' })),
       ...held.map((c) => ({ date: null, what: `${c.creditor}: ${usd(c.balance)} at ${c.apr}%, ${usd(c.payment)} a month`, source: 'Credit report in the loan system' })),
       ...(pay ? [{ date: pay.last, what: `Payroll from ${pay.from}, ${usd(pay.each)} each time, ${pay.count} deposits on file`, source: 'Direct deposit feed' }] : []),
-      ...outside.map((o) => ({ date: day(o.last_date), what: `Pays ${o.counterparty} about ${usd(Number(o.avg_amount))}, ${o.n} times (${/AUTO PYMT/.test(o.description) ? 'a car loan elsewhere' : 'a card elsewhere'})`, source: 'Checking transactions' })),
+      ...outside.map((o) => ({ date: day(o.last_date), what: `Pays ${tidyName(o.counterparty)} about ${usd(Number(o.avg_amount))}, ${o.n} times (${/AUTO PYMT/.test(o.description) ? 'a car loan elsewhere' : 'a card elsewhere'})`, source: 'Checking transactions' })),
       ...(login[0]?.last_login ? [{ date: day(login[0].last_login), what: 'Last signed in to online or mobile banking', source: 'Digital banking' }] : []),
     ].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
     return {
@@ -396,10 +404,16 @@ export class StuckService {
     const categories = await rows<{ category: string; approved: unknown; funded: unknown; late: unknown }>(
       this.pool,
       `SELECT a.loan_category AS category, COUNT(*) AS approved, SUM(a.funded_date IS NOT NULL) AS funded,
-              SUM(COALESCE(DATEDIFF(a.funded_date, a.decided_date), DATEDIFF(?, a.decided_date)) > ${UNFUNDED_AFTER}) AS late
+              SUM(a.funded_date IS NOT NULL AND DATEDIFF(a.funded_date, a.decided_date) > ${UNFUNDED_AFTER}) AS late
          ${scoped} AND a.status_code IN ('APPROVED', 'AUTO_APPROVED') AND a.decided_date BETWEEN ? AND ?
         GROUP BY a.loan_category ORDER BY approved DESC`,
-      [asOf, ...params, from, addDays(asOf, -UNFUNDED_AFTER)],
+      [...params, from, addDays(asOf, -UNFUNDED_AFTER)],
+    );
+    const waiting = await rows<{ application_id: number; first_name: string; last_name: string; amount: unknown; product: string; decided_date: unknown; expected_close: unknown }>(
+      this.pool,
+      `SELECT a.application_id, p.first_name, p.last_name, a.amount, a.product, a.decided_date, a.expected_close FROM cdm_loan_application a JOIN cdm_location l ON l.int_id = a.branch_id JOIN cdm_party p ON p.party_id = a.party_id
+        WHERE ${where.join(' AND ')} AND a.status_code IN ('APPROVED', 'AUTO_APPROVED') AND a.funded_date IS NULL AND a.decided_date BETWEEN ? AND ? ORDER BY a.amount DESC`,
+      [...params, from, addDays(asOf, -UNFUNDED_AFTER)],
     );
     const lost = await rows<{ outcome: string; lender_type: string | null; n: unknown }>(
       this.pool,
@@ -407,8 +421,8 @@ export class StuckService {
         WHERE ${where.join(' AND ')} AND o.outcome IN (?) AND o.recorded_on >= ? GROUP BY o.outcome, o.lender_type ORDER BY n DESC`,
       [...params, ['financed_elsewhere', 'withdrawn', 'not_reached'], from],
     );
-    const words = (o: string, l: string | null) => (o === 'financed_elsewhere' ? `Financed elsewhere${l ? `: ${l.toLowerCase()}` : ''}` : o === 'not_reached' ? 'Member not reached' : 'Withdrew, no other reason');
-    return { asOf, days, categories: categories.map((c) => ({ category: c.category, approved: Number(c.approved), funded: Number(c.funded), late: Number(c.late) })), lost: lost.map((l) => ({ reason: words(l.outcome, l.lender_type), count: Number(l.n) })) };
+    const words = (o: string, l: string | null) => (o === 'financed_elsewhere' ? `Financed elsewhere${l ? `: ${l.toLowerCase()}` : ''}` : o === 'not_reached' ? 'Member not reached' : 'Withdrew, reason not given');
+    return { asOf, days, unfunded: waiting.map((w) => ({ applicationId: w.application_id, name: `${w.first_name} ${w.last_name}`, amount: Number(w.amount), product: w.product, decided: day(w.decided_date), scheduled: w.expected_close && day(w.expected_close) >= asOf ? day(w.expected_close) : null })), categories: categories.map((c) => ({ category: c.category, approved: Number(c.approved), funded: Number(c.funded), late: Number(c.late) })), lost: lost.map((l) => ({ reason: words(l.outcome, l.lender_type), count: Number(l.n) })) };
   }
 }
 

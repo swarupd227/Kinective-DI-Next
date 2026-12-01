@@ -12,7 +12,7 @@ import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSp
 export const STUCK_AGENT = 'Stuck Applications';
 const NO_ACCESS = 'Stuck applications are for loan officers and the people who lead them.';
 const UNDERWRITING = { userId: 'team:underwriting', name: 'Underwriting team' };
-const SHOWN = 8;
+const SHOWN = 25;
 
 const APP = String.raw`(?:application|app|loan)\s*#?(\d{1,7})`;
 const QUEUE = /\bwhich (?:of )?(?:my |the |our |my branch['’]s )?(?:loan )?(?:applications?|apps|loans) (?:are |is )?(?:stuck|need (?:me|attention))\b|\bstuck applications?,? and why\b/i;
@@ -21,16 +21,19 @@ const OPTIONS = new RegExp(String.raw`\b(?:counter ?offers?|options|structures?)
 const SEND = new RegExp(String.raw`\bsend (?:option )?([ab])\b[^.?!]{0,30}${APP}[^.?!]{0,30}underwrit`, 'i');
 const DRAFT = new RegExp(String.raw`\bdraft (?:the |a )?(call script|message|notice)[^.?!]{0,30}${APP}`, 'i');
 const BOOK = new RegExp(String.raw`\bbook (?:a |the )?closing(?: appointment)? for ${APP}`, 'i');
+const NOT_REACHED = /\brecord that we couldn['’]t reach [^(]{0,60}\(application #(\d{1,7})\)/i;
 const RECORD = new RegExp(String.raw`\brecord (?:that )?${APP}[^.?!]{0,10}(documents? received|condition cleared|counter ?offer accepted|member not reached|not reached|financed elsewhere|withdrawn|incomplete)(?: (?:with|at|by) (a dealer|the dealer|another lender|a bank))?`, 'i');
 const RESULTS = /\bpull.?through\b|\bwhy (?:are|were|do) (?:we |our )?(?:approved )?loans? (?:being )?(?:lost|lose)\b|\bwhy (?:are|did) we los(?:e|ing) (?:approved )?loans\b/i;
-export const STUCK_REQUEST = new RegExp([QUEUE, DETAIL, OPTIONS, SEND, DRAFT, BOOK, RECORD, RESULTS].map((r) => r.source).join('|'), 'i');
+export const STUCK_REQUEST = new RegExp([QUEUE, DETAIL, OPTIONS, SEND, DRAFT, BOOK, NOT_REACHED, RECORD, RESULTS].map((r) => r.source).join('|'), 'i');
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 const one = (n: number, a: string, b: string) => `${n.toLocaleString('en-US')} ${n === 1 ? a : b}`;
 const first = (name: string) => name.split(/\s+/)[0]!;
 const product = (p: string) => p.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()).replace(/ Card\b/g, ' card');
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-const title = (a: Pick<StuckApp, 'name' | 'amount' | 'product'>) => `${a.name}: ${usd(a.amount)} ${product(a.product)}`;
+const title = (a: Pick<StuckApp, 'name' | 'amount' | 'product' | 'applicationId'>) => `${a.name}: ${usd(a.amount)} ${product(a.product)} · #${a.applicationId}`;
+/** A block under an answer whose sources the answer already shows. */
+const bare = (b: Block): Block => ({ ...b, provenance: { ...b.provenance, sources: [] } });
 
 const BADGE: Record<StuckReason, { label: string; tone: 'danger' | 'warning' | 'neutral' }> = {
   shopping: { label: 'Dealer risk', tone: 'danger' },
@@ -53,11 +56,12 @@ type Action = { label: string; ask: string };
 export function nextActions(a: Pick<StuckApp, 'applicationId' | 'reason' | 'notice'>): Action[] {
   const id = a.applicationId;
   const script = { label: 'Draft the call script', ask: `Draft the call script for application #${id}` };
+  const legal = { label: 'Draft Reg B notice', ask: `Draft the notice for application #${id}` };
   if (a.reason === 'shopping') return [script, { label: 'Book closing', ask: `Book a closing appointment for application #${id}` }];
   if (a.reason === 'structure') return [{ label: 'See the options', ask: `Show the options for application #${id}` }, script];
-  if (a.reason === 'identity') return [{ label: 'Draft the message', ask: `Draft the message for application #${id}` }, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [{ label: 'Draft the notice', ask: `Draft the notice for application #${id}` }] : [])];
-  if (a.reason === 'unfunded') return [script, { label: 'Financed elsewhere', ask: `Record that application #${id} financed elsewhere with a dealer` }];
-  return [{ label: 'Create a follow-up', ask: `Create a follow-up task for application #${id}` }, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [{ label: 'Draft the notice', ask: `Draft the notice for application #${id}` }] : [])];
+  if (a.reason === 'identity') return [{ label: 'Draft address message', ask: `Draft the message for application #${id}` }, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [legal] : [])];
+  if (a.reason === 'unfunded') return [script, { label: 'Mark financed elsewhere', ask: `Record that application #${id} financed elsewhere with a dealer` }];
+  return [{ label: 'Create a follow-up', ask: `Create a follow-up task for application #${id}` }, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [legal] : [])];
 }
 
 /** For someone who leads: ask the officer, and see the offers where there are any. */
@@ -74,7 +78,7 @@ export function queueList(items: StuckApp[], runId: string, viewer?: { employeeI
     type: 'list',
     version: '1.0.0',
     title: 'Work these in order',
-    provenance: { agent: STUCK_AGENT, runId, operations: ['stuck.queue'], sources: [{ kind: 'table', label: 'Loan applications and conditions', ref: 'table:cdm_loan_application' }, { kind: 'table', label: 'Loan system signals', ref: 'table:cdm_loan_app_signal' }] },
+    provenance: { agent: STUCK_AGENT, runId, operations: ['stuck.queue'], sources: [] },
     freshness: { kind: 'none' },
     data: {
       layout: 'list',
@@ -94,7 +98,7 @@ export function queueList(items: StuckApp[], runId: string, viewer?: { employeeI
 /** What to do about it, in a sentence or two. Payroll is offered as proof only as far as policy says. */
 export function advice(a: StuckDetail) {
   const pay = a.payroll ? ` Their pay from ${a.payroll.from} (${usd(a.payroll.each)}) arrives here: ${a.policy?.payrollProvesIncome === 'yes' ? 'send it to underwriting as proof of income instead of waiting for stubs.' : 'if credit policy accepts it as proof of income (not yet confirmed), it could replace the pay stubs.'}` : '';
-  if (a.reason === 'shopping') return `Call today, before noon.${pay}`;
+  if (a.reason === 'shopping') return `Call before noon.${pay}`;
   if (a.reason === 'structure') return 'Look at the options and send one to underwriting before it is declined. The underwriter decides.';
   if (a.reason === 'identity') return `Ask them to confirm the new address in the app, or to bring photo ID and proof of address. It isn’t a decline.${a.notice ? ` Day ${a.notice.day} of 30: the notice of what’s missing is due ${shortDay(a.notice.due)}.` : ''}`;
   if (a.reason === 'unfunded') return 'Make a short, no-pressure call to ask what happened, and record the reason. If a dealer financed it, review the rate in 60 days.';
@@ -102,13 +106,14 @@ export function advice(a: StuckDetail) {
 }
 
 /** Wording a staff member can use. It never mentions what DI inferred (a dealer, an inquiry, a payment). */
-export function draft(kind: 'script' | 'message' | 'notice', a: StuckDetail, officer: string, institution: string, today: string) {
+export function draft(kind: 'script' | 'message' | 'notice', a: StuckDetail, officer: string, institution: string) {
   const who = first(a.name);
   const loan = product(a.product);
   const payment = a.rate && a.term ? ` The approved rate is ${a.rate}% for ${a.term} months.` : '';
   if (kind === 'notice') {
     const needed = a.reason === 'identity' ? 'proof of your current address and a photo ID' : a.hold ? a.hold.label.replace(/ (?:hasn’t|isn’t) .*$| is outstanding$/, '').toLowerCase() : 'the information listed in our earlier request';
-    return `NOTICE OF INCOMPLETE APPLICATION — draft for compliance review, not sent. Dear ${a.name}: we received your application for a ${usd(a.amount)} ${loan} on ${shortDay(a.applied)}. To continue we need ${needed}. Please send this by ${shortDay(addDays(today, 14))}. If we don’t receive it by then, we can’t consider your application further. ${institution}`;
+    const them = / and |s$/.test(needed) ? 'them' : 'it';
+    return `Notice of incomplete application (draft for compliance review, not sent)\n\nDear ${a.name},\n\nWe received your application for a ${usd(a.amount)} ${loan} on ${shortDay(a.applied)}. To continue we need ${needed}.\n\nPlease send ${them} within 14 days of the date of this notice. If we don’t receive ${them}, we can’t consider your application further.\n\n${institution}`;
   }
   if (kind === 'message') {
     return a.reason === 'identity'
@@ -161,13 +166,24 @@ export function stuckModule(deps: StuckDeps): ModuleSpec {
     if (!a) throw new CoreError('NOT_FOUND', `Application #${id} isn’t one you can see.`);
     return a;
   };
+  const change = (n: number) => `${n >= 0 ? '+' : '−'}${usd(Math.abs(n))}`;
   const optionsTable = (a: StuckDetail, runId: string): Block => {
-    const table = moduleTable(spec, `Options for #${a.applicationId}, worked from policy`, runId, 'stuck.counteroffer', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'payment', headerName: 'A month', type: 'currency' }, { field: 'change', headerName: 'Change', type: 'currency' }, { field: 'dti', headerName: 'Debt-to-income', type: 'text' }], a.options!.map((o) => ({ option: `${o.label.replace(/, paying off the .*$/, ', pays off card')}, ${o.months} months`, payment: o.payment, change: o.monthlyChange, dti: `${o.dti}%, ${o.fits ? 'fits' : 'over limit'}` })), a.asOf);
-    return withRowActions(table, a.options!.map((o) => (o.key !== 'asked' && o.fits ? { actions: [{ label: 'Send to underwriting', link: askLink(`Send option ${o.key === 'smaller' ? 'A' : 'B'} for application #${a.applicationId} to underwriting`) }] } : undefined)));
+    const table = moduleTable(spec, `Options for ${a.name}, #${a.applicationId}`, runId, 'stuck.counteroffer', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'payment', headerName: 'A month (change)', type: 'text' }, { field: 'dti', headerName: 'Debt-to-income', type: 'text' }, { field: 'interest', headerName: 'Interest over term', type: 'currency' }], a.options!.map((o) => ({ option: `${o.label.replace(/, paying off the .*$/, ', pays off card')}, ${o.months} months`, payment: `${usd(o.payment)} (${change(o.monthlyChange)})`, dti: `${o.dti}%, ${o.fits ? 'fits' : 'over limit'}`, interest: o.interest })), a.asOf);
+    return bare(withRowActions(table, a.options!.map((o) => (o.key !== 'asked' && o.fits ? { actions: [{ label: 'Send to underwriting', link: askLink(`Send option ${o.key === 'smaller' ? 'A' : 'B'} for application #${a.applicationId} to underwriting`) }] } : undefined))));
   };
-  const said = (o: CounterOption) => `**${o.label}**: ${usd(o.payment)} a month over ${o.months} months, ${o.monthlyChange >= 0 ? `${usd(o.monthlyChange)} more` : `${usd(-o.monthlyChange)} less`} than today, debt-to-income ${o.dti}%${o.fits ? '' : ', over the limit'}${o.saves ? `, saving about ${usd(o.saves)} a year in card interest` : ''}.`;
+  /** One option in a sentence, for the suggestion handed to underwriting. */
+  const told = (o: CounterOption) => `**${o.label}**: ${usd(o.payment)} a month (${change(o.monthlyChange)}) over ${o.months} months, debt-to-income ${o.dti}%, about ${usd(o.interest)} in interest over the term.`;
+  /** What fits, leading with the option that leaves the most room, with what it costs over its term. */
+  const said = (all: CounterOption[]) => {
+    const fits = all.filter((o) => o.key !== 'asked' && o.fits).sort((a, b) => a.dti - b.dti);
+    const [best, next] = fits;
+    if (!best) return 'Neither a smaller loan nor paying off a card brings it within policy.';
+    const letter = (o: CounterOption) => (o.key === 'smaller' ? 'A' : 'B');
+    const line = (o: CounterOption) => `${usd(o.payment)} a month (${change(o.monthlyChange)}) over ${o.months} months, ${o.dti}%, about ${usd(o.interest)} in interest over the term`;
+    return `**Option ${letter(best)} leaves the most room under the limit**: ${line(best)}${best.saves ? `, and about ${usd(best.saves)} a year less card interest at first` : ''}.${next ? ` Option ${letter(next)} also fits: ${line(next)}${next.saves ? '' : ', leaving the card as it is'}.` : ''}`;
+  };
   const task = (p: { owner: { userId: string; name: string }; title: string; notes: string; due: string }, summary: string, changes: { label: string; before: string; after: string }[], text: string, done: string, risk: 'low' | 'medium' = 'low') => ({ change: { summary, changes, text, done, risk, apply: p } });
-  const applyTask = async (p: { owner: { userId: string; name: string }; title: string; notes: string; due: string }, meta: { approvalId: string }, ctx: ModuleContext) => deps.tasks.create(p, { approvalId: meta.approvalId, actor: ctx.user.name, on: deps.today() });
+  const applyTask = async (p: { owner: { userId: string; name: string }; title: string; notes: string; due: string }, meta: { approvalId: string }, ctx: ModuleContext) => deps.tasks.create({ ...p, notes: p.notes.slice(0, 500) }, { approvalId: meta.approvalId, actor: ctx.user.name, on: deps.today() });
   const idArg = z.number().int().positive();
 
   const spec: ModuleSpec = {
@@ -177,6 +193,7 @@ export function stuckModule(deps: StuckDeps): ModuleSpec {
     request: STUCK_REQUEST,
     shared: STUCK_REQUEST,
     noAccess: NO_ACCESS,
+    complete: true,
     sources: SOURCES,
     prompt: ({ tenant, user, title: job }) => `You are the Stuck Applications agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${job}) keeps loan applications moving. Underwriters make credit decisions; you never approve, decline or change a loan, and you never contact a member.
 
@@ -196,6 +213,8 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
       if (m) return { tool: 'stk_draft', args: { application_id: Number(m[2]), kind: /script/i.test(m[1]!) ? 'call_script' : m[1]!.toLowerCase() } };
       m = BOOK.exec(t);
       if (m) return { tool: 'stk_book', args: { application_id: Number(m[1]) } };
+      m = NOT_REACHED.exec(t);
+      if (m) return { tool: 'stk_outcome', args: { application_id: Number(m[1]), outcome: 'not_reached' } };
       m = RECORD.exec(t);
       if (m) {
         const said_ = m[2]!.toLowerCase();
@@ -213,11 +232,12 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
       // The queue is for whoever works or leads it, not for an institution-wide reader.
       if (!ctx.purviewBranches?.length || !(await deps.stuck.loaded())) return null;
       const { items } = await deps.stuck.queue(whoOf(ctx));
-      const clear = items.filter((x) => x.reason !== 'waiting');
-      if (!clear.length) return null;
-      const lead = clear[0]!;
+      if (!items.length) return null;
+      const lead = items[0]!;
+      const rest = items.filter((x) => x.reason === 'waiting').length;
       const second = others(lead, ctx) ? leadActions(lead)[0]! : nextActions(lead).map((x) => ({ label: `${x.label.replace(/^Draft the /, 'Draft ')} for ${first(lead.name)}`.slice(0, 30), ask: x.ask }))[0]!;
-      return { id: 'stk_queue', title: `${one(clear.length, 'application needs', 'applications need')} a different next step`, why: `${queueSentence(clear)}. First: ${lead.name}, ${usd(lead.amount)} ${product(lead.product)}.`, badge: lead.due === 'Today by noon' ? 'By noon' : 'Today', ask: 'Which applications are stuck, and why?', weight: 130, actions: [{ label: 'See why', ask: 'Which applications are stuck, and why?' }, second] };
+      const reasons = [queueSentence(items), rest ? `${rest} more past ${rest === 1 ? 'its' : 'their'} time limit` : ''].filter(Boolean).join('; ');
+      return { id: 'stk_queue', title: 'Stuck applications', lead: `${items.length} ${items.length === 1 ? 'app' : 'apps'}`, why: `First: ${lead.name} (#${lead.applicationId}). ${reasons}.`.slice(0, 240), badge: lead.reason === 'shopping' ? 'Dealer risk by noon' : lead.due === 'Today' ? 'Today' : 'This week', ask: 'Which applications are stuck, and why?', weight: 130, covers: 'applications', actions: [second, { label: 'See why', ask: 'Which applications are stuck, and why?' }] };
     },
     tools: [
       {
@@ -232,7 +252,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const rest = items.length - clear.length;
           const lead = items[0]!;
           return {
-            text: `**${one(items.length, 'application needs', 'applications need')} attention**${clear.length ? `: ${queueSentence(clear)}${rest ? `; ${rest} more ${rest === 1 ? 'is' : 'are'} past ${rest === 1 ? 'its' : 'their'} time limit` : ''}` : ''}. Start with **${lead.name}** (${usd(lead.amount)} ${product(lead.product)}), ${lead.due.toLowerCase()}: ${lead.why}${items.length > SHOWN ? ` The first ${SHOWN} are listed.` : ''} Underwriters make the credit decisions; these keep each one moving.`,
+            text: `**${one(items.length, 'application needs', 'applications need')} attention**${clear.length ? `: ${queueSentence(clear)}${rest ? `; ${rest} more ${rest === 1 ? 'is' : 'are'} past ${rest === 1 ? 'its' : 'their'} time limit` : ''}` : ''}. Start with **${lead.name}** (#${lead.applicationId}), ${lead.due.toLowerCase()}.${items.length > SHOWN ? ` The first ${SHOWN} are listed.` : ''} Underwriters make the credit decisions; these keep each one moving.`,
             blocks: [queueList(items, ctx.runId, ctx)],
             suggestions: [`Show the evidence for application #${lead.applicationId}`, 'Show our pull-through and why loans were lost'],
           };
@@ -244,12 +264,12 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
         input: z.object({ application_id: idArg }).strict(),
         run: async (a: { application_id: number }, ctx) => {
           const d = await need(a.application_id, ctx);
-          const evidence = moduleTable(spec, 'What the records show', ctx.runId, 'stuck.evidence', [{ field: 'date', headerName: 'Date', type: 'date' }, { field: 'what', headerName: 'What', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }], d.evidence.map((e) => ({ date: e.date ?? '', what: e.what, source: e.source })), d.asOf);
+          const evidence = moduleTable(spec, 'What the records show', ctx.runId, 'stuck.evidence', [{ field: 'date', headerName: 'Date', type: 'text' }, { field: 'what', headerName: 'What', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }], d.evidence.map((e) => ({ date: e.date ? (e.date.slice(0, 4) === d.asOf.slice(0, 4) ? shortDay(e.date) : `${shortDay(e.date)}, ${e.date.slice(0, 4)}`) : '', what: e.what, source: e.source })), d.asOf);
           const last = d.outcomes[0];
           return {
-            text: `**${title(d)}** (#${d.applicationId}, ${d.status.toLowerCase()}). ${d.why} **Risk:** ${d.risk} **Next, ${d.due.toLowerCase()}:** ${advice(d)}${last ? ` Last recorded: ${OUTCOME_WORDS[last.outcome].toLowerCase()} by ${last.by} on ${shortDay(last.on)}.` : ''} These reasons are likely, not certain: don’t quote them to the member.`,
-            blocks: [...(d.options ? [optionsTable(d, ctx.runId)] : []), evidence],
-            suggestions: [...nextActions(d).map((x) => x.ask), `Record that application #${d.applicationId} member not reached`].slice(0, 3),
+            text: `**${title(d)}** (${d.status.toLowerCase()}). ${d.why} **Risk:** ${d.risk} **Next:** ${advice(d)}${last ? ` Last recorded: ${OUTCOME_WORDS[last.outcome].toLowerCase()} by ${last.by} on ${shortDay(last.on)}.` : ''} These reasons are likely, not certain: don’t quote them to the member.`,
+            blocks: [...(d.options ? [optionsTable(d, ctx.runId)] : []), bare(evidence)],
+            suggestions: [...nextActions(d).map((x) => x.ask), `Record that we couldn’t reach ${first(d.name)} (application #${d.applicationId})`].slice(0, 3),
           };
         },
       },
@@ -262,7 +282,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           if (!d.options) return { text: `Application #${d.applicationId} isn’t over a policy limit on what DI holds, so there’s no counteroffer to work out. ${d.why}` };
           const [asked, ...others] = d.options;
           return {
-            text: `As asked, ${usd(asked!.payment)} a month puts debt-to-income at **${asked!.dti}%**, over the ${d.policy!.maxDti}% limit. ${others.map(said).join(' ')} Worked from the credit report and a ${d.policy!.rate}% policy rate. **The underwriter decides**; DI only shows what fits.`,
+            text: `${said(d.options)} As asked, debt-to-income would be ${asked!.dti}% against a ${d.policy!.maxDti}% limit. Worked from the credit report at a ${d.policy!.rate}% policy rate. **The underwriter decides**; DI only shows what fits.`,
             blocks: [optionsTable(d, ctx.runId)],
             suggestions: others.filter((o) => o.fits).map((o) => `Send option ${o.key === 'smaller' ? 'A' : 'B'} for application #${d.applicationId} to underwriting`),
           };
@@ -279,7 +299,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           if (!o.fits) throw new CoreError('INVALID', `Option ${a.option} doesn’t fit policy: debt-to-income would be ${o.dti}%.`);
           const asked = d.options![0]!;
           const notes = `Suggested counteroffer from ${ctx.user.name} for ${d.name}, #${d.applicationId}. As asked: ${usd(asked.amount)}, ${asked.dti}% against ${d.policy!.maxDti}%. Option ${a.option}: ${usd(o.amount)}, ${usd(o.payment)}/month over ${o.months}, ${o.dti}%${o.saves ? `, saves about ${usd(o.saves)}/year` : ''}. Underwriting decides; log for fair lending.`;
-          return task({ owner: UNDERWRITING, title: `Counteroffer to review: #${d.applicationId} ${d.name}, option ${a.option}`, notes, due: deps.today() }, `Send option ${a.option} for #${d.applicationId} to underwriting`, [{ label: `#${d.applicationId}, ${d.name}`, before: `As asked: ${usd(asked.amount)}, ${asked.dti}%`, after: `Suggested: ${usd(o.amount)}, ${o.dti}%` }], `I’ve prepared the suggestion for the **underwriting team**: ${said(o)} Nothing changes on the application unless an underwriter decides to.`, `Sent option ${a.option} for #${d.applicationId} to underwriting. It’s in the tasks you’ve given others.`, 'medium');
+          return task({ owner: UNDERWRITING, title: `Counteroffer to review: #${d.applicationId} ${d.name}, option ${a.option}`, notes, due: deps.today() }, `Send option ${a.option} for #${d.applicationId} to underwriting`, [{ label: `#${d.applicationId}, ${d.name}`, before: `As asked: ${usd(asked.amount)}, ${asked.dti}%`, after: `Suggested: ${usd(o.amount)}, ${o.dti}%` }], `I’ve prepared the suggestion for the **underwriting team**: ${told(o)} Nothing changes on the application unless an underwriter decides to.`, `Sent option ${a.option} for #${d.applicationId} to underwriting. It’s in the tasks you’ve given others.`, 'medium');
         },
         apply: applyTask,
       },
@@ -291,10 +311,13 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const d = await need(a.application_id, ctx);
           if (a.kind === 'notice' && !d.notice) throw new CoreError('INVALID', `Application #${d.applicationId} isn’t incomplete, so there’s no notice of incompleteness to draft.`);
           const kind = a.kind === 'call_script' ? 'script' : a.kind;
-          const words = draft(kind, d, ctx.user.name, deps.institution, deps.today());
+          const words = draft(kind, d, ctx.user.name, deps.institution);
           const what = { script: 'Call', message: 'Send a secure message to', notice: 'Review the notice for' }[kind];
           const due = kind === 'notice' ? d.notice!.due : deps.today();
-          return task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `${d.name}, #${d.applicationId}`, before: 'No task', after: `Due ${shortDay(due)}` }], `Here’s the draft, saved as your task when you approve. DI sends nothing.\n\n${/[.!?”"]$/.test(words) ? words : `${words}.`}`, `Saved the draft as your task, due ${shortDay(due)}.`);
+          const label = { script: 'call script', message: 'message', notice: 'incomplete-application notice' }[kind];
+          const out = task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `Task for ${ctx.user.name}`, before: 'None', after: `${what} ${d.name} · due ${shortDay(due)}` }], `I’ve prepared a task with the ${label} shown below.${kind === 'notice' ? ` It must go by ${shortDay(due)}, day 30, after compliance review; it gives ${first(d.name)} 14 days to reply.` : ''} DI sends nothing.`, `Saved the ${label} as your task, due ${shortDay(due)}.`);
+          const preview: Block = { id: newBlockId('stk'), type: 'text', version: '1.0.0', title: `Draft ${label}`, provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: words } };
+          return { change: { ...out.change, blocks: [preview] } };
         },
         apply: applyTask,
       },
@@ -336,12 +359,12 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const r = await deps.stuck.pullThrough({ branches: who.branches });
           if (!r.categories.length) return { text: 'No approved applications in the last 120 days.' };
           const total = r.categories.reduce((s, c) => ({ approved: s.approved + c.approved, funded: s.funded + c.funded, late: s.late + c.late }), { approved: 0, funded: 0, late: 0 });
-          const share = (n: number, of: number) => `${Math.round((n / of) * 100)}%`;
-          const auto = r.categories.find((c) => c.category === 'Auto');
-          const funded = moduleTable(spec, 'Approved applications that funded, last 120 days', ctx.runId, 'stuck.pull_through', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'approved', headerName: 'Approved', type: 'count' }, { field: 'funded', headerName: 'Funded', type: 'count' }, { field: 'rate', headerName: 'Pull-through', type: 'text' }, { field: 'late', headerName: 'Over 10 days or not funded', type: 'count' }], r.categories.map((c) => ({ category: c.category, approved: c.approved, funded: c.funded, rate: share(c.funded, c.approved), late: c.late })), r.asOf);
+          const table = moduleTable(spec, `Approved applications, last ${r.days} days`, ctx.runId, 'stuck.pull_through', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'funded', headerName: 'Funded of approved', type: 'text' }, { field: 'late', headerName: 'Funded late', type: 'count' }, { field: 'open', headerName: 'Not funded', type: 'count' }], r.categories.map((c) => ({ category: c.category.replace(' Card', ' card'), funded: `${c.funded} of ${c.approved}`, late: c.late, open: c.approved - c.funded })), r.asOf);
+          const waiting = r.unfunded.length ? moduleTable(spec, 'Approved, not funded yet', ctx.runId, 'stuck.unfunded', [{ field: 'name', headerName: 'Applicant', type: 'text' }, { field: 'loan', headerName: 'Loan', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'where', headerName: 'Where it stands', type: 'text' }], r.unfunded.map((u) => ({ name: u.name, loan: `${u.product} · #${u.applicationId}`, amount: u.amount, where: u.scheduled ? `Closing ${shortDay(u.scheduled)}` : `Approved ${shortDay(u.decided)}, no closing date` })), r.asOf) : null;
+          const lost = r.lost.map((l) => `${l.count} ${l.reason.charAt(0).toLowerCase()}${l.reason.slice(1)}`).join('; ');
           return {
-            text: `**${share(total.funded, total.approved)} pull-through** ${who.branches ? `at ${who.branches.join(' and ')}` : 'across all branches'}: ${total.funded} of ${total.approved} applications approved in the last ${r.days} days were funded, and ${total.late} took more than 10 days or haven’t.${auto ? ` Auto: ${share(auto.funded, auto.approved)}.` : ''}${r.lost.length ? ` Most often lost: ${r.lost.slice(0, 3).map((l) => `${l.reason.toLowerCase()} (${l.count})`).join(', ')}.` : ''}`,
-            blocks: [funded, ...(r.lost.length ? [moduleTable(spec, 'Why applications were lost', ctx.runId, 'stuck.lost', [{ field: 'reason', headerName: 'Reason', type: 'text' }, { field: 'count', headerName: 'Applications', type: 'count' }], r.lost, r.asOf)] : [])],
+            text: `**${total.funded} of ${total.approved} approved applications funded** ${who.branches ? `at ${who.branches.join(' and ')}` : 'across all branches'} in the last ${r.days} days. ${total.late || 'None'} funded late (more than 10 days after approval), and **${total.approved - total.funded} not funded**${r.unfunded.length ? `: ${r.unfunded.slice(0, 3).map((u) => `${u.name} (${usd(u.amount)} ${product(u.product)})`).join(', ')}` : ''}.${lost ? ` Recorded as lost: ${lost}.` : ''}`,
+            blocks: [...(waiting ? [bare(withRowActions(waiting, r.unfunded.map((u) => ({ link: askLink(`Show the evidence for application #${u.applicationId}`), actions: [{ label: 'See what happened', link: askLink(`Show the evidence for application #${u.applicationId}`) }] }))))] : []), bare(table)],
             suggestions: ['Which applications are stuck, and why?'],
           };
         },

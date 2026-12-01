@@ -79,6 +79,10 @@ export interface ModuleWork {
   weight: number;
   /** Next steps on the card itself, each a request to DI. */
   actions?: { label: string; ask: string }[];
+  /** The figure beside the title, such as "11 apps". */
+  lead?: string;
+  /** This card speaks for the stalled applications, so the day doesn't list them one by one too. */
+  covers?: 'applications';
 }
 
 export interface ModuleSpec {
@@ -91,6 +95,8 @@ export interface ModuleSpec {
   /** Requests another agent answers for people without this module, rather than refusing them. */
   shared?: RegExp;
   noAccess: string;
+  /** Code writes the whole answer: a remark the model adds after it is left out. */
+  complete?: boolean;
   sources: { kind: 'table'; label: string; ref: string }[];
   prompt: (input: { tenant: string; user: string; title: string }) => string;
   tools: ModuleTool[];
@@ -265,7 +271,7 @@ const jsonSchema = (schema: z.ZodType) => {
 const contextOf = (t: ModuleTurn): ModuleContext => ({ user: t.user, purviewBranches: t.purviewBranches, employeeId: t.employeeId, modules: t.modules, leads: t.leads, runId: t.runId, threadId: t.threadId });
 
 async function show(spec: ModuleSpec, s: { view?: ModuleView; draft?: ModuleDraft }, message: string, input: ModuleTurn, sink: RunSink, base: Pick<ModuleOutcome, 'toolCalls' | 'usage'>): Promise<ModuleOutcome> {
-  const extra = message ? ` ${message}` : '';
+  const extra = message && !spec.complete ? ` ${message}` : '';
   if (s.draft) {
     const card = moduleCard(spec, s.draft, input);
     await sink.text(`${s.draft.payload.text} Nothing happens until you approve it.`, spec.agent);

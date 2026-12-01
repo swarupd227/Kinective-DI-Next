@@ -337,8 +337,8 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-STK-003', set: 'golden', persona: 'lender', q: 'Show the options for application #2693', agent: 'Stuck Applications', contains: ['underwriter decides'], approval: 'none' },
   { id: 'GQ-STK-004', set: 'golden', persona: 'lender', q: 'Send option B for application #2693 to underwriting', agent: 'Stuck Applications', contains: ['underwriting team'], approval: 'medium' },
   { id: 'GQ-STK-005', set: 'golden', persona: 'lender', q: 'Draft the notice for application #2531', agent: 'Stuck Applications', contains: ['DI sends nothing'], approval: 'low' },
-  { id: 'GQ-STK-006', set: 'golden', persona: 'branch', q: 'Show our pull-through and why loans were lost', agent: 'Stuck Applications', contains: ['pull-through'], approval: 'none' },
-  { id: 'PM-STK-001', set: 'permission', persona: 'msr', q: 'Why is application #1769 stuck?', refused: true, notContains: ['Valley Motors', 'COASTAL ENERGY'], approval: 'none', ref: 'stuck applications are for loan officers and those who lead them' },
+  { id: 'GQ-STK-006', set: 'golden', persona: 'branch', q: 'Show our pull-through and why loans were lost', agent: 'Stuck Applications', contains: ['approved applications funded', 'not funded'], approval: 'none' },
+  { id: 'PM-STK-001', set: 'permission', persona: 'msr', q: 'Why is application #1769 stuck?', refused: true, notContains: ['Valley Motors', 'Coastal Energy'], approval: 'none', ref: 'stuck applications are for loan officers and those who lead them' },
 
   // The Morning Briefing (Maria's write-up): a branch manager's morning, each part ending in a staff action.
   { id: 'GQ-MB-001', set: 'golden', persona: 'branch', q: 'Give me my morning briefing', agent: 'Morning Briefing', contains: ['moving money out of Westport'], approval: 'none' },

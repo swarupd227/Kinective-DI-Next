@@ -152,7 +152,10 @@ export async function buildToday(who: TodayWho, gateway: ToolGateway, now = Date
     const ask = 'Which certificates mature in the next 30 days and are at risk?';
     items.push({ id: 'certificates', kind: 'certificates', title: `${found30.count} ${found30.count === 1 ? 'certificate' : 'certificates'} at risk`, why: `${money(found30.dollars)} maturing in the next 30 days, and ${found30.count === 1 ? 'it looks' : 'they look'} likely to leave.`, badge: 'At risk', link: `/c/new?q=${encodeURIComponent(ask)}`, ask, weight: 90, actions: [{ label: 'Create retention calls', ask: `Create retention calls for the ${found30.count === 1 ? 'at-risk certificate' : `${found30.count} at-risk certificates`} maturing in the next 30 days` }, { label: 'See who', ask }] });
   }
-  for (const w of (await who.moreWork?.()) ?? []) items.push({ ...w, kind: 'module', link: `/c/new?q=${encodeURIComponent(w.ask)}` });
+  const more = (await who.moreWork?.()) ?? [];
+  // A module's card that covers the stalled applications stands for them: one row each, once.
+  if (more.some((w) => w.covers === 'applications')) for (let n = items.length - 1; n >= 0; n--) if (items[n]!.kind === 'application') items.splice(n, 1);
+  for (const w of more) items.push({ ...w, kind: 'module', link: `/c/new?q=${encodeURIComponent(w.ask)}` });
   items.sort((a, b) => b.weight - a.weight);
   // Each kind of work keeps a place, so big loans can't hide an overdue referral.
   const top = items.slice(0, MAX_ITEMS);

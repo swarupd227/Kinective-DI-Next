@@ -21,6 +21,7 @@ describe('asking about stuck applications', () => {
       ['Draft the notice for application #2531', 'stk_draft'],
       ['Book a closing appointment for application #1769', 'stk_book'],
       ['Record that application #78 financed elsewhere with a dealer', 'stk_outcome'],
+      ['Record that we couldn’t reach Jamie (application #1769)', 'stk_outcome'],
       ['Show our pull-through and why loans were lost', 'stk_results'],
     ];
     for (const [text, tool] of cases) {
@@ -56,10 +57,11 @@ describe('wording and follow-ups', () => {
 
   it('never tells the member what DI inferred', () => {
     for (const kind of ['script', 'message', 'notice'] as const) {
-      const words = draft(kind, app, 'Ana Ruiz', 'Harborview Federal Credit Union', '2026-10-26');
+      const words = draft(kind, app, 'Ana Ruiz', 'Harborview Federal Credit Union');
       expect(words, kind).not.toMatch(/dealer|inquiry|Valley Motors|payment to/i);
     }
-    expect(draft('notice', app, 'Ana Ruiz', 'Harborview', '2026-10-26')).toMatch(/draft for compliance review, not sent/);
+    // A letter with its own lines, ending on the sender, asking for a reply counted from its date.
+    expect(draft('notice', app, 'Ana Ruiz', 'Harborview')).toMatch(/draft for compliance review, not sent[\s\S]*\n\nDear Jamie Russell,[\s\S]*within 14 days of the date of this notice[\s\S]*\n\nHarborview$/);
   });
 
   it('leaves a follow-up behind every outcome', () => {
@@ -71,8 +73,8 @@ describe('wording and follow-ups', () => {
   });
 
   it('offers at most two actions, the notice only near its deadline', () => {
-    expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 9, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft the message']);
-    expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 22, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft the message', 'Draft the notice']);
+    expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 9, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft address message']);
+    expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 22, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft address message', 'Draft Reg B notice']);
   });
 });
 
@@ -101,7 +103,7 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
 
   it('shows the evidence and the offers behind a reason', async () => {
     const jamie = await deps.stuck.application(1769, { employeeId: 1, branches: ['Westport'] });
-    expect(jamie!.payroll?.from).toBe('COASTAL ENERGY CO');
+    expect(jamie!.payroll?.from).toBe('Coastal Energy Co');
     expect(jamie!.evidence.some((e) => /Valley Motors/.test(e.what))).toBe(true);
     const patricia = await deps.stuck.application(2693, { employeeId: 1, branches: ['Westport'] });
     expect(patricia!.options!.map((o) => [o.key, o.fits])).toEqual([['asked', false], ['smaller', true], ['consolidate', true]]);
@@ -118,8 +120,13 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     const first = shown.blocks[0]!.data.items[0]!;
     expect(first.subtitle).toMatch(/^With Ana Ruiz\. /);
     expect(first.actions.map((a) => a.label)).toEqual(['Follow up with Ana']);
-    expect((await stuckModule(deps).today!(lead))!.actions!.map((a) => a.label)).toEqual(['See why', 'Follow up with Ana']);
-    expect((await stuckModule(deps).today!(ctx))!.actions!.map((a) => a.label)).toEqual(['See why', 'Draft call script for Jamie']);
+    // On Home the doing is the button and the reasons the link; one card stands for every stuck application.
+    const theirs = (await stuckModule(deps).today!(lead))!;
+    expect(theirs.actions!.map((a) => a.label)).toEqual(['Follow up with Ana', 'See why']);
+    const mine = (await stuckModule(deps).today!(ctx))!;
+    expect(mine.actions!.map((a) => a.label)).toEqual(['Draft call script for Jamie', 'See why']);
+    expect(mine).toMatchObject({ covers: 'applications', title: 'Stuck applications', badge: 'Dealer risk by noon' });
+    expect(mine.why).toContain('(#1769)');
   });
 
   it('prepares every action for approval and refuses another officer’s applications', async () => {
