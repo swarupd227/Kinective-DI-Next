@@ -5,6 +5,7 @@ import { blockSchema } from '@dinext/block-schemas';
 import { CalendarStore, counterOptions, monthlyPayment, StuckService, TaskService } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { draft, followUp, nextActions, STUCK_REQUEST, stuckModule, type StuckDeps } from '../src/index.ts';
+import { pullThroughSentence } from '../src/stuck.ts';
 
 const spec = stuckModule({ today: () => '2026-10-26' } as StuckDeps);
 const POLICY = { maxDti: 45, rate: 10.9, term: 36, consolidationTerm: 60, payrollProvesIncome: 'unconfirmed' };
@@ -78,6 +79,28 @@ describe('wording and follow-ups', () => {
   });
 });
 
+describe('pull-through', () => {
+  const base = { asOf: '2026-10-25', days: 120, categories: [{ category: 'Auto', approved: 29, funded: 28, late: 0 }, { category: 'HELOC', approved: 18, funded: 17, late: 0 }] };
+  const waiting = [
+    { applicationId: 1301, name: 'Grace Green', amount: 138_500, product: 'HELOC', decided: '2026-10-12', scheduled: '2026-11-04' },
+    { applicationId: 78, name: 'Gary Powell', amount: 28_600, product: 'Auto loan', decided: '2026-10-09', scheduled: null },
+  ];
+
+  it('keeps what is still due to close apart from what was lost, and names both', () => {
+    const said = pullThroughSentence({ ...base, unfunded: waiting, lost: [{ applicationId: 5, name: 'Lee Park', outcome: 'withdrawn', lenderType: null }, { applicationId: 6, name: 'Sam Cole', outcome: 'not_reached', lenderType: null }] }, 'at Westport');
+    expect(said).toContain('**45 of 47 approved applications funded** at Westport in the last 120 days; none of them late');
+    expect(said).toContain('**2 approved but not funded yet**: Grace Green ($138,500 HELOC, closing Nov 4) and Gary Powell ($28,600 auto loan, no closing date since approval on Oct 9).');
+    expect(said).toContain('2 applications were lost in the same period: Lee Park withdrew, reason not given; we couldn’t reach Sam Cole.');
+  });
+
+  it('counts the losses by reason when there are too many to name', () => {
+    const lost = [1, 2, 3, 4].map((n) => ({ applicationId: n, name: `Member ${n}`, outcome: 'financed_elsewhere' as const, lenderType: n < 4 ? 'Dealer' : 'Another lender' }));
+    const said = pullThroughSentence({ ...base, unfunded: [], lost }, 'across all branches');
+    expect(said).toContain('4 applications were lost in the same period: 3 financed elsewhere (a dealer); 1 financed elsewhere (another lender).');
+    expect(said).not.toContain('not funded yet');
+  });
+});
+
 const SCHEMA = 'dinext_t_test_cu';
 const up = await warehouseAvailable(SCHEMA).then((ok) => ok && tenantPool(SCHEMA).query('SELECT 1 FROM lap_credit_policy LIMIT 1').then(() => true, () => false));
 
@@ -112,6 +135,14 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
       expect(shown.text.length, name).toBeGreaterThan(40);
       for (const b of shown.blocks ?? []) expect(blockSchema.safeParse(b).success, name).toBe(true);
     }
+  });
+
+  it('never counts one application as both still to close and lost', async () => {
+    const r = await deps.stuck.pullThrough({ branches: ['Westport'] });
+    const open = new Set(r.unfunded.map((u) => u.applicationId));
+    expect(r.lost.some((l) => open.has(l.applicationId))).toBe(false);
+    expect(new Set(r.lost.map((l) => l.applicationId)).size).toBe(r.lost.length);
+    expect(r.unfunded.map((u) => u.name)).toEqual(expect.arrayContaining(['Grace Green', 'Gary Powell']));
   });
 
   it('gives a manager the officer to follow up with, not the officer’s work', async () => {

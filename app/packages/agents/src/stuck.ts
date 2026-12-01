@@ -5,7 +5,7 @@
 // to the loan system.
 import { z } from 'zod';
 import type { Block, ListBlock } from '@dinext/block-schemas';
-import { CoreError, DRAFT_NOTICE_FROM, OUTCOMES, shortDay, type CounterOption, type StuckApp, type StuckDetail, type StuckOutcome, type StuckReason, type StuckService, type StuckWho, type TaskService, type CalendarStore } from '@dinext/di-core';
+import { CoreError, DRAFT_NOTICE_FROM, OUTCOMES, shortDay, type CounterOption, type PullThrough, type StuckApp, type StuckDetail, type StuckOutcome, type StuckReason, type StuckService, type StuckWho, type TaskService, type CalendarStore } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec, type ModuleWork } from './moduleAgent.ts';
 
@@ -127,6 +127,25 @@ export function draft(kind: 'script' | 'message' | 'notice', a: StuckDetail, off
 }
 
 const OUTCOME_WORDS: Record<StuckOutcome, string> = { documents_received: 'Documents received', counter_accepted: 'Counteroffer accepted', not_reached: 'Member not reached', financed_elsewhere: 'Financed elsewhere', withdrawn: 'Withdrawn or incomplete' };
+
+const listed = (all: string[]) => (all.length < 2 ? (all[0] ?? '') : `${all.slice(0, -1).join(', ')}${all.length > 2 ? ',' : ''} and ${all.at(-1)}`);
+const NAMED = 3;
+
+/** How approvals became loans: what is still due to close kept apart from what was lost. */
+export function pullThroughSentence(r: PullThrough, where: string) {
+  const total = r.categories.reduce((s, c) => ({ approved: s.approved + c.approved, funded: s.funded + c.funded, late: s.late + c.late }), { approved: 0, funded: 0, late: 0 });
+  const open = r.unfunded.slice(0, NAMED).map((u) => `${u.name} (${usd(u.amount)} ${product(u.product)}, ${u.scheduled ? `closing ${shortDay(u.scheduled)}` : `no closing date since approval on ${shortDay(u.decided)}`})`);
+  if (r.unfunded.length > NAMED) open.push(`${r.unfunded.length - NAMED} more`);
+  const how = (l: PullThrough['lost'][number]) => (l.outcome === 'financed_elsewhere' ? `financed elsewhere${l.lenderType ? ` (${l.lenderType === 'Dealer' ? 'a dealer' : 'another lender'})` : ''}` : l.outcome === 'not_reached' ? 'not reached' : 'withdrew, reason not given');
+  const lost = r.lost.length <= NAMED
+    ? r.lost.map((l) => (l.outcome === 'not_reached' ? `we couldn’t reach ${l.name}` : `${l.name} ${how(l)}`))
+    : [...new Set(r.lost.map(how))].map((h) => `${r.lost.filter((l) => how(l) === h).length} ${h}`);
+  return [
+    `**${total.funded} of ${total.approved} approved applications funded** ${where} in the last ${r.days} days; ${total.late || 'none'} of them late (more than 10 days after approval).`,
+    r.unfunded.length ? `**${r.unfunded.length} approved but not funded yet**: ${listed(open)}.` : '',
+    r.lost.length ? `${one(r.lost.length, 'application was', 'applications were')} lost in the same period: ${lost.join('; ')}.` : '',
+  ].filter(Boolean).join(' ');
+}
 
 /** The follow-up each outcome leaves behind, so nothing is lost through silence. */
 export function followUp(outcome: StuckOutcome, a: Pick<StuckDetail, 'applicationId' | 'name' | 'notice'>, me: { userId: string; name: string }, today: string) {
@@ -315,7 +334,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const what = { script: 'Call', message: 'Send a secure message to', notice: 'Review the notice for' }[kind];
           const due = kind === 'notice' ? d.notice!.due : deps.today();
           const label = { script: 'call script', message: 'message', notice: 'incomplete-application notice' }[kind];
-          const out = task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `Task for ${ctx.user.name}`, before: 'None', after: `${what} ${d.name} · due ${shortDay(due)}` }], `I’ve prepared a task with the ${label} shown below.${kind === 'notice' ? ` It must go by ${shortDay(due)}, day 30, after compliance review; it gives ${first(d.name)} 14 days to reply.` : ''} DI sends nothing.`, `Saved the ${label} as your task, due ${shortDay(due)}.`);
+          const out = task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `Task for ${ctx.user.name}`, before: 'None', after: `${what} ${d.name} · due ${shortDay(due)} · text below` }], `I’ve prepared a task with the ${label} shown below.${kind === 'notice' ? ` It must go by ${shortDay(due)}, day 30, after compliance review; it gives ${first(d.name)} 14 days to reply.` : ''} DI sends nothing.`, `Saved the ${label} as your task, due ${shortDay(due)}.`);
           const preview: Block = { id: newBlockId('stk'), type: 'text', version: '1.0.0', title: `Draft ${label}`, provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: words } };
           return { change: { ...out.change, blocks: [preview] } };
         },
@@ -358,12 +377,12 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const who = whoOf(ctx);
           const r = await deps.stuck.pullThrough({ branches: who.branches });
           if (!r.categories.length) return { text: 'No approved applications in the last 120 days.' };
-          const total = r.categories.reduce((s, c) => ({ approved: s.approved + c.approved, funded: s.funded + c.funded, late: s.late + c.late }), { approved: 0, funded: 0, late: 0 });
-          const table = moduleTable(spec, `Approved applications, last ${r.days} days`, ctx.runId, 'stuck.pull_through', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'funded', headerName: 'Funded of approved', type: 'text' }, { field: 'late', headerName: 'Funded late', type: 'count' }, { field: 'open', headerName: 'Not funded', type: 'count' }], r.categories.map((c) => ({ category: c.category.replace(' Card', ' card'), funded: `${c.funded} of ${c.approved}`, late: c.late, open: c.approved - c.funded })), r.asOf);
+          // A column of nothing but zeros says no more than the sentence above it.
+          const late = r.categories.some((c) => c.late > 0);
+          const table = moduleTable(spec, `Approved applications, last ${r.days} days`, ctx.runId, 'stuck.pull_through', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'funded', headerName: 'Funded of approved', type: 'text' }, ...(late ? [{ field: 'late', headerName: 'Funded late', type: 'count' as const }] : []), { field: 'open', headerName: 'Not funded', type: 'count' }], r.categories.map((c) => ({ category: c.category.replace(' Card', ' card'), funded: `${c.funded} of ${c.approved}`, ...(late ? { late: c.late } : {}), open: c.approved - c.funded })), r.asOf);
           const waiting = r.unfunded.length ? moduleTable(spec, 'Approved, not funded yet', ctx.runId, 'stuck.unfunded', [{ field: 'name', headerName: 'Applicant', type: 'text' }, { field: 'loan', headerName: 'Loan', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'where', headerName: 'Where it stands', type: 'text' }], r.unfunded.map((u) => ({ name: u.name, loan: `${u.product} · #${u.applicationId}`, amount: u.amount, where: u.scheduled ? `Closing ${shortDay(u.scheduled)}` : `Approved ${shortDay(u.decided)}, no closing date` })), r.asOf) : null;
-          const lost = r.lost.map((l) => `${l.count} ${l.reason.charAt(0).toLowerCase()}${l.reason.slice(1)}`).join('; ');
           return {
-            text: `**${total.funded} of ${total.approved} approved applications funded** ${who.branches ? `at ${who.branches.join(' and ')}` : 'across all branches'} in the last ${r.days} days. ${total.late || 'None'} funded late (more than 10 days after approval), and **${total.approved - total.funded} not funded**${r.unfunded.length ? `: ${r.unfunded.slice(0, 3).map((u) => `${u.name} (${usd(u.amount)} ${product(u.product)})`).join(', ')}` : ''}.${lost ? ` Recorded as lost: ${lost}.` : ''}`,
+            text: pullThroughSentence(r, who.branches ? `at ${who.branches.join(' and ')}` : 'across all branches'),
             blocks: [...(waiting ? [bare(withRowActions(waiting, r.unfunded.map((u) => ({ link: askLink(`Show the evidence for application #${u.applicationId}`), actions: [{ label: 'See what happened', link: askLink(`Show the evidence for application #${u.applicationId}`) }] }))))] : []), bare(table)],
             suggestions: ['Which applications are stuck, and why?'],
           };

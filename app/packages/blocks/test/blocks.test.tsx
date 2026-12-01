@@ -265,6 +265,28 @@ describe('table', () => {
     expect(await screen.findByText('Westport', {}, { timeout: 4000 })).toBeInTheDocument();
     expect(screen.getByText('Q3 balance')).toBeInTheDocument();
   });
+
+  it('turns into cards when the width narrows, even if a redraw comes before the change event', async () => {
+    let narrow = false;
+    vi.stubGlobal('matchMedia', () => ({ get matches() { return narrow; }, addEventListener: () => {}, removeEventListener: () => {} }));
+    const block = { ...tableFixture, data: { columns: [{ field: 'a', headerName: 'Loan type', type: 'text' as const }, { field: 'b', headerName: 'Funded', type: 'text' as const }, { field: 'c', headerName: 'Not funded', type: 'text' as const }], rows: [{ a: 'Auto', b: '28 of 29', c: '1' }], rowCount: 1 } } as Block;
+    const ui = (title: string) => (
+      <TooltipProvider>
+        <AnnouncerProvider>
+          <BlockHostProvider value={{}}>
+            <BlockRenderer block={{ ...block, title }} />
+          </BlockHostProvider>
+        </AnnouncerProvider>
+      </TooltipProvider>
+    );
+    const { rerender } = render(ui('Pull-through'));
+    await screen.findByRole('article');
+    expect(screen.queryByRole('list', { name: 'Pull-through again' })).toBeNull();
+    narrow = true;
+    rerender(ui('Pull-through again'));
+    expect(await screen.findByRole('list', { name: 'Pull-through again' }, { timeout: 4000 })).toHaveTextContent('Funded28 of 29');
+    vi.unstubAllGlobals();
+  });
 });
 
 describe('report canvas (spec 8.5, 8.9)', () => {

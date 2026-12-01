@@ -1,6 +1,6 @@
 // Table block (FE-GEN-004): the client builds the grid from the declared columns only; the server
 // never sends grid options. Lazy-loaded so AG Grid stays out of the shell's initial bundle.
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState, useSyncExternalStore } from 'react';
 import type React from 'react';
 import type { TableBlock } from '@dinext/block-schemas';
 import { Download } from 'lucide-react';
@@ -26,17 +26,16 @@ const PHONE = '(width <= 640px)';
 const STACK_MAX_ROWS = 60;
 const NUMERIC = new Set(['number', 'currency', 'percent', 'count', 'days']);
 
-function usePhone() {
-  const query = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(PHONE) : null;
-  const [phone, setPhone] = useState(() => query?.matches ?? false);
-  useEffect(() => {
-    if (!query) return;
-    const on = () => setPhone(query.matches);
-    query.addEventListener('change', on);
-    return () => query.removeEventListener('change', on);
-  }, [query]);
-  return phone;
-}
+const canMatch = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+const watchPhone = (changed: () => void) => {
+  if (!canMatch()) return () => {};
+  const query = window.matchMedia(PHONE);
+  query.addEventListener('change', changed);
+  return () => query.removeEventListener('change', changed);
+};
+const isPhone = () => canMatch() && window.matchMedia(PHONE).matches;
+/** Read on every draw, so a redraw during a resize can't miss the change. */
+const usePhone = () => useSyncExternalStore(watchPhone, isPhone, () => false);
 
 type Column = TableBlock['data']['columns'][number];
 const cell = (c: Column, v: unknown) => (v === null || v === undefined || v === '' ? '—' : NUMERIC.has(c.type ?? 'text') && typeof v === 'number' ? formatValue(v, c.type as never, { decimals: c.type === 'percent' ? 2 : undefined }) : c.type === 'date' ? formatInstant(v) : String(v));
