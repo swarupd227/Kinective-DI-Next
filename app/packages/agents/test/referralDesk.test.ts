@@ -66,7 +66,7 @@ describe.skipIf(!up)('the Referral Desk against the warehouse', () => {
 
       const pr = (await tool('refd_priority').run({ referral_id: made[0]!.com_id, priority: 'Urgent' } as never, ctx)) as { change: { apply: unknown } };
       await tool('refd_priority').apply!(pr.change.apply as never, { approvalId: 'y' } as never, ctx as never);
-      expect((await desk.referral(made[0]!.com_id, ctx)).priority).toBe('Urgent');
+      expect((await desk.referral(made[0]!.com_id, ctx, { userId: 'user:6001' })).priority).toBe('Urgent');
 
       const sv = (await tool('refd_view_save').run({ name: 'Westport open', filters: { branch: 'Westport', open: true } } as never, ctx)) as { change: { apply: unknown } };
       await tool('refd_view_save').apply!(sv.change.apply as never, { approvalId: 'z' } as never, ctx as never);

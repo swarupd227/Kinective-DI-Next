@@ -215,19 +215,21 @@ export class ReferralDeskService {
     return made;
   }
 
-  /** A referral you can see, with who is copied on it. */
-  async referral(comId: number, ctx: CoreContext) {
-    const [r] = await rows<{ com_id: number; stage: string; priority: string; cc: unknown; type_label: string; first_name: string | null; last_name: string | null; prospect: unknown; branch: string | null }>(
+  /** A referral you can see, with who is copied on it, and whether you may only read it. */
+  async referral(comId: number, ctx: CoreContext, who: { userId: string; employeeId?: number }) {
+    const [r] = await rows<{ type_id: string; sender_user_id: string; assignee_employee_id: number | null; com_id: number; stage: string; priority: string; cc: unknown; type_label: string; first_name: string | null; last_name: string | null; prospect: unknown; branch: string | null }>(
       this.pool,
-      `SELECT c.com_id, c.stage, c.priority, c.cc, t.label AS type_label, p.first_name, p.last_name, c.prospect, COALESCE(b.name, JSON_UNQUOTE(JSON_EXTRACT(c.prospect, '$.branch'))) AS branch
+      `SELECT c.com_id, c.type_id, c.sender_user_id, c.assignee_employee_id, c.stage, c.priority, c.cc, t.label AS type_label, p.first_name, p.last_name, c.prospect, COALESCE(b.name, JSON_UNQUOTE(JSON_EXTRACT(c.prospect, '$.branch'))) AS branch
          FROM esp_com_items c JOIN mod_ref_types t ON t.type_id = c.type_id LEFT JOIN cdm_party p ON p.party_id = c.party_id LEFT JOIN cdm_location b ON b.int_id = p.primary_branch_id
         WHERE c.com_id = ? AND c.definition = 'referral'`,
       [comId],
     );
     if (!r || (ctx.purviewBranches && !ctx.purviewBranches.includes(r.branch ?? ''))) throw new CoreError('NOT_FOUND', `I can’t find referral #${comId} among those you can see.`);
     const cc = ((json(r.cc) as unknown as number[] | null) ?? []).map(Number);
-    const who = r.first_name ? `${r.first_name} ${r.last_name}` : String((json(r.prospect) ?? {}).name ?? 'a prospect');
-    return { comId: r.com_id, stage: r.stage, priority: r.priority, cc, typeLabel: r.type_label, who, open: !CLOSED_STAGES.includes(r.stage) };
+    const about = r.first_name ? `${r.first_name} ${r.last_name}` : String((json(r.prospect) ?? {}).name ?? 'a prospect');
+    // The same rule as the inbox: a loan follow-up is for lending staff, its sender and its holder.
+    const readOnly = r.type_id === 'loan_follow_up' && !ctx.lap?.details && r.sender_user_id !== who.userId && (who.employeeId === undefined || r.assignee_employee_id !== who.employeeId);
+    return { comId: r.com_id, stage: r.stage, priority: r.priority, cc, typeLabel: r.type_label, who: about, open: !CLOSED_STAGES.includes(r.stage), readOnly };
   }
 
   /** Employees by name, for copying on a referral. */

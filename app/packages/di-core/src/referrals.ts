@@ -6,7 +6,7 @@ import type { FormField, Pool, ReferralType, RouteRule } from '@dinext/tenant-db
 export interface CoreContext {
   /** Branches whose members the user may see; undefined means every branch (COM purview, spec 20.7). */
   purviewBranches?: string[];
-  /** Loan Pipeline access. Without application detail, a loan follow-up's note isn't shown. */
+  /** Loan Pipeline access. Without application detail, a loan follow-up is read-only and its note isn't shown. */
   lap?: { details: boolean };
 }
 
@@ -92,6 +92,8 @@ export interface InboxItem {
   overdue: boolean;
   notes: string | null;
   fields: Record<string, string | number>;
+  /** True when this reader may see it but not work it, and its note is withheld. */
+  readOnly?: boolean;
 }
 
 export interface InboxDetail extends InboxItem {
@@ -371,10 +373,10 @@ export class ReferralService {
     JOIN esp_com_queues q ON q.queue_id = c.to_queue_id LEFT JOIN cdm_employee e ON e.employee_id = c.assignee_employee_id`;
 
   /**
-   * Whether this reader gets the item's note. Any referral's note is for whoever may see the referral,
-   * except a loan follow-up's: that is for lending staff, and for whoever sent it or holds it.
+   * Whether this reader gets the item's note and may change it. Whoever may see a referral may, except
+   * for a loan follow-up: that is for lending staff, and for whoever sent it or holds it.
    */
-  private mayReadNote(r: Record<string, unknown>, who: { userId: string; employeeId?: number }, ctx: CoreContext) {
+  private mayWork(r: Record<string, unknown>, who: { userId: string; employeeId?: number }, ctx: CoreContext) {
     return r.type_id !== LOAN_FOLLOW_UP || Boolean(ctx.lap?.details) || r.sender_user_id === who.userId || (who.employeeId !== undefined && r.assignee_employee_id === who.employeeId);
   }
 
@@ -409,7 +411,7 @@ export class ReferralService {
     }
     const [rows] = await this.pool.query(`${ReferralService.ITEM_SQL} WHERE ${where.join(' AND ')} ORDER BY c.created_at ASC LIMIT ?`, [...params, limit]);
     const now = new Date();
-    const items = (rows as Record<string, unknown>[]).map((r) => ({ ...this.toItem(r, now), ...(this.mayReadNote(r, who, ctx) ? {} : { notes: null }) }));
+    const items = (rows as Record<string, unknown>[]).map((r) => ({ ...this.toItem(r, now), ...(this.mayWork(r, who, ctx) ? {} : { notes: null, readOnly: true }) }));
     return items.sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.createdAt.localeCompare(b.createdAt));
   }
 
@@ -420,15 +422,19 @@ export class ReferralService {
     if (!row) throw new CoreError('NOT_FOUND', `Referral #${comId} was not found.`);
     const item = this.toItem(row);
     if (item.senderUserId !== who.userId && ctx.purviewBranches && !ctx.purviewBranches.includes(item.branch)) throw new CoreError('NOT_FOUND', `Referral #${comId} was not found.`);
+    const allowed = this.mayWork(row, who, ctx);
     const [lines] = await this.pool.query('SELECT kind, text, created_at FROM esp_com_lines WHERE com_id = ? ORDER BY line_id', [comId]);
     const [q] = await this.pool.query('SELECT * FROM esp_com_queues WHERE queue_id = ?', [row.to_queue_id]);
     const names = await this.names();
     return {
       ...item,
       // Said rather than left blank, so nobody takes it that nothing was written.
-      ...(item.notes && !this.mayReadNote(row, who, ctx) ? { notes: WITHHELD_NOTE } : {}),
+      ...(allowed ? {} : { readOnly: true, notes: item.notes ? WITHHELD_NOTE : null }),
       stages: await this.stages(),
-      history: (lines as { kind: string; text: string; created_at: string }[]).map((l) => ({ kind: l.kind, text: l.text, at: `${String(l.created_at).replace(' ', 'T')}Z` })),
+      history: (lines as { kind: string; text: string; created_at: string }[])
+        // Notes added later, and the words given when a stage changed, are withheld with the note.
+        .filter((l) => allowed || l.kind !== 'note')
+        .map((l) => ({ kind: l.kind, text: allowed || l.kind !== 'stage' ? l.text : l.text.replace(/^(.*? moved this from .*? to [^.]*\.).*$/s, '$1'), at: `${String(l.created_at).replace(' ', 'T')}Z` })),
       team: members((q as QueueRow[])[0]!).map((employeeId) => ({ employeeId, name: names.get(employeeId)! })),
     };
   }
@@ -437,6 +443,7 @@ export class ReferralService {
   private async workable(comId: number, meta: ChangeMeta, ctx: CoreContext) {
     const item = await this.item(comId, meta, ctx);
     if (ctx.purviewBranches && !ctx.purviewBranches.includes(item.branch)) throw new CoreError('NO_ACCESS', `Referral #${comId} is outside your purview.`);
+    if (item.readOnly) throw new CoreError('NO_ACCESS', `Application follow-ups are worked by lending staff. Ask ${item.assignee?.name ?? 'the lending team'} about #${comId}.`);
     return item;
   }
 

@@ -624,7 +624,7 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
     if (!wf || !session.apps.includes('referrals')) return null;
     const purview = PERSONAS[persona].purview;
     const d = await wf.referrals.item(comId, { userId: session.user.id, employeeId: PERSONAS[persona].employeeId }, { purviewBranches: purview, lap: lapAccess(persona) });
-    return { ...referralView(d, wf.relationship ?? null), history: d.history, team: d.team, stages: d.stages, canWork: !purview || purview.includes(d.branch) };
+    return { ...referralView(d, wf.relationship ?? null), history: d.history, team: d.team, stages: d.stages, canWork: !d.readOnly && (!purview || purview.includes(d.branch)) };
   };
 
   const rt: LiveRuntime = {
@@ -933,7 +933,7 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
       const wf = tenant?.runtime.workflow;
       const s = PERSONAS[persona].session;
       if (!wf || !s.apps.includes('referrals')) return null;
-      const ctx = { purviewBranches: PERSONAS[persona].purview };
+      const ctx = { purviewBranches: PERSONAS[persona].purview, lap: lapAccess(persona) };
       const meta = { userId: s.user.id, userName: s.user.name, employeeId: PERSONAS[persona].employeeId };
       const notify: Notice[] = [];
       if (action.kind === 'note') await wf.referrals.addNote(comId, action.text, meta, ctx);

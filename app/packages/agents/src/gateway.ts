@@ -722,6 +722,7 @@ export class ToolGateway {
         case 'referral.reassign': {
           const item = await this.deps.referrals.item(Number(args.referral_id), { userId: ctx.user.id, employeeId: ctx.employeeId }, ctx);
           if (ctx.purviewBranches && !ctx.purviewBranches.includes(item.branch)) return { ok: false, code: 'NO_ACCESS', content: { error: 'NO_ACCESS', message: `Referral #${item.comId} is outside your purview.` } };
+          if (item.readOnly) return { ok: false, code: 'NO_ACCESS', content: { error: 'NO_ACCESS', message: `Application follow-ups are worked by lending staff. Ask ${item.assignee?.name ?? 'the lending team'} about #${item.comId}.` } };
           const payload: ChangePayload = { comId: item.comId };
           if (def.operation === 'referral.stage.update') {
             const named = await this.deps.referrals.stageNamed(String(args.stage));

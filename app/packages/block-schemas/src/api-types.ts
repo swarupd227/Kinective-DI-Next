@@ -166,6 +166,8 @@ export interface ReferralSummary {
   overdue: boolean;
   notes: string | null;
   fields: Record<string, string | number>;
+  /** This person may see it but not work it, and its note is withheld. */
+  readOnly?: boolean;
 }
 
 export interface ReferralDetail extends ReferralSummary {

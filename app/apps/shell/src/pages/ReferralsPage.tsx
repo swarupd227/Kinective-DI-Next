@@ -119,7 +119,7 @@ function Row({ item, showAssignee, selected, onOpen, edit, compact }: { item: Re
     onError: (err) => toast.show(err instanceof ApiError ? err.message : 'That didn’t go through. Try again.'),
   });
   const team = edit?.teams[item.queueName] ?? [];
-  const inline = edit && !compact && isOpen(item.stage) ? edit : null;
+  const inline = edit && !compact && !item.readOnly && isOpen(item.stage) ? edit : null;
   const label = `referral #${item.comId}, ${item.name}`;
   return (
     <div className={clsx(styles.row, selected && styles.rowSelected, inline && styles.rowEditable)}>
@@ -271,15 +271,27 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
         <Button icon={<UserRound size={14} aria-hidden />} onClick={() => useUi.getState().openWorkspace({ kind: 'member', ref: r.memberRef, label: r.name })}>
           Open {terms.person}
         </Button>
-        <Button icon={<Sparkles size={14} aria-hidden />} onClick={() => void startThread(`Prepare me for my meeting with ${r.name}`, [chip]).then((t) => navigate(`/c/${t}`))}>
-          Prepare me
-        </Button>
-        {r.fields.application_id !== undefined && (
-          <Button icon={<Landmark size={14} aria-hidden />} onClick={() => navigate(`/m/lap?id=${r.fields.application_id}`)}>
-            Open application
-          </Button>
+        {/* Someone who may only read it asks its holder, through a task DI prepares for approval. */}
+        {r.readOnly ? (
+          r.assignee && (
+            <Button icon={<MessageSquarePlus size={14} aria-hidden />} onClick={() => void startThread(`Create a task for ${r.assignee!.name} to update me on ${r.name}`).then((t) => navigate(`/c/${t}`))}>
+              Ask {r.assignee.name}
+            </Button>
+          )
+        ) : (
+          <>
+            <Button icon={<Sparkles size={14} aria-hidden />} onClick={() => void startThread(`Prepare me for my meeting with ${r.name}`, [chip]).then((t) => navigate(`/c/${t}`))}>
+              Prepare me
+            </Button>
+            {r.fields.application_id !== undefined && (
+              <Button icon={<Landmark size={14} aria-hidden />} onClick={() => navigate(`/m/lap?id=${r.fields.application_id}`)}>
+                Open application
+              </Button>
+            )}
+          </>
         )}
       </div>
+      {r.readOnly && <p className={styles.rowSub}>Lending staff work this follow-up.</p>}
 
       {canAct && (
         <div className={styles.work}>

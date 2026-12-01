@@ -2,7 +2,7 @@
 // that fit policy, and every action ending in a staff task. DI decides no credit and contacts nobody.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
-import { ApprovalStore, CalendarStore, counterOptions, monthlyPayment, PipelineService, ReferralService, StuckService, TaskService } from '@dinext/di-core';
+import { ApprovalStore, CalendarStore, counterOptions, monthlyPayment, PipelineService, ReferralDeskService, ReferralService, StuckService, TaskService } from '@dinext/di-core';
 import { createPool, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { draft, followUp, nextActions, STUCK_REQUEST, stuckModule, type StuckDeps } from '../src/index.ts';
 import { stuckFollowUp, ToolGateway, type LapTaskPayload } from '../src/gateway.ts';
@@ -197,7 +197,7 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     await admin.end();
   });
 
-  it('shows a loan follow-up’s note to lending staff, its sender and its holder only', async () => {
+  it('lets only lending staff, its sender and its holder read and work a loan follow-up', async () => {
     const referrals = new ReferralService(pool, 'credit_union');
     const westport = { purviewBranches: ['Westport'] };
     const [julian] = await deps.stuck.queue({ branches: ['Westport'] }).then((q) => q.items.filter((a) => a.applicationId === 2531));
@@ -215,6 +215,22 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
       expect(await seen({ userId: 'user:9229' }, { details: true })).toEqual([note, note]);
       expect(await seen({ userId: 'user:5120' })).toEqual([note, note]);
       expect(await seen({ userId: 'user:6101', employeeId: 1 })).toEqual([note, note]);
+      // Ana notes what she heard; member services sees neither that nor the words given on a stage change.
+      const ana = { userId: 'user:6101', userName: 'Ana Ruiz', employeeId: 1 };
+      await referrals.addNote(made.comId, 'Left voicemail about the address.', ana, westport);
+      await referrals.transition(made.comId, 'Active', 'Chasing the photo ID.', ana, westport);
+      const sofia = { userId: 'user:6004', userName: 'Sofia Ruiz', employeeId: 4 };
+      const theirs = await referrals.item(made.comId, sofia, westport);
+      expect(theirs.readOnly).toBe(true);
+      expect(theirs.history.map((h) => h.text).join(' ')).not.toMatch(/voicemail|photo ID/);
+      expect(theirs.history.map((h) => h.text)).toContain('Ana Ruiz moved this from New Referral to Active.');
+      for (const change of [() => referrals.addNote(made.comId, 'x', sofia, westport), () => referrals.transition(made.comId, 'Done', undefined, sofia, westport), () => referrals.reassign(made.comId, 4, sofia, westport), () => referrals.reprioritize(made.comId, 'Low', sofia, westport)]) await expect(change()).rejects.toMatchObject({ code: 'NO_ACCESS' });
+      const gateway = new ToolGateway({ referrals, approvals: new ApprovalStore(pool) });
+      const asked = await gateway.call('referral_note_add', { referral_id: made.comId, note: 'Called them.' }, { user: { id: sofia.userId, name: sofia.userName }, apps: ['referrals'], purviewBranches: ['Westport'], employeeId: 4, runId: 'R-stk-ro', threadId: 'thr_stkro', members: new Map() }, 'inbox');
+      expect(asked).toMatchObject({ ok: false, code: 'NO_ACCESS' });
+      const desk = new ReferralDeskService(pool, referrals);
+      expect((await desk.referral(made.comId, westport, sofia)).readOnly).toBe(true);
+      expect((await desk.referral(made.comId, { ...westport, lap: { details: true } }, { userId: 'user:9229' })).readOnly).toBe(false);
     } finally {
       const admin = createPool(`${process.env.DI_DB_ADMIN_URL ?? 'mysql://root:dinext_local_root@127.0.0.1:3307'}/${SCHEMA}`);
       await admin.query('DELETE FROM esp_com_lines WHERE com_id = ?', [made.comId]);

@@ -51,6 +51,13 @@ export function referralDeskModule(svc: ReferralDeskService, report: ReferralRep
   const need = (ctx: ModuleContext) => {
     if (!ctx.modules.includes('refdesk')) throw new CoreError('NO_ACCESS', NO_ACCESS);
   };
+  /** A referral about to be changed: refused where this person may only read it. */
+  const workable = async (comId: number, ctx: ModuleContext) => {
+    // Lending staff are those who work stuck applications.
+    const r = await svc.referral(comId, { ...ctx, lap: { details: ctx.modules.includes('stuck') } }, { userId: ctx.user.id, employeeId: ctx.employeeId });
+    if (r.readOnly) throw new CoreError('NO_ACCESS', `Application follow-ups are worked by lending staff, so #${r.comId} is read-only for you.`);
+    return r;
+  };
   const sources: ModuleSpec['sources'] = [{ kind: 'table', label: 'Referrals', ref: 'table:esp_com_items' }];
   const listTable = (spec: ModuleSpec, title: string, runId: string, items: Awaited<ReturnType<ReferralReportService['list']>>['items']) =>
     moduleTable(spec, title, runId, 'referral.desk.view', [text('id', 'Referral'), text('created', 'Made'), text('type', 'Type'), text('member', person === 'member' ? 'Member' : 'Customer'), text('branch', 'Branch'), text('stage', 'Stage'), text('sender', 'From')], items.slice(0, 200).map((r) => ({ id: `#${r.comId}`, created: r.created, type: r.type, member: r.member, branch: r.branch, stage: r.stage, sender: r.sender })));
@@ -145,7 +152,7 @@ A referral for an existing ${person} is the Referral agent's; moving a stage, a 
         input: z.object({ referral_id: z.number().int().positive(), people: z.array(z.string().min(2).max(80)).min(1).max(5) }).strict(),
         run: async (a: { referral_id: number; people: string[] }, ctx) => {
           need(ctx);
-          const r = await svc.referral(a.referral_id, ctx);
+          const r = await workable(a.referral_id, ctx);
           const who = await svc.employees(a.people);
           const all = [...new Set([...r.cc, ...who.map((w) => w.employeeId)])];
           return {
@@ -169,7 +176,7 @@ A referral for an existing ${person} is the Referral agent's; moving a stage, a 
         input: z.object({ referral_id: z.number().int().positive(), priority: z.enum(PRIORITIES) }).strict(),
         run: async (a: { referral_id: number; priority: (typeof PRIORITIES)[number] }, ctx) => {
           need(ctx);
-          const r = await svc.referral(a.referral_id, ctx);
+          const r = await workable(a.referral_id, ctx);
           if (!r.open) return { text: `Referral #${r.comId} is closed as ${r.stage}; its priority no longer matters.` };
           if (r.priority === a.priority) return { text: `Referral #${r.comId} is already ${a.priority} priority.` };
           return {
