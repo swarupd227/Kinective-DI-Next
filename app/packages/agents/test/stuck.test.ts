@@ -112,6 +112,16 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     }
   });
 
+  it('gives a manager the officer to follow up with, not the officer’s work', async () => {
+    const lead = { ...ctx, user: { id: 'user:5120', name: 'Marcus Reed' }, employeeId: 6, leads: true };
+    const shown = (await tool('stk_queue').run({} as never, lead)) as { blocks: { data: { items: { subtitle: string; actions: { label: string }[] }[] } }[] };
+    const first = shown.blocks[0]!.data.items[0]!;
+    expect(first.subtitle).toMatch(/^With Ana Ruiz\. /);
+    expect(first.actions.map((a) => a.label)).toEqual(['Follow up with Ana']);
+    expect((await stuckModule(deps).today!(lead))!.actions!.map((a) => a.label)).toEqual(['See why', 'Follow up with Ana']);
+    expect((await stuckModule(deps).today!(ctx))!.actions!.map((a) => a.label)).toEqual(['See why', 'Draft call script for Jamie']);
+  });
+
   it('prepares every action for approval and refuses another officer’s applications', async () => {
     for (const [name, args] of [['stk_send_counter', { application_id: 2693, option: 'B' }], ['stk_draft', { application_id: 2531, kind: 'notice' }], ['stk_book', { application_id: 1769 }], ['stk_outcome', { application_id: 78, outcome: 'financed_elsewhere', lender_type: 'Dealer' }]] as const) {
       const out = (await tool(name).run(args as never, ctx)) as { change?: { summary: string } };

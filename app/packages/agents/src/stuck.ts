@@ -60,7 +60,15 @@ export function nextActions(a: Pick<StuckApp, 'applicationId' | 'reason' | 'noti
   return [{ label: 'Create a follow-up', ask: `Create a follow-up task for application #${id}` }, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [{ label: 'Draft the notice', ask: `Draft the notice for application #${id}` }] : [])];
 }
 
-export function queueList(items: StuckApp[], runId: string): ListBlock {
+/** For someone who leads: ask the officer, and see the offers where there are any. */
+export function leadActions(a: Pick<StuckApp, 'applicationId' | 'reason' | 'owner'>): Action[] {
+  const id = a.applicationId;
+  return [{ label: `Follow up with ${first(a.owner)}`.slice(0, 30), ask: `Create a follow-up task for application #${id}` }, ...(a.reason === 'structure' ? [{ label: 'See the options', ask: `Show the options for application #${id}` }] : [])];
+}
+/** Whether the viewer leads the person this application belongs to. */
+const others = (a: Pick<StuckApp, 'ownerId'>, viewer?: { employeeId?: number; leads?: boolean }) => Boolean(viewer?.leads && a.ownerId !== viewer.employeeId);
+
+export function queueList(items: StuckApp[], runId: string, viewer?: { employeeId?: number; leads?: boolean }): ListBlock {
   return {
     id: newBlockId('stk'),
     type: 'list',
@@ -73,11 +81,11 @@ export function queueList(items: StuckApp[], runId: string): ListBlock {
       items: items.slice(0, SHOWN).map((a) => ({
         id: `stk${a.applicationId}`,
         title: title(a).slice(0, 160),
-        subtitle: `${a.why} ${a.risk}`.slice(0, 240),
+        subtitle: `${others(a, viewer) ? `With ${a.owner}. ` : ''}${a.why} ${a.risk}`.slice(0, 240),
         lead: a.due === 'Today by noon' ? 'By noon' : a.due,
         link: askLink(`Show the evidence for application #${a.applicationId}`),
         badge: BADGE[a.reason],
-        actions: nextActions(a).slice(0, 2).map((x) => ({ label: x.label, link: askLink(x.ask) })),
+        actions: (others(a, viewer) ? leadActions(a) : nextActions(a)).slice(0, 2).map((x) => ({ label: x.label, link: askLink(x.ask) })),
       })),
     },
   };
@@ -100,7 +108,7 @@ export function draft(kind: 'script' | 'message' | 'notice', a: StuckDetail, off
   const payment = a.rate && a.term ? ` The approved rate is ${a.rate}% for ${a.term} months.` : '';
   if (kind === 'notice') {
     const needed = a.reason === 'identity' ? 'proof of your current address and a photo ID' : a.hold ? a.hold.label.replace(/ (?:hasn’t|isn’t) .*$| is outstanding$/, '').toLowerCase() : 'the information listed in our earlier request';
-    return `NOTICE OF INCOMPLETE APPLICATION — draft for compliance review, not sent. Dear ${a.name}: we received your application for a ${usd(a.amount)} ${loan} on ${shortDay(a.applied)}. To continue we need ${needed}. Please provide it by ${shortDay(addDays(today, 14))}. If we don’t receive it by then, we can’t consider your application further. ${institution}`;
+    return `NOTICE OF INCOMPLETE APPLICATION — draft for compliance review, not sent. Dear ${a.name}: we received your application for a ${usd(a.amount)} ${loan} on ${shortDay(a.applied)}. To continue we need ${needed}. Please send this by ${shortDay(addDays(today, 14))}. If we don’t receive it by then, we can’t consider your application further. ${institution}`;
   }
   if (kind === 'message') {
     return a.reason === 'identity'
@@ -154,7 +162,7 @@ export function stuckModule(deps: StuckDeps): ModuleSpec {
     return a;
   };
   const optionsTable = (a: StuckDetail, runId: string): Block => {
-    const table = moduleTable(spec, `Options for #${a.applicationId}, worked from policy`, runId, 'stuck.counteroffer', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'payment', headerName: 'Payment a month', type: 'currency' }, { field: 'months', headerName: 'Months', type: 'count' }, { field: 'change', headerName: 'Change from today', type: 'currency' }, { field: 'dti', headerName: 'Debt-to-income', type: 'text' }, { field: 'fits', headerName: 'Fits policy?', type: 'text' }], a.options!.map((o) => ({ option: o.label, payment: o.payment, months: o.months, change: o.monthlyChange, dti: `${o.dti}%`, fits: o.fits ? 'Yes' : 'No' })), a.asOf);
+    const table = moduleTable(spec, `Options for #${a.applicationId}, worked from policy`, runId, 'stuck.counteroffer', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'payment', headerName: 'A month', type: 'currency' }, { field: 'change', headerName: 'Change', type: 'currency' }, { field: 'dti', headerName: 'Debt-to-income', type: 'text' }], a.options!.map((o) => ({ option: `${o.label.replace(/, paying off the .*$/, ', pays off card')}, ${o.months} months`, payment: o.payment, change: o.monthlyChange, dti: `${o.dti}%, ${o.fits ? 'fits' : 'over limit'}` })), a.asOf);
     return withRowActions(table, a.options!.map((o) => (o.key !== 'asked' && o.fits ? { actions: [{ label: 'Send to underwriting', link: askLink(`Send option ${o.key === 'smaller' ? 'A' : 'B'} for application #${a.applicationId} to underwriting`) }] } : undefined)));
   };
   const said = (o: CounterOption) => `**${o.label}**: ${usd(o.payment)} a month over ${o.months} months, ${o.monthlyChange >= 0 ? `${usd(o.monthlyChange)} more` : `${usd(-o.monthlyChange)} less`} than today, debt-to-income ${o.dti}%${o.fits ? '' : ', over the limit'}${o.saves ? `, saving about ${usd(o.saves)} a year in card interest` : ''}.`;
@@ -208,7 +216,8 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
       const clear = items.filter((x) => x.reason !== 'waiting');
       if (!clear.length) return null;
       const lead = clear[0]!;
-      return { id: 'stk_queue', title: `${one(clear.length, 'application needs', 'applications need')} a different next step`, why: `${queueSentence(clear)}. First: ${lead.name}, ${usd(lead.amount)} ${product(lead.product)}.`, badge: lead.due === 'Today by noon' ? 'By noon' : 'Today', ask: 'Which applications are stuck, and why?', weight: 130, actions: [{ label: 'See why', ask: 'Which applications are stuck, and why?' }, nextActions(lead).map((x) => ({ label: `${x.label.replace(/^Draft the /, 'Draft ')} for ${first(lead.name)}`.slice(0, 30), ask: x.ask }))[0]!] };
+      const second = others(lead, ctx) ? leadActions(lead)[0]! : nextActions(lead).map((x) => ({ label: `${x.label.replace(/^Draft the /, 'Draft ')} for ${first(lead.name)}`.slice(0, 30), ask: x.ask }))[0]!;
+      return { id: 'stk_queue', title: `${one(clear.length, 'application needs', 'applications need')} a different next step`, why: `${queueSentence(clear)}. First: ${lead.name}, ${usd(lead.amount)} ${product(lead.product)}.`, badge: lead.due === 'Today by noon' ? 'By noon' : 'Today', ask: 'Which applications are stuck, and why?', weight: 130, actions: [{ label: 'See why', ask: 'Which applications are stuck, and why?' }, second] };
     },
     tools: [
       {
@@ -224,7 +233,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const lead = items[0]!;
           return {
             text: `**${one(items.length, 'application needs', 'applications need')} attention**${clear.length ? `: ${queueSentence(clear)}${rest ? `; ${rest} more ${rest === 1 ? 'is' : 'are'} past ${rest === 1 ? 'its' : 'their'} time limit` : ''}` : ''}. Start with **${lead.name}** (${usd(lead.amount)} ${product(lead.product)}), ${lead.due.toLowerCase()}: ${lead.why}${items.length > SHOWN ? ` The first ${SHOWN} are listed.` : ''} Underwriters make the credit decisions; these keep each one moving.`,
-            blocks: [queueList(items, ctx.runId)],
+            blocks: [queueList(items, ctx.runId, ctx)],
             suggestions: [`Show the evidence for application #${lead.applicationId}`, 'Show our pull-through and why loans were lost'],
           };
         },
@@ -285,7 +294,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const words = draft(kind, d, ctx.user.name, deps.institution, deps.today());
           const what = { script: 'Call', message: 'Send a secure message to', notice: 'Review the notice for' }[kind];
           const due = kind === 'notice' ? d.notice!.due : deps.today();
-          return task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `${d.name}, #${d.applicationId}`, before: 'No task', after: `Due ${shortDay(due)}` }], `Here’s the draft, saved as your task when you approve. DI sends nothing.\n\n${words}`, `Saved the draft as your task, due ${shortDay(due)}.`);
+          return task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `${d.name}, #${d.applicationId}`, before: 'No task', after: `Due ${shortDay(due)}` }], `Here’s the draft, saved as your task when you approve. DI sends nothing.\n\n${/[.!?”"]$/.test(words) ? words : `${words}.`}`, `Saved the draft as your task, due ${shortDay(due)}.`);
         },
         apply: applyTask,
       },
