@@ -193,7 +193,7 @@ export function taskCard(d: LapTaskDraft, input: Pick<PipelineInput, 'runId' | '
   const n = items.length;
   // One owner for every row is said once, which leaves the reason its width on a phone.
   const one = new Set(items.map((i) => i.to)).size === 1 ? items[0]!.to : null;
-  const likely = items.some((i) => i.inferred) ? ' Why a loan is stuck is likely, not certain: don’t quote it to the member.' : '';
+  const likely = items.some((i) => i.inferred) ? ' The stuck reasons are DI’s best reading, not certain: don’t quote them to the member.' : '';
   return {
     id: newBlockId('apr'),
     type: 'approval_card',

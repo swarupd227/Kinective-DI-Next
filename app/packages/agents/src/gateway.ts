@@ -465,7 +465,7 @@ export function stuckFollowUp(s: Pick<StuckApp, 'applicationId' | 'product' | 'r
 /** What the task's owner does about each kind of reason. */
 const STUCK_NEXT: Partial<Record<StuckApp['reason'], string>> = {
   shopping: 'call before noon.',
-  structure: 'look at the options and send one to underwriting.',
+  structure: 'send underwriting a smaller amount, or a loan that pays off a dearer card, whichever fits the limit.',
   identity: 'ask them to confirm the new address, or to bring photo ID and proof of address.',
   unfunded: 'make a short, no-pressure call to ask what happened.',
 };
