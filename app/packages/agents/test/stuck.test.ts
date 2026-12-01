@@ -194,6 +194,32 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     await admin.end();
   });
 
+  it('shows a loan follow-up’s note to lending staff, its sender and its holder only', async () => {
+    const referrals = new ReferralService(pool, 'credit_union');
+    const westport = { purviewBranches: ['Westport'] };
+    const [julian] = await deps.stuck.queue({ branches: ['Westport'] }).then((q) => q.items.filter((a) => a.applicationId === 2531));
+    const made = await referrals.create({ typeId: 'loan_follow_up', partyId: julian!.partyId, fields: { application_id: '2531' }, notes: 'Identity check failed: the address didn’t match.', toQueueId: (await referrals.route('loan_follow_up', julian!.partyId)).queueId, assigneeEmployeeId: 1 }, { approvalId: 'apr_stk_note', runId: 'R-stk-note', userId: 'user:5120', userName: 'Marcus Reed', employeeId: 6 }, westport);
+    try {
+      const seen = async (who: { userId: string; employeeId?: number }, lap?: { details: boolean }) => {
+        const ctx = { ...westport, ...(lap ? { lap } : {}) };
+        const listed = (await referrals.inbox('team', who, ctx, 500)).find((i) => i.comId === made.comId)!;
+        return [listed.notes, (await referrals.item(made.comId, who, ctx)).notes];
+      };
+      const note = 'Identity check failed: the address didn’t match.';
+      // Member services sees that there is a follow-up, not what it says.
+      expect(await seen({ userId: 'user:6004', employeeId: 4 })).toEqual([null, 'The note is for staff with lending access.']);
+      expect(await seen({ userId: 'user:4410' }, { details: false })).toEqual([null, 'The note is for staff with lending access.']);
+      expect(await seen({ userId: 'user:9229' }, { details: true })).toEqual([note, note]);
+      expect(await seen({ userId: 'user:5120' })).toEqual([note, note]);
+      expect(await seen({ userId: 'user:6101', employeeId: 1 })).toEqual([note, note]);
+    } finally {
+      const admin = createPool(`${process.env.DI_DB_ADMIN_URL ?? 'mysql://root:dinext_local_root@127.0.0.1:3307'}/${SCHEMA}`);
+      await admin.query('DELETE FROM esp_com_lines WHERE com_id = ?', [made.comId]);
+      await admin.query('DELETE FROM esp_com_items WHERE com_id = ?', [made.comId]);
+      await admin.end();
+    }
+  });
+
   it('prepares every action for approval and refuses another officer’s applications', async () => {
     for (const [name, args] of [['stk_send_counter', { application_id: 2693, option: 'B' }], ['stk_draft', { application_id: 2531, kind: 'notice' }], ['stk_book', { application_id: 1769 }], ['stk_outcome', { application_id: 78, outcome: 'financed_elsewhere', lender_type: 'Dealer' }]] as const) {
       const out = (await tool(name).run(args as never, ctx)) as { change?: { summary: string } };

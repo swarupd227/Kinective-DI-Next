@@ -798,7 +798,7 @@ export class Concierge {
   /** Works the user's referrals, live or offline. A change waits on its approval card. */
   private async inbox(turn: ConciergeTurn, text: string, sink: RunSink, usage: Usage[], report: (r: InboxOutcome) => void): Promise<ConciergeDecision> {
     const gateway = turn.tenant.workflow!.gateway;
-    const input = { runId: turn.runId, threadId: turn.threadId, text, user: turn.user, tenant: { name: turn.tenant.name, institutionType: turn.tenant.institutionType }, apps: turn.apps, purviewBranches: turn.purviewBranches, employeeId: turn.employeeId };
+    const input = { runId: turn.runId, threadId: turn.threadId, text, user: turn.user, tenant: { name: turn.tenant.name, institutionType: turn.tenant.institutionType }, apps: turn.apps, purviewBranches: turn.purviewBranches, employeeId: turn.employeeId, lap: turn.lap };
     const r = this.deps.model ? await runInbox(input, { model: this.deps.model, gateway }, sink) : await runInboxOffline(input, { gateway }, sink);
     usage.push(...r.usage);
     report(r);

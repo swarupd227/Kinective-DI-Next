@@ -29,6 +29,8 @@ export interface InboxInput {
   apps: string[];
   purviewBranches?: string[];
   employeeId?: number;
+  /** Loan Pipeline access, which a loan follow-up's note needs. */
+  lap?: GatewayContext['lap'];
 }
 
 export interface InboxOutcome {
@@ -145,7 +147,7 @@ Rules:
 }
 
 function context(input: InboxInput): GatewayContext {
-  return { user: input.user, apps: input.apps, purviewBranches: input.purviewBranches, runId: input.runId, threadId: input.threadId, members: new Map(), employeeId: input.employeeId };
+  return { user: input.user, apps: input.apps, purviewBranches: input.purviewBranches, runId: input.runId, threadId: input.threadId, members: new Map(), employeeId: input.employeeId, lap: input.lap };
 }
 
 export async function runInbox(input: InboxInput, deps: { model: ModelClient; gateway: ToolGateway }, sink: RunSink): Promise<InboxOutcome> {

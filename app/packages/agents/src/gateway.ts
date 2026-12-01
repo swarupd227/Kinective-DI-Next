@@ -698,13 +698,13 @@ export class ToolGateway {
           return { ok: true, content: { count: items.length, overdue: items.filter((i) => i.overdue).length, referrals: items.slice(0, 25).map((i) => ({ referral_id: i.comId, member: i.name, type: i.typeLabel, branch: i.branch, stage: i.stage, priority: i.priority, age_days: i.ageDays, overdue: i.overdue, assignee: i.assignee?.name ?? null })) }, inbox: items };
         }
         case 'referral.get': {
-          const item = await this.deps.referrals.item(Number(args.referral_id), { userId: ctx.user.id }, ctx);
+          const item = await this.deps.referrals.item(Number(args.referral_id), { userId: ctx.user.id, employeeId: ctx.employeeId }, ctx);
           return { ok: true, content: { referral_id: item.comId, member: item.name, type: item.typeLabel, stage: item.stage, priority: item.priority, age_days: item.ageDays, overdue: item.overdue, assignee: item.assignee?.name ?? null, notes: item.notes, history: item.history.slice(-8).map((h) => h.text), team: item.team.map((m) => m.name) }, item };
         }
         case 'referral.stage.update':
         case 'referral.note.add':
         case 'referral.reassign': {
-          const item = await this.deps.referrals.item(Number(args.referral_id), { userId: ctx.user.id }, ctx);
+          const item = await this.deps.referrals.item(Number(args.referral_id), { userId: ctx.user.id, employeeId: ctx.employeeId }, ctx);
           if (ctx.purviewBranches && !ctx.purviewBranches.includes(item.branch)) return { ok: false, code: 'NO_ACCESS', content: { error: 'NO_ACCESS', message: `Referral #${item.comId} is outside your purview.` } };
           const payload: ChangePayload = { comId: item.comId };
           if (def.operation === 'referral.stage.update') {

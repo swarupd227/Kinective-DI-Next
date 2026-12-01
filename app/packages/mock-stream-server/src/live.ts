@@ -617,7 +617,7 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
     const session = PERSONAS[persona].session;
     if (!wf || !session.apps.includes('referrals')) return null;
     const purview = PERSONAS[persona].purview;
-    const d = await wf.referrals.item(comId, { userId: session.user.id }, { purviewBranches: purview });
+    const d = await wf.referrals.item(comId, { userId: session.user.id, employeeId: PERSONAS[persona].employeeId }, { purviewBranches: purview, lap: lapAccess(persona) });
     return { ...referralView(d, wf.relationship ?? null), history: d.history, team: d.team, stages: d.stages, canWork: !purview || purview.includes(d.branch) };
   };
 
@@ -792,7 +792,7 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
       const s = PERSONAS[persona].session;
       if (!wf || !s.apps.includes('referrals')) return null;
       const who = { userId: s.user.id, employeeId: PERSONAS[persona].employeeId };
-      const ctx = { purviewBranches: PERSONAS[persona].purview };
+      const ctx = { purviewBranches: PERSONAS[persona].purview, lap: lapAccess(persona) };
       const [items, mine, team] = await Promise.all([wf.referrals.inbox(box, who, ctx), wf.referrals.inbox('mine', who, ctx), wf.referrals.inbox('team', who, ctx)]);
       const own = worksOwnQueue(persona);
       // Mine and Team can be edited in the list; Sent is read-only (being the sender lets you read, not work).

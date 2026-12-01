@@ -6,7 +6,13 @@ import type { FormField, Pool, ReferralType, RouteRule } from '@dinext/tenant-db
 export interface CoreContext {
   /** Branches whose members the user may see; undefined means every branch (COM purview, spec 20.7). */
   purviewBranches?: string[];
+  /** Loan Pipeline access. Without application detail, a loan follow-up's note isn't shown. */
+  lap?: { details: boolean };
 }
+
+/** A loan follow-up can say why an application is stuck, with credit report detail in it. */
+const LOAN_FOLLOW_UP = 'loan_follow_up';
+export const WITHHELD_NOTE = 'The note is for staff with lending access.';
 
 export interface PartyHit {
   partyId: number;
@@ -358,11 +364,19 @@ export class ReferralService {
     };
   }
 
-  private static readonly ITEM_SQL = `SELECT c.com_id, c.party_id, c.prospect, c.fields, c.notes, c.stage, c.priority, c.assignee_employee_id, c.sender_user_id, c.sender_name, c.created_at, c.to_queue_id,
+  private static readonly ITEM_SQL = `SELECT c.com_id, c.type_id, c.party_id, c.prospect, c.fields, c.notes, c.stage, c.priority, c.assignee_employee_id, c.sender_user_id, c.sender_name, c.created_at, c.to_queue_id,
       t.label AS type_label, t.category, p.first_name, p.last_name, b.name AS branch, q.name AS queue_name, e.display_name AS assignee_name
     FROM esp_com_items c JOIN mod_ref_types t ON t.type_id = c.type_id LEFT JOIN cdm_party p ON p.party_id = c.party_id
     JOIN cdm_location b ON b.int_id = COALESCE(p.primary_branch_id, CAST(JSON_UNQUOTE(JSON_EXTRACT(c.prospect, '$.branchId')) AS UNSIGNED))
     JOIN esp_com_queues q ON q.queue_id = c.to_queue_id LEFT JOIN cdm_employee e ON e.employee_id = c.assignee_employee_id`;
+
+  /**
+   * Whether this reader gets the item's note. Any referral's note is for whoever may see the referral,
+   * except a loan follow-up's: that is for lending staff, and for whoever sent it or holds it.
+   */
+  private mayReadNote(r: Record<string, unknown>, who: { userId: string; employeeId?: number }, ctx: CoreContext) {
+    return r.type_id !== LOAN_FOLLOW_UP || Boolean(ctx.lap?.details) || r.sender_user_id === who.userId || (who.employeeId !== undefined && r.assignee_employee_id === who.employeeId);
+  }
 
   /**
    * referral.inbox.list (BE-WF-003, FE-REF-001). Mine: open work assigned to the user. Team: open
@@ -395,12 +409,12 @@ export class ReferralService {
     }
     const [rows] = await this.pool.query(`${ReferralService.ITEM_SQL} WHERE ${where.join(' AND ')} ORDER BY c.created_at ASC LIMIT ?`, [...params, limit]);
     const now = new Date();
-    const items = (rows as Record<string, unknown>[]).map((r) => this.toItem(r, now));
+    const items = (rows as Record<string, unknown>[]).map((r) => ({ ...this.toItem(r, now), ...(this.mayReadNote(r, who, ctx) ? {} : { notes: null }) }));
     return items.sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.createdAt.localeCompare(b.createdAt));
   }
 
   /** One referral. The sender can always read it; otherwise it must be in the purview, or reads as not found. */
-  async item(comId: number, who: { userId: string }, ctx: CoreContext): Promise<InboxDetail> {
+  async item(comId: number, who: { userId: string; employeeId?: number }, ctx: CoreContext): Promise<InboxDetail> {
     const [rows] = await this.pool.query(`${ReferralService.ITEM_SQL} WHERE c.com_id = ? AND c.definition = 'referral'`, [comId]);
     const row = (rows as Record<string, unknown>[])[0];
     if (!row) throw new CoreError('NOT_FOUND', `Referral #${comId} was not found.`);
@@ -411,6 +425,8 @@ export class ReferralService {
     const names = await this.names();
     return {
       ...item,
+      // Said rather than left blank, so nobody takes it that nothing was written.
+      ...(item.notes && !this.mayReadNote(row, who, ctx) ? { notes: WITHHELD_NOTE } : {}),
       stages: await this.stages(),
       history: (lines as { kind: string; text: string; created_at: string }[]).map((l) => ({ kind: l.kind, text: l.text, at: `${String(l.created_at).replace(' ', 'T')}Z` })),
       team: members((q as QueueRow[])[0]!).map((employeeId) => ({ employeeId, name: names.get(employeeId)! })),
