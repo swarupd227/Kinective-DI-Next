@@ -214,6 +214,9 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     const first = shown.blocks[0]!.data.items[0]!;
     expect(first.subtitle).toMatch(/^With Ana Ruiz\. /);
     expect(first.actions.map((a) => a.label)).toEqual(['Follow up with Ana']);
+    const one = (await tool('stk_application').run({ application_id: 1769 } as never, lead)) as unknown as { text: string; blocks: { title?: string; data: { items?: { actions: { label: string }[] }[] } }[] };
+    expect(one.text).toContain('**Next for Ana:**');
+    expect(one.blocks.find((b) => b.title === 'What to do')!.data.items!.flatMap((i) => i.actions.map((a) => a.label))).toEqual(['Follow up with Ana']);
     // On Home the doing is the button and the reasons the link; one card stands for every stuck application.
     const theirs = (await stuckModule(deps).today!(lead))!;
     expect(theirs.actions!.map((a) => a.label)).toEqual(['Follow up with Ana', 'See why']);
