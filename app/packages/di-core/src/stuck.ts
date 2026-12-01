@@ -20,16 +20,23 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 export const NOTICE_DAYS = 30;
 /** From this day DI offers to draft the notice. */
 export const DRAFT_NOTICE_FROM = 21;
+/** Regulation B: after a counteroffer the member hasn't accepted or used, notice within 90 days. */
+export const COUNTER_NOTICE_DAYS = 90;
+/** From this many days before it ends, a counteroffer's clock is today's work. */
+const COUNTER_WARN_DAYS = 14;
 /** An approval not funded after this many days is worth asking about. */
 export const UNFUNDED_AFTER = 10;
 /** A dealer's inquiry or a similar signal counts as "shopping now" for this long. */
 const FRESH_SIGNAL_DAYS = 7;
 
-export type StuckReason = 'shopping' | 'structure' | 'identity' | 'unfunded' | 'waiting';
-/** Outcomes a person records. The first two keep the application moving; the rest end it in DI's queue. */
-export const OUTCOMES = ['documents_received', 'counter_accepted', 'not_reached', 'financed_elsewhere', 'withdrawn'] as const;
+export type StuckReason = 'shopping' | 'structure' | 'identity' | 'unfunded' | 'waiting' | 'offered' | 'moving';
+/** Outcomes a person records. The first four keep the application open; the last two end it in DI's queue. */
+export const OUTCOMES = ['documents_received', 'counter_offered', 'counter_accepted', 'not_reached', 'financed_elsewhere', 'withdrawn'] as const;
 export type StuckOutcome = (typeof OUTCOMES)[number];
 const CLOSING: StuckOutcome[] = ['financed_elsewhere', 'withdrawn'];
+/** What a person recorded that changes where an open application stands. */
+const PROGRESS: StuckOutcome[] = ['documents_received', 'counter_offered', 'counter_accepted'];
+type Progress = { outcome: StuckOutcome; on: string };
 
 export interface CreditPolicy {
   maxDti: number;
@@ -64,6 +71,8 @@ export interface CounterOption {
   interest: number;
   /** Interest saved in the first year, when a dearer balance is paid off. */
   saves: number | null;
+  /** The balance this option pays off. */
+  paysOff: { creditor: string; balance: number; apr: number } | null;
 }
 
 /** The level monthly payment on an amount at an annual rate over a number of months. */
@@ -84,7 +93,7 @@ export function counterOptions(p: { amount: number; income: number; debt: number
     const payment = monthlyPayment(amount, policy.rate, months);
     const change = payment - (paidOff?.payment ?? 0);
     const dti = pct((p.debt + change) / p.income);
-    return { key, label, amount, months, payment: Math.round(payment), monthlyChange: Math.round(change), dti, fits: dti <= policy.maxDti, interest: Math.round(payment * months - amount), saves: paidOff ? Math.round((paidOff.balance * (paidOff.apr - policy.rate)) / 100) : null };
+    return { key, label, amount, months, payment: Math.round(payment), monthlyChange: Math.round(change), dti, fits: dti <= policy.maxDti, interest: Math.round(payment * months - amount), saves: paidOff ? Math.round((paidOff.balance * (paidOff.apr - policy.rate)) / 100) : null, paysOff: paidOff ? { creditor: paidOff.creditor, balance: paidOff.balance, apr: paidOff.apr } : null };
   };
   const out = [option('asked', `As asked: ${usd(p.amount)}`, p.amount, policy.term, null)];
   for (let amount = Math.ceil(p.amount / 500) * 500 - 500; amount >= 500; amount -= 500) {
@@ -123,6 +132,8 @@ export interface StuckApp {
   due: 'Today by noon' | 'Today' | 'This week';
   /** Day of the notice clock, for an application still incomplete. */
   notice: { day: number; due: string } | null;
+  /** A counteroffer the member hasn't answered, and the last day for a notice about it. */
+  counter: { on: string; due: string } | null;
 }
 
 export interface Evidence {
@@ -131,10 +142,28 @@ export interface Evidence {
   source: string;
 }
 
+export interface Payroll {
+  from: string;
+  /** The latest deposit. */
+  each: number;
+  low: number;
+  high: number;
+  first: string;
+  last: string;
+  count: number;
+  /** The typical days between deposits. */
+  every: number | null;
+  deposits: { date: string; amount: number }[];
+}
+
 export interface StuckDetail extends StuckApp {
   asOf: string;
   evidence: Evidence[];
-  payroll: { from: string; each: number; last: string; count: number } | null;
+  payroll: Payroll | null;
+  /** A document asked for and not received. */
+  openCondition: string | null;
+  /** The recorded outcome that ended it in DI, if one did. */
+  closed: StuckOutcome | null;
   policy: CreditPolicy | null;
   options: CounterOption[] | null;
   /** What the loan system says it is waiting on. */
@@ -228,7 +257,7 @@ const APP_SQL = `SELECT a.application_id, a.party_id, p.first_name, p.last_name,
 
 const APPROVED = ['APPROVED', 'AUTO_APPROVED'];
 const INCOMPLETE = ['RECEIVED', 'DOCUMENTS'];
-const RANK: Record<StuckReason, number> = { shopping: 0, structure: 1, identity: 2, unfunded: 3, waiting: 4 };
+const RANK: Record<StuckReason, number> = { shopping: 0, structure: 1, identity: 2, unfunded: 3, waiting: 4, offered: 5, moving: 6 };
 
 export class StuckService {
   constructor(private readonly pool: Pool) {}
@@ -274,25 +303,28 @@ export class StuckService {
     );
     if (!found.length) return { asOf, items: [] };
     const ids = found.map((r) => r.application_id);
-    const [signals, conditions, closed, policies, cards, addresses] = await Promise.all([
+    const [signals, conditions, closed, policies, cards, addresses, progress] = await Promise.all([
       rows<Signal>(this.pool, 'SELECT application_id, signal_date, kind, detail, source FROM cdm_loan_app_signal WHERE application_id IN (?) ORDER BY signal_date', [ids]),
       rows<Condition>(this.pool, 'SELECT application_id, label, requested_on, times_opened, last_opened_on, received_on FROM cdm_loan_app_condition WHERE application_id IN (?)', [ids]),
       rows<{ application_id: number }>(this.pool, 'SELECT DISTINCT application_id FROM lap_outcome WHERE application_id IN (?) AND outcome IN (?)', [ids, CLOSING]),
       this.policies(),
       rows<{ party_id: number; creditor: string; balance: unknown; apr: unknown; monthly_payment: unknown }>(this.pool, "SELECT party_id, creditor, balance, apr, monthly_payment FROM cdm_credit_tradeline WHERE kind = 'credit_card' AND party_id IN (?)", [found.map((r) => r.party_id)]),
       rows<{ party_id: number; source: string; effective_on: unknown }>(this.pool, 'SELECT party_id, source, effective_on FROM cdm_party_address_history WHERE party_id IN (?)', [found.map((r) => r.party_id)]),
+      rows<{ application_id: number; outcome: StuckOutcome; recorded_on: unknown }>(this.pool, 'SELECT application_id, outcome, recorded_on FROM lap_outcome WHERE application_id IN (?) AND outcome IN (?) ORDER BY outcome_id', [ids, PROGRESS]),
     ]);
+    // Read in the order recorded, so each application keeps its latest.
+    const stands = new Map(progress.map((o) => [o.application_id, { outcome: o.outcome, on: day(o.recorded_on) }]));
     const gone = new Set(closed.map((c) => c.application_id));
     const items = found
       .filter((r) => !gone.has(r.application_id))
-      .map((r) => this.read(r, asOf, signals.filter((s) => s.application_id === r.application_id), conditions.filter((c) => c.application_id === r.application_id), policies.get(r.loan_category) ?? null, cards.filter((c) => c.party_id === r.party_id).map(card), addresses.filter((a) => a.party_id === r.party_id)))
+      .map((r) => this.read(r, asOf, signals.filter((s) => s.application_id === r.application_id), conditions.filter((c) => c.application_id === r.application_id), policies.get(r.loan_category) ?? null, cards.filter((c) => c.party_id === r.party_id).map(card), addresses.filter((a) => a.party_id === r.party_id), stands.get(r.application_id)))
       .filter((x) => x !== null)
       .sort((a, b) => RANK[a.reason] - RANK[b.reason] || b.days - a.days || b.amount - a.amount);
     return { asOf, items };
   }
 
   /** One row as a stuck application, or null when nothing says it needs anyone yet. */
-  private read(r: Row, asOf: string, signals: Signal[], conditions: Condition[], policy: CreditPolicy | null, cards: Card[], addresses: { source: string; effective_on: unknown }[]): StuckApp | null {
+  private read(r: Row, asOf: string, signals: Signal[], conditions: Condition[], policy: CreditPolicy | null, cards: Card[], addresses: { source: string; effective_on: unknown }[], recorded?: Progress): StuckApp | null {
     const applied = day(r.applied_date);
     const since = day(r.status_since);
     const days = between(since, asOf);
@@ -305,13 +337,25 @@ export class StuckService {
     const asked = policy && income && debt !== null ? counterOptions({ amount: Number(r.amount), income, debt, policy, cards })[0]! : null;
     const approved = APPROVED.includes(r.status_code);
     const incomplete = INCOMPLETE.includes(r.status_code);
-    const notice = incomplete ? { day: between(applied, asOf), due: addDays(applied, NOTICE_DAYS) } : null;
+    // Once the documents are in or a counteroffer is out, the incomplete-application clock no longer runs.
+    const notice = incomplete && !recorded ? { day: between(applied, asOf), due: addDays(applied, NOTICE_DAYS) } : null;
+    const counter = recorded?.outcome === 'counter_offered' ? { on: recorded.on, due: addDays(recorded.on, COUNTER_NOTICE_DAYS) } : null;
     const expires = r.approval_expires ? day(r.approval_expires) : null;
     let reason: StuckReason;
     let why: string;
     let risk: string;
     let due: StuckApp['due'] = 'This week';
-    if (!approved && open && shopping) {
+    if (counter) {
+      reason = 'offered';
+      const left = between(asOf, counter.due);
+      why = `Counteroffer made ${shortDay(counter.on)}; no answer recorded.`;
+      risk = left < 0 ? `The 90 days ended ${shortDay(counter.due)}: ask compliance about the notice.` : `If it isn’t accepted, a notice may be due by ${shortDay(counter.due)}.`;
+      if (left <= COUNTER_WARN_DAYS) due = 'Today';
+    } else if (recorded) {
+      reason = 'moving';
+      why = `${recorded.outcome === 'documents_received' ? 'Documents received' : 'Counteroffer accepted'} ${shortDay(recorded.on)}.`;
+      risk = 'The loan system doesn’t show it moving yet.';
+    } else if (!approved && open && shopping) {
       reason = 'shopping';
       why = `${askedFor(open)} ${shopping.detail} on ${shortDay(day(shopping.signal_date))}.`;
       risk = 'They may finance it at a dealer today.';
@@ -325,7 +369,7 @@ export class StuckService {
       reason = 'identity';
       const moved = addresses.find((a) => a.source === 'core');
       why = `${identity.detail}.${moved ? ` Our records show a new address from ${shortDay(day(moved.effective_on))}; the credit bureau has the old one.` : ''}`;
-      risk = notice ? `It lapses if nothing happens; the notice is due ${shortDay(notice.due)}.` : 'It lapses if nothing happens.';
+      risk = !notice ? 'It lapses if nothing happens.' : notice.day >= DRAFT_NOTICE_FROM ? `The notice is due ${shortDay(notice.due)}; a draft is ready to review.` : `It lapses if nothing happens; the notice is due ${shortDay(notice.due)}.`;
     } else if (approved) {
       reason = 'unfunded';
       const decided = day(r.decided_date);
@@ -336,10 +380,10 @@ export class StuckService {
       if (r.stall_days === null || days <= r.stall_days) return null;
       reason = 'waiting';
       why = r.hold_label ? `${r.hold_label}.` : 'The loan system records no reason.';
-      risk = notice && notice.day >= DRAFT_NOTICE_FROM ? `The notice is due ${shortDay(notice.due)}.` : `${days} days without moving, over the ${r.stall_days}-day limit.`;
+      risk = notice && notice.day >= DRAFT_NOTICE_FROM ? `The notice is due ${shortDay(notice.due)}; a draft is ready to review.` : `${days} days without moving, over the ${r.stall_days}-day limit.`;
     }
     const number = memberNumber(r.party_id);
-    return { applicationId: r.application_id, partyId: r.party_id, name: `${r.first_name} ${r.last_name}`, memberNumber: number, last4: number.slice(-4), branch: r.branch, owner: r.owner ?? 'Unassigned', ownerId: r.owner_employee_id, product: r.product, category: r.loan_category, amount: Number(r.amount), statusCode: r.status_code, status: r.status, applied, since, days, reason, why, risk, due, notice };
+    return { applicationId: r.application_id, partyId: r.party_id, name: `${r.first_name} ${r.last_name}`, memberNumber: number, last4: number.slice(-4), branch: r.branch, owner: r.owner ?? 'Unassigned', ownerId: r.owner_employee_id, product: r.product, category: r.loan_category, amount: Number(r.amount), statusCode: r.status_code, status: r.status, applied, since, days, reason, why, risk, due, notice, counter };
   }
 
   /** One application with its evidence, payroll, counteroffers and recorded outcomes, within what the viewer may see. */
@@ -362,11 +406,13 @@ export class StuckService {
     ]);
     const policy = policies.get(r.loan_category) ?? null;
     const held = cards.map(card);
-    const read = this.read(r, asOf, signals, conditions, policy, held, addresses) ?? this.quiet(r, asOf);
+    // Outcomes come newest first.
+    const closed = outcomes.find((o) => CLOSING.includes(o.outcome))?.outcome ?? null;
+    const stands = outcomes.find((o) => PROGRESS.includes(o.outcome));
+    const read = this.read(r, asOf, signals, conditions, policy, held, addresses, stands && { outcome: stands.outcome, on: day(stands.recorded_on) }) ?? this.quiet(r, asOf);
     const income = num(r.monthly_income);
     const debt = num(r.monthly_debt);
-    const pay = payroll[0] ? { from: tidyName(payroll[0].counterparty), each: Number(payroll[0].amount), last: day(payroll[0].post_date), count: payroll.filter((p) => p.counterparty === payroll[0]!.counterparty).length } : null;
-    // The payroll name was tidied for reading; the count above matches on the feed's own spelling.
+    const pay = payrollOf(payroll);
     const evidence: Evidence[] = [
       ...history.map((h) => ({ date: day(h.entered_date), what: h.label, source: 'Loan system status' })),
       ...conditions.map((c) => ({ date: day(c.requested_on), what: `${c.label} requested; opened ${c.times_opened} ${c.times_opened === 1 ? 'time' : 'times'}${c.last_opened_on ? `, last ${shortDay(day(c.last_opened_on))}` : ''}; ${c.received_on ? `received ${shortDay(day(c.received_on))}` : 'not received'}`, source: 'Document requests' })),
@@ -382,8 +428,10 @@ export class StuckService {
       asOf,
       evidence,
       payroll: pay,
+      openCondition: conditions.find((c) => !c.received_on)?.label ?? null,
+      closed,
       policy,
-      options: read.reason === 'structure' && policy && income && debt !== null ? counterOptions({ amount: Number(r.amount), income, debt, policy, cards: held }) : null,
+      options: (read.reason === 'structure' || read.reason === 'offered') && policy && income && debt !== null ? counterOptions({ amount: Number(r.amount), income, debt, policy, cards: held }) : null,
       hold: r.hold_label ? { label: r.hold_label, nextStep: r.next_step ?? '' } : null,
       approvalExpires: r.approval_expires ? day(r.approval_expires) : null,
       rate: num(r.rate),
@@ -396,7 +444,7 @@ export class StuckService {
   private quiet(r: Row, asOf: string): StuckApp {
     const number = memberNumber(r.party_id);
     const since = day(r.status_since);
-    return { applicationId: r.application_id, partyId: r.party_id, name: `${r.first_name} ${r.last_name}`, memberNumber: number, last4: number.slice(-4), branch: r.branch, owner: r.owner ?? 'Unassigned', ownerId: r.owner_employee_id, product: r.product, category: r.loan_category, amount: Number(r.amount), statusCode: r.status_code, status: r.status, applied: day(r.applied_date), since, days: between(since, asOf), reason: 'waiting', why: r.hold_label ? `${r.hold_label}.` : 'Nothing is flagged on it.', risk: 'Within its time limit.', due: 'This week', notice: INCOMPLETE.includes(r.status_code) ? { day: between(day(r.applied_date), asOf), due: addDays(day(r.applied_date), NOTICE_DAYS) } : null };
+    return { applicationId: r.application_id, partyId: r.party_id, name: `${r.first_name} ${r.last_name}`, memberNumber: number, last4: number.slice(-4), branch: r.branch, owner: r.owner ?? 'Unassigned', ownerId: r.owner_employee_id, product: r.product, category: r.loan_category, amount: Number(r.amount), statusCode: r.status_code, status: r.status, applied: day(r.applied_date), since, days: between(since, asOf), reason: 'waiting', why: r.hold_label ? `${r.hold_label}.` : 'Nothing is flagged on it.', risk: 'Within its time limit.', due: 'This week', notice: INCOMPLETE.includes(r.status_code) ? { day: between(day(r.applied_date), asOf), due: addDays(day(r.applied_date), NOTICE_DAYS) } : null, counter: null };
   }
 
   /** Records what happened, once per approval. DI's record only: the loan system is not changed. */
@@ -436,6 +484,15 @@ export class StuckService {
     const latest = [...new Map([...lost].reverse().map((x) => [x.application_id, x])).values()].reverse();
     return { asOf, days, unfunded: waiting.map((w) => ({ applicationId: w.application_id, name: `${w.first_name} ${w.last_name}`, amount: Number(w.amount), product: w.product, decided: day(w.decided_date), scheduled: w.expected_close && day(w.expected_close) >= asOf ? day(w.expected_close) : null })), categories: categories.map((c) => ({ category: c.category, approved: Number(c.approved), funded: Number(c.funded), late: Number(c.late) })), lost: latest.map((x) => ({ applicationId: x.application_id, name: `${x.first_name} ${x.last_name}`, outcome: x.outcome, lenderType: x.lender_type })) };
   }
+}
+
+/** The latest employer's deposits, from rows newest first. The name is tidied only for reading. */
+export function payrollOf(found: { counterparty: string; amount: unknown; post_date: unknown }[]): Payroll | null {
+  if (!found[0]) return null;
+  const deposits = found.filter((p) => p.counterparty === found[0]!.counterparty).map((p) => ({ date: day(p.post_date), amount: Number(p.amount) }));
+  const amounts = deposits.map((d) => d.amount);
+  const gaps = deposits.slice(1).map((d, i) => between(d.date, deposits[i]!.date)).sort((a, b) => a - b);
+  return { from: tidyName(found[0].counterparty), each: amounts[0]!, low: Math.min(...amounts), high: Math.max(...amounts), first: deposits.at(-1)!.date, last: deposits[0]!.date, count: deposits.length, every: gaps.length ? gaps[Math.floor(gaps.length / 2)]! : null, deposits };
 }
 
 const card = (c: { creditor: string; balance: unknown; apr: unknown; monthly_payment: unknown }): Card => ({ creditor: c.creditor, balance: Number(c.balance), apr: Number(c.apr), payment: Number(c.monthly_payment) });

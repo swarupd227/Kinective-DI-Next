@@ -475,6 +475,8 @@ const STUCK_NEXT: Partial<Record<StuckApp['reason'], string>> = {
   structure: 'send underwriting a smaller amount, or a loan that pays off a higher-rate card, whichever fits the limit.',
   identity: 'ask them to confirm the new address, or to bring photo ID and proof of address.',
   unfunded: 'make a short, no-pressure call to ask what happened.',
+  offered: 'ask what they decided about the counteroffer, and record it.',
+  moving: 'see it through to funding.',
 };
 const DUE_ORDER: StuckApp['due'][] = ['Today by noon', 'Today', 'This week'];
 

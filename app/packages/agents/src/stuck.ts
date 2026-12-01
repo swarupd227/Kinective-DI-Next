@@ -5,7 +5,7 @@
 // to the loan system.
 import { z } from 'zod';
 import type { Block, ListBlock } from '@dinext/block-schemas';
-import { CoreError, DRAFT_NOTICE_FROM, OUTCOMES, shortDay, type CounterOption, type PullThrough, type StuckApp, type StuckDetail, type StuckOutcome, type StuckReason, type StuckService, type StuckWho, type TaskService, type CalendarStore } from '@dinext/di-core';
+import { COUNTER_NOTICE_DAYS, CoreError, DRAFT_NOTICE_FROM, OUTCOMES, monthlyPayment, shortDay, type CounterOption, type Payroll, type PullThrough, type StuckApp, type StuckDetail, type StuckOutcome, type StuckReason, type StuckService, type StuckWho, type TaskService, type CalendarStore } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec, type ModuleWork } from './moduleAgent.ts';
 
@@ -21,10 +21,12 @@ const OPTIONS = new RegExp(String.raw`\b(?:counter ?offers?|options|structures?)
 const SEND = new RegExp(String.raw`\bsend (?:option )?([ab])\b[^.?!]{0,30}${APP}[^.?!]{0,30}underwrit`, 'i');
 const DRAFT = new RegExp(String.raw`\bdraft (?:the |a )?(call script|message|notice)[^.?!]{0,30}${APP}`, 'i');
 const BOOK = new RegExp(String.raw`\bbook (?:a |the )?closing(?: appointment)? for ${APP}`, 'i');
+const PAYROLL = new RegExp(String.raw`\bsend (?:the |their )?payroll (?:proof|deposits) for ${APP}[^.?!]{0,20}underwrit`, 'i');
+const OFFER_CALL = new RegExp(String.raw`\bdraft (?:the )?offer call (?:script )?for option ([ab]) for ${APP}`, 'i');
 const NOT_REACHED = /\brecord that we couldn['’]t reach [^(]{0,60}\(application #(\d{1,7})\)/i;
-const RECORD = new RegExp(String.raw`\brecord (?:that )?${APP}[^.?!]{0,10}(documents? received|condition cleared|counter ?offer accepted|member not reached|not reached|financed elsewhere|withdrawn|incomplete)(?: (?:with|at|by) (a dealer|the dealer|another lender|a bank))?`, 'i');
+const RECORD = new RegExp(String.raw`\brecord (?:that )?${APP}[^.?!]{0,10}(documents? received|condition cleared|counter ?offer (?:accepted|made)|member not reached|not reached|financed elsewhere|withdrawn|incomplete)(?: (?:with|at|by) (a dealer|the dealer|another lender|a bank))?`, 'i');
 const RESULTS = /\bpull.?through\b|\bwhy (?:are|were|do) (?:we |our )?(?:approved )?loans? (?:being )?(?:lost|lose)\b|\bwhy (?:are|did) we los(?:e|ing) (?:approved )?loans\b/i;
-export const STUCK_REQUEST = new RegExp([QUEUE, DETAIL, OPTIONS, SEND, DRAFT, BOOK, NOT_REACHED, RECORD, RESULTS].map((r) => r.source).join('|'), 'i');
+export const STUCK_REQUEST = new RegExp([QUEUE, DETAIL, OPTIONS, SEND, PAYROLL, OFFER_CALL, DRAFT, BOOK, NOT_REACHED, RECORD, RESULTS].map((r) => r.source).join('|'), 'i');
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 const one = (n: number, a: string, b: string) => `${n.toLocaleString('en-US')} ${n === 1 ? a : b}`;
@@ -41,6 +43,8 @@ const BADGE: Record<StuckReason, { label: string; tone: 'danger' | 'warning' | '
   identity: { label: 'Identity check', tone: 'warning' },
   unfunded: { label: 'Not funded', tone: 'warning' },
   waiting: { label: 'Stalled', tone: 'neutral' },
+  offered: { label: 'Offer out', tone: 'neutral' },
+  moving: { label: 'Moving', tone: 'neutral' },
 };
 /** What the queue card says about each kind, in the order they're worked. */
 const KINDS: [StuckReason, string, string][] = [
@@ -48,6 +52,8 @@ const KINDS: [StuckReason, string, string][] = [
   ['structure', 'needs a different offer', 'need a different offer'],
   ['identity', 'has an identity check to fix', 'have an identity check to fix'],
   ['unfunded', 'was approved but never funded', 'were approved but never funded'],
+  ['offered', 'is waiting on an answer to a counteroffer', 'are waiting on an answer to a counteroffer'],
+  ['moving', 'is on the way to closing', 'are on the way to closing'],
 ];
 export const queueSentence = (items: StuckApp[]) => KINDS.map(([k, a, b]) => ({ n: items.filter((x) => x.reason === k).length, a, b })).filter((k) => k.n).map((k) => `${k.n} ${k.n === 1 ? k.a : k.b}`).join(', ');
 
@@ -61,7 +67,73 @@ export function nextActions(a: Pick<StuckApp, 'applicationId' | 'reason' | 'noti
   if (a.reason === 'structure') return [{ label: 'See the options', ask: `Show the options for application #${id}` }, script];
   if (a.reason === 'identity') return [{ label: 'Draft address message', ask: `Draft the message for application #${id}` }, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [legal] : [])];
   if (a.reason === 'unfunded') return [script, { label: 'Mark financed elsewhere', ask: `Record that application #${id} financed elsewhere with a dealer` }];
-  return [{ label: 'Create a follow-up', ask: `Create a follow-up task for application #${id}` }, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [legal] : [])];
+  const follow = { label: 'Create a follow-up', ask: `Create a follow-up task for application #${id}` };
+  if (a.reason === 'offered') return [{ label: 'Record accepted', ask: `Record application #${id}: counteroffer accepted` }, script];
+  if (a.reason === 'moving') return [{ label: 'Book closing', ask: `Book a closing appointment for application #${id}` }, follow];
+  return [follow, ...(a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? [legal] : [])];
+}
+
+const letter = (o: Pick<CounterOption, 'key'>) => (o.key === 'smaller' ? 'A' : 'B');
+const lower = (s: string) => s.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase());
+/** "6 deposits from Coastal Energy Co, Aug 1 to Oct 15, $2,897 each time, about twice a month". */
+export function payrollLine(p: Payroll) {
+  const often = p.every === null ? '' : p.every <= 10 ? 'about weekly' : p.every <= 17 ? 'about twice a month' : p.every >= 25 && p.every <= 35 ? 'about monthly' : `about every ${p.every} days`;
+  const amounts = Math.round(p.low) === Math.round(p.high) ? `${usd(p.each)} each time` : `${usd(p.low)} to ${usd(p.high)}`;
+  return [`${one(p.count, 'deposit', 'deposits')} from ${p.from}`, p.count > 1 ? `${shortDay(p.first)} to ${shortDay(p.last)}` : shortDay(p.last), amounts, often].filter(Boolean).join(', ');
+}
+/** Payroll can go to underwriting while proof of income is what's missing and policy hasn't ruled it out. */
+const payrollCanHelp = (a: StuckDetail) => Boolean(!a.closed && a.payroll && a.openCondition && /pay ?stubs?|income/i.test(a.openCondition) && a.policy?.payrollProvesIncome !== 'no' && a.reason !== 'moving');
+const noticeDue = (a: Pick<StuckApp, 'notice'>) => (a.notice && a.notice.day >= DRAFT_NOTICE_FROM ? a.notice : null);
+
+type Step = { title: string; subtitle: string; actions: Action[] };
+/** Everything to do about one application, as buttons: reach them, hand underwriting what it needs, and record what happened. */
+export function steps(a: StuckDetail): Step[] {
+  if (a.closed) return [];
+  const id = a.applicationId;
+  const script = { label: 'Draft the call script', ask: `Draft the call script for application #${id}` };
+  const book = { label: 'Book closing', ask: `Book a closing appointment for application #${id}` };
+  const message = { label: a.reason === 'identity' ? 'Draft address message' : 'Draft upload message', ask: `Draft the message for application #${id}` };
+  const follow = { label: 'Create a follow-up', ask: `Create a follow-up task for application #${id}` };
+  const record = (label: string, said: string) => ({ label, ask: `Record application #${id}: ${said}` });
+  const unreached = { label: 'Not reached', ask: `Record that we couldn’t reach ${first(a.name)} (application #${id})` };
+  const reach: Record<StuckReason, Action[]> = { shopping: [script, message, book], structure: [script], identity: [message, script], unfunded: [script], offered: [script], moving: [book], waiting: [script, a.openCondition ? message : follow] };
+  const out: Step[] = [{ title: a.reason === 'moving' ? 'Get it to closing' : 'Reach them', subtitle: a.reason === 'moving' ? 'The appointment waits for your approval.' : 'DI writes the words; you say or send them.', actions: reach[a.reason] }];
+  if (payrollCanHelp(a)) out.push({ title: 'Pay as proof of income', subtitle: `${payrollLine(a.payroll!)}. Underwriting decides whether it counts.`, actions: [{ label: 'Send to underwriting', ask: `Send the payroll proof for application #${id} to underwriting` }] });
+  const fits = a.options?.filter((o) => o.key !== 'asked' && o.fits) ?? [];
+  if (fits.length) out.push({ title: 'Once underwriting approves', subtitle: 'A call script with the new payment, and any saving, in plain numbers.', actions: fits.map((o) => ({ label: `Offer call: option ${letter(o)}`, ask: `Draft the offer call for option ${letter(o)} for application #${id}` })) });
+  const due = noticeDue(a);
+  if (due) out.push({ title: `Notice of what’s missing: day ${due.day} of 30`, subtitle: `Due ${shortDay(due.due)}. The draft is below; saving it makes it your task for compliance review.`, actions: [{ label: 'Save for compliance review', ask: `Draft the notice for application #${id}` }] });
+  const open: Record<StuckReason, Action[]> = {
+    shopping: [record('Documents received', 'documents received'), unreached],
+    structure: [record('Counteroffer made', 'counteroffer made'), record('Counter accepted', 'counteroffer accepted'), unreached],
+    identity: [record('Condition cleared', 'condition cleared'), unreached],
+    unfunded: [unreached],
+    offered: [record('Counter accepted', 'counteroffer accepted'), unreached],
+    moving: [],
+    waiting: [record('Documents received', 'documents received'), unreached],
+  };
+  if (open[a.reason].length) out.push({ title: 'Record: still open', subtitle: 'Approve the card and DI sets the follow-up. Update the loan system as usual.', actions: open[a.reason] });
+  const lost = [
+    ...(a.category === 'Auto' ? [record('Financed at a dealer', 'financed elsewhere with a dealer')] : []),
+    record('Financed elsewhere', 'financed elsewhere with another lender'),
+    record(a.category === 'Auto' ? 'Withdrawn' : 'Withdrawn or incomplete', 'withdrawn'),
+  ];
+  out.push({ title: 'Record: no loan', subtitle: 'It leaves your stuck list once you approve.', actions: lost });
+  return out;
+}
+
+function stepList(a: StuckDetail, runId: string, lead: boolean): ListBlock | null {
+  const found: Step[] = lead ? (a.closed ? [] : [{ title: `With ${a.owner}`, subtitle: 'Ask for an update; the follow-up waits for your approval.', actions: leadActions(a).slice(0, 1) }]) : steps(a);
+  if (!found.length) return null;
+  return {
+    id: newBlockId('stk'),
+    type: 'list',
+    version: '1.0.0',
+    title: 'What to do',
+    provenance: { agent: STUCK_AGENT, runId, operations: ['stuck.steps'], sources: [] },
+    freshness: { kind: 'none' },
+    data: { layout: 'list', items: found.map((s, i) => ({ id: `step${a.applicationId}_${i}`, title: s.title, subtitle: s.subtitle.slice(0, 240), actions: s.actions.map((x) => ({ label: x.label, link: askLink(x.ask) })) })) },
+  };
 }
 
 /** For someone who leads: ask the officer, and see the offers where there are any. */
@@ -97,8 +169,11 @@ export function queueList(items: StuckApp[], runId: string, viewer?: { employeeI
 
 /** What to do about it, in a sentence or two. Payroll is offered as proof only as far as policy says. */
 export function advice(a: StuckDetail) {
-  const pay = a.payroll ? ` Their pay from ${a.payroll.from} (${usd(a.payroll.each)}) arrives here: ${a.policy?.payrollProvesIncome === 'yes' ? 'send it to underwriting as proof of income instead of waiting for stubs.' : 'if credit policy accepts it as proof of income (not yet confirmed), it could replace the pay stubs.'}` : '';
-  if (a.reason === 'shopping') return `Call before noon.${pay}`;
+  const pay = payrollCanHelp(a) ? ` Their pay arrives here: ${a.policy?.payrollProvesIncome === 'yes' ? 'send it to underwriting as proof of income instead of waiting for stubs.' : 'send it to underwriting, who decides whether it can stand in for the stubs (credit policy hasn’t confirmed that).'}` : '';
+  const terms = a.rate && a.term ? ` The approved terms, to compare with any other offer: ${a.rate}% for ${a.term} months, about ${usd(monthlyPayment(a.amount, a.rate, a.term))} a month.` : '';
+  if (a.reason === 'shopping') return `Call before noon.${terms}${pay}`;
+  if (a.reason === 'offered') return `Ask what they decided, and record it.${a.counter ? ` The 90-day notice date is ${shortDay(a.counter.due)}.` : ''}`;
+  if (a.reason === 'moving') return 'See it through to funding: book the closing, and update the loan system as usual.';
   if (a.reason === 'structure') return 'Look at the options and send one to underwriting before it is declined. The underwriter decides.';
   if (a.reason === 'identity') return `Ask them to confirm the new address in the app, or to bring photo ID and proof of address. It isn’t a decline.${a.notice ? ` Day ${a.notice.day} of 30: the notice of what’s missing is due ${shortDay(a.notice.due)}.` : ''}`;
   if (a.reason === 'unfunded') return 'Make a short, no-pressure call to ask what happened, and record the reason. If a dealer financed it, review the rate in 60 days.';
@@ -106,19 +181,22 @@ export function advice(a: StuckDetail) {
 }
 
 /** Wording a staff member can use. It never mentions what DI inferred (a dealer, an inquiry, a payment). */
-export function draft(kind: 'script' | 'message' | 'notice', a: StuckDetail, officer: string, institution: string) {
+export function draft(kind: 'script' | 'message' | 'notice' | 'withdrawal', a: StuckDetail, officer: string, institution: string) {
   const who = first(a.name);
   const loan = product(a.product);
-  const payment = a.rate && a.term ? ` The approved rate is ${a.rate}% for ${a.term} months.` : '';
+  const payment = a.rate && a.term ? ` The approved rate is ${a.rate}% for ${a.term} months, about ${usd(monthlyPayment(a.amount, a.rate, a.term))} a month.` : '';
+  if (kind === 'withdrawal') return `Withdrawal of application (draft for compliance review, not sent)\n\nDear ${a.name},\n\nOur records show your application of ${shortDay(a.applied)} for a ${usd(a.amount)} ${loan} as withdrawn. If that isn’t right, or you’d like to apply again, please contact us.\n\n${institution}`;
   if (kind === 'notice') {
     const needed = a.reason === 'identity' ? 'proof of your current address and a photo ID' : a.hold ? a.hold.label.replace(/ (?:hasn’t|isn’t) .*$| is outstanding$/, '').toLowerCase() : 'the information listed in our earlier request';
     const them = / and |s$/.test(needed) ? 'them' : 'it';
     return `Notice of incomplete application (draft for compliance review, not sent)\n\nDear ${a.name},\n\nWe received your application for a ${usd(a.amount)} ${loan} on ${shortDay(a.applied)}. To continue we need ${needed}.\n\nPlease send ${them} within 14 days of the date of this notice. If we don’t receive ${them}, we can’t consider your application further.\n\n${institution}`;
   }
   if (kind === 'message') {
-    return a.reason === 'identity'
-      ? `Hi ${who}, to finish your ${loan} application we need to confirm your address. Please confirm it in the app, or bring a photo ID and a recent bill showing it. This isn’t a decision on your application. ${officer}, ${a.branch}`
-      : `Hi ${who}, there’s one step left on your ${loan} application. Can you finish it in the app, or tell me a good time to come in? ${officer}, ${a.branch}`;
+    const sign = `${officer}, ${a.branch}`;
+    if (a.reason === 'identity') return `Hi ${who}, to finish your ${loan} application we need to confirm your address. Please confirm it in the app, or bring a photo ID and a recent bill showing it. This isn’t a decision on your application. ${sign}`;
+    if (!a.openCondition) return `Hi ${who}, there’s one step left on your ${loan} application. Can you finish it in the app, or tell me a good time to come in? ${sign}`;
+    const them = / and |s$/.test(a.openCondition) ? 'them' : 'it';
+    return `Hi ${who}, your ${loan} application needs one more thing: ${lower(a.openCondition)}. Upload ${them} with this secure link: [add the link before sending]. Or bring ${them} to ${a.branch}. This isn’t a decision on your application. ${sign}`;
   }
   if (a.reason === 'shopping') return `“Hi ${who}, it’s ${first(officer)} at ${a.branch}. Your ${loan} is conditionally approved and I’d like to get it finished today. Can you come in, or send your pay stubs in the app?${payment ? payment : ''} If another way of confirming your income would help, I’ll check what we can accept.”`;
   if (a.reason === 'structure') return `“Hi ${who}, it’s ${first(officer)} at ${a.branch}. I’m looking at your ${loan} application and may have an option that suits you better. Is now a good time to talk through your other payments?”`;
@@ -126,7 +204,17 @@ export function draft(kind: 'script' | 'message' | 'notice', a: StuckDetail, off
   return `“Hi ${who}, it’s ${first(officer)} at ${a.branch}. I’m calling about your ${loan} application: is there anything holding it up that I can help with?”`;
 }
 
-const OUTCOME_WORDS: Record<StuckOutcome, string> = { documents_received: 'Documents received', counter_accepted: 'Counteroffer accepted', not_reached: 'Member not reached', financed_elsewhere: 'Financed elsewhere', withdrawn: 'Withdrawn or incomplete' };
+/** What to say once underwriting has approved another way to lend: the payment and any saving, in plain numbers. */
+export function offerCall(a: Pick<StuckDetail, 'name' | 'branch' | 'amount' | 'policy'>, o: CounterOption, officer: string) {
+  const terms = `${usd(o.amount)} over ${o.months} months at ${a.policy!.rate}%, about ${usd(o.payment)} a month`;
+  const open = `“Hi ${first(a.name)}, it’s ${first(officer)} at ${a.branch}.`;
+  if (!o.paysOff) return `${open} We can lend ${usd(o.amount)} instead of ${usd(a.amount)}: ${terms}. Your other payments stay as they are. Would you like to go ahead?”`;
+  const change = `${usd(Math.abs(o.monthlyChange))} ${o.monthlyChange >= 0 ? 'more' : 'less'}`;
+  const saving = o.saves && o.saves > 0 ? ` and about ${usd(Math.round(o.saves / 10) * 10)} less interest on that balance in the first year` : '';
+  return `${open} We can do your loan another way: ${terms}. It pays off your ${usd(o.paysOff.balance)} ${o.paysOff.creditor} balance, now at ${o.paysOff.apr}%. Altogether you’d pay about ${change} each month than today${saving}. Would you like to go ahead?”`;
+}
+
+const OUTCOME_WORDS: Record<StuckOutcome, string> = { documents_received: 'Documents received', counter_offered: 'Counteroffer made', counter_accepted: 'Counteroffer accepted', not_reached: 'Member not reached', financed_elsewhere: 'Financed elsewhere', withdrawn: 'Withdrawn or incomplete' };
 
 const listed = (all: string[]) => (all.length < 2 ? (all[0] ?? '') : `${all.slice(0, -1).join(', ')}${all.length > 2 ? ',' : ''} and ${all.at(-1)}`);
 const NAMED = 3;
@@ -151,10 +239,11 @@ export function pullThroughSentence(r: PullThrough, where: string) {
 export function followUp(outcome: StuckOutcome, a: Pick<StuckDetail, 'applicationId' | 'name' | 'notice'>, me: { userId: string; name: string }, today: string) {
   const id = a.applicationId;
   if (outcome === 'documents_received') return { owner: me, due: today, title: `Move #${id} (${a.name}) to closing and book funding`, notes: 'Documents received. Clear the condition in the loan system and book the funding appointment.' };
+  if (outcome === 'counter_offered') return { owner: me, due: addDays(today, 7), title: `Hear back on the counteroffer, #${id} (${a.name})`, notes: `Counteroffer made ${shortDay(today)}. If it isn’t accepted by ${shortDay(addDays(today, COUNTER_NOTICE_DAYS))} (90 days), confirm with compliance whether a notice of action taken is due.` };
   if (outcome === 'counter_accepted') return { owner: UNDERWRITING, due: today, title: `Update #${id} (${a.name}) to the accepted counteroffer`, notes: `${a.name} accepted the counteroffer. Update the application in the loan system.` };
   if (outcome === 'not_reached') return { owner: me, due: addDays(today, 2), title: `Try ${a.name} again about #${id}`, notes: 'Not reached. Call once more and send a secure message.' };
   if (outcome === 'financed_elsewhere') return { owner: me, due: addDays(today, 60), title: `Review ${a.name}’s rate for a refinance`, notes: `#${id} was financed elsewhere. Dealer rates are often higher than ours: check theirs and offer a refinance if it saves them money.` };
-  return { owner: me, due: a.notice ? a.notice.due : addDays(today, 5), title: `Review the Regulation B notice for #${id} (${a.name})`, notes: 'Withdrawn or incomplete. Confirm which notice is due and send it after compliance review.' };
+  return { owner: me, due: a.notice ? a.notice.due : addDays(today, 5), title: `Review the ${a.notice ? 'Regulation B notice' : 'withdrawal letter'} for #${id} (${a.name})`, notes: 'Withdrawn or incomplete. Confirm which notice is due and send it after compliance review.' };
 }
 
 export interface StuckDeps {
@@ -197,7 +286,6 @@ export function stuckModule(deps: StuckDeps): ModuleSpec {
     const fits = all.filter((o) => o.key !== 'asked' && o.fits).sort((a, b) => a.dti - b.dti);
     const [best, next] = fits;
     if (!best) return 'Neither a smaller loan nor paying off a card brings it within policy.';
-    const letter = (o: CounterOption) => (o.key === 'smaller' ? 'A' : 'B');
     const line = (o: CounterOption) => `${usd(o.payment)} a month (${change(o.monthlyChange)}) over ${o.months} months, ${o.dti}%, about ${usd(o.interest)} in interest over the term`;
     return `**Option ${letter(best)} leaves the most room under the limit**: ${line(best)}${best.saves ? `, and about ${usd(best.saves)} a year less card interest at first` : ''}.${next ? ` Option ${letter(next)} also fits: ${line(next)}${next.saves ? '' : ', leaving the card as it is'}.` : ''}`;
   };
@@ -220,7 +308,8 @@ export function stuckModule(deps: StuckDeps): ModuleSpec {
 - stk_application (application_id): one application with its evidence and what to do.
 - stk_counteroffer (application_id): the loan as asked against options that fit credit policy.
 - stk_send_counter (application_id, option A or B): hand an option to underwriting. Returns approval_required.
-- stk_draft (application_id, kind call_script, message or notice): wording for staff to use, saved as a task. Returns approval_required.
+- stk_send_payroll (application_id): hand underwriting the payroll deposits as possible proof of income. Returns approval_required.
+- stk_draft (application_id, kind call_script, message, notice, or offer_call with option A or B): wording for staff to use, saved as a task. Returns approval_required.
 - stk_book (application_id): book a closing appointment. Returns approval_required.
 - stk_outcome (application_id, outcome, lender_type): record what happened. Returns approval_required.
 - stk_results: how many approved loans were funded, and why others were lost.
@@ -228,6 +317,10 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
     plan: (t) => {
       let m = SEND.exec(t);
       if (m) return { tool: 'stk_send_counter', args: { application_id: Number(m[2]), option: m[1]!.toUpperCase() } };
+      m = PAYROLL.exec(t);
+      if (m) return { tool: 'stk_send_payroll', args: { application_id: Number(m[1]) } };
+      m = OFFER_CALL.exec(t);
+      if (m) return { tool: 'stk_draft', args: { application_id: Number(m[2]), kind: 'offer_call', option: m[1]!.toUpperCase() } };
       m = DRAFT.exec(t);
       if (m) return { tool: 'stk_draft', args: { application_id: Number(m[2]), kind: /script/i.test(m[1]!) ? 'call_script' : m[1]!.toLowerCase() } };
       m = BOOK.exec(t);
@@ -237,7 +330,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
       m = RECORD.exec(t);
       if (m) {
         const said_ = m[2]!.toLowerCase();
-        const outcome = /document|condition/.test(said_) ? 'documents_received' : /counter/.test(said_) ? 'counter_accepted' : /reach/.test(said_) ? 'not_reached' : /elsewhere/.test(said_) ? 'financed_elsewhere' : 'withdrawn';
+        const outcome = /document|condition/.test(said_) ? 'documents_received' : /counter.*made/.test(said_) ? 'counter_offered' : /counter/.test(said_) ? 'counter_accepted' : /reach/.test(said_) ? 'not_reached' : /elsewhere/.test(said_) ? 'financed_elsewhere' : 'withdrawn';
         return { tool: 'stk_outcome', args: { application_id: Number(m[1]), outcome, ...(m[3] ? { lender_type: /dealer/i.test(m[3]) ? 'Dealer' : 'Another lender' } : {}) } };
       }
       m = OPTIONS.exec(t);
@@ -285,10 +378,14 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const d = await need(a.application_id, ctx);
           const evidence = moduleTable(spec, 'What the records show', ctx.runId, 'stuck.evidence', [{ field: 'date', headerName: 'Date', type: 'text' }, { field: 'what', headerName: 'What', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }], d.evidence.map((e) => ({ date: e.date ? (e.date.slice(0, 4) === d.asOf.slice(0, 4) ? shortDay(e.date) : `${shortDay(e.date)}, ${e.date.slice(0, 4)}`) : '', what: e.what, source: e.source })), d.asOf);
           const last = d.outcomes[0];
+          const lead = others(d, ctx);
+          const todo = stepList(d, ctx.runId, lead);
+          // From day 21 the notice is drafted without being asked; saving or sending it stays with people.
+          const notice: Block | null = noticeDue(d) && !lead && !d.closed ? { id: newBlockId('stk'), type: 'text', version: '1.0.0', title: 'Draft notice of what’s missing', provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: draft('notice', d, ctx.user.name, deps.institution) } } : null;
           return {
-            text: `**${title(d)}** (${d.status.toLowerCase()}). ${d.why} **Risk:** ${d.risk} **Next:** ${advice(d)}${last ? ` Last recorded: ${OUTCOME_WORDS[last.outcome].toLowerCase()} by ${last.by} on ${shortDay(last.on)}.` : ''} These reasons are likely, not certain: don’t quote them to the member.`,
-            blocks: [...(d.options ? [optionsTable(d, ctx.runId)] : []), bare(evidence)],
-            suggestions: [...nextActions(d).map((x) => x.ask), `Record that we couldn’t reach ${first(d.name)} (application #${d.applicationId})`].slice(0, 3),
+            text: `**${title(d)}** (${d.status.toLowerCase()}). ${d.why} **Risk:** ${d.risk} **Next:** ${d.closed ? 'It’s closed in DI; its follow-up is in your tasks.' : advice(d)}${last ? ` Last recorded: ${OUTCOME_WORDS[last.outcome].toLowerCase()} by ${last.by} on ${shortDay(last.on)}.` : ''} These reasons are likely, not certain: don’t quote them to the member.`,
+            blocks: [...(d.options ? [optionsTable(d, ctx.runId)] : []), ...(todo ? [todo] : []), ...(notice ? [notice] : []), bare(evidence)],
+            suggestions: ['Which applications are stuck, and why?', 'Show our pull-through and why loans were lost'],
           };
         },
       },
@@ -318,25 +415,52 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           if (!o.fits) throw new CoreError('INVALID', `Option ${a.option} doesn’t fit policy: debt-to-income would be ${o.dti}%.`);
           const asked = d.options![0]!;
           const notes = `Suggested counteroffer from ${ctx.user.name} for ${d.name}, #${d.applicationId}. As asked: ${usd(asked.amount)}, ${asked.dti}% against ${d.policy!.maxDti}%. Option ${a.option}: ${usd(o.amount)}, ${usd(o.payment)}/month over ${o.months}, ${o.dti}%${o.saves ? `, saves about ${usd(o.saves)}/year` : ''}. Underwriting decides; log for fair lending.`;
-          return task({ owner: UNDERWRITING, title: `Counteroffer to review: #${d.applicationId} ${d.name}, option ${a.option}`, notes, due: deps.today() }, `Send option ${a.option} for #${d.applicationId} to underwriting`, [{ label: `#${d.applicationId}, ${d.name}`, before: `As asked: ${usd(asked.amount)}, ${asked.dti}%`, after: `Suggested: ${usd(o.amount)}, ${o.dti}%` }], `I’ve prepared the suggestion for the **underwriting team**: ${told(o)} Nothing changes on the application unless an underwriter decides to.`, `Sent option ${a.option} for #${d.applicationId} to underwriting. It’s in the tasks you’ve given others.`, 'medium');
+          return task({ owner: UNDERWRITING, title: `Counteroffer to review: #${d.applicationId} ${d.name}, option ${a.option}`, notes, due: deps.today() }, `Send option ${a.option} for #${d.applicationId} to underwriting`, [{ label: `#${d.applicationId}, ${d.name}`, before: `As asked: ${usd(asked.amount)}, ${asked.dti}%`, after: `Suggested: ${usd(o.amount)}, ${o.dti}%` }], `I’ve prepared the suggestion for the **underwriting team**: ${told(o)} Nothing changes on the application unless an underwriter decides to.`, `Sent option ${a.option} for #${d.applicationId} to underwriting. It’s in the tasks you’ve given others. Once they approve it, the offer call is on the application.`, 'medium');
+        },
+        apply: applyTask,
+      },
+      {
+        name: 'stk_send_payroll',
+        description: 'Prepare handing underwriting the payroll deposits on file as possible proof of income, instead of the pay stubs still missing. Underwriting decides whether they count. Returns approval_required.',
+        input: z.object({ application_id: idArg }).strict(),
+        run: async (a: { application_id: number }, ctx) => {
+          const d = await need(a.application_id, ctx);
+          if (d.policy?.payrollProvesIncome === 'no') throw new CoreError('INVALID', 'Credit policy doesn’t accept payroll deposits as proof of income.');
+          if (!payrollCanHelp(d)) throw new CoreError('INVALID', d.payroll ? `Application #${d.applicationId} isn’t waiting on proof of income.` : `There are no payroll deposits on file for application #${d.applicationId}.`);
+          const p = d.payroll!;
+          const line = payrollLine(p);
+          const unconfirmed = d.policy?.payrollProvesIncome === 'yes' ? '' : ' Credit policy hasn’t confirmed payroll can prove income.';
+          const notes = `From ${ctx.user.name}. ${d.name}, #${d.applicationId}, ${usd(d.amount)} ${product(d.product)}. Still missing: ${lower(d.openCondition!)}. Direct deposit: ${line}. Take-home pay, not gross.${unconfirmed} Underwriting decides whether it clears the condition.`;
+          const out = task({ owner: UNDERWRITING, title: `Payroll as proof of income: #${d.applicationId} ${d.name}`, notes, due: deps.today() }, `Send payroll for #${d.applicationId} to underwriting`, [{ label: `#${d.applicationId}, ${d.name}`, before: `Waiting for ${lower(d.openCondition!)}`, after: line }], `I’ve prepared the payroll history shown below for the **underwriting team**: ${line}. It’s take-home pay, not gross, and DI holds deposits from ${shortDay(p.first)} only.${unconfirmed} They decide whether it clears the condition.`, `Sent the payroll history for #${d.applicationId} to underwriting. It’s in the tasks you’ve given others.`, 'medium');
+          const history = moduleTable(spec, `Payroll deposits from ${p.from}`, ctx.runId, 'stuck.payroll', [{ field: 'date', headerName: 'Date', type: 'text' }, { field: 'amount', headerName: 'Take-home amount', type: 'currency' }], p.deposits.map((x) => ({ date: shortDay(x.date), amount: x.amount })), d.asOf);
+          return { change: { ...out.change, blocks: [bare(history)] } };
         },
         apply: applyTask,
       },
       {
         name: 'stk_draft',
-        description: 'Prepare wording for staff to use about an application: a call script, a secure message, or a Regulation B notice of incompleteness for compliance review. Saved as a task; DI sends nothing. Returns approval_required.',
-        input: z.object({ application_id: idArg, kind: z.enum(['call_script', 'message', 'notice']) }).strict(),
-        run: async (a: { application_id: number; kind: 'call_script' | 'message' | 'notice' }, ctx) => {
+        description: 'Prepare wording for staff to use about an application: a call script, a secure message, a Regulation B notice of incompleteness for compliance review, or the call that offers option A or B once underwriting approves it. Saved as a task; DI sends nothing. Returns approval_required.',
+        input: z.object({ application_id: idArg, kind: z.enum(['call_script', 'message', 'notice', 'offer_call']), option: z.enum(['A', 'B']).optional() }).strict(),
+        run: async (a: { application_id: number; kind: 'call_script' | 'message' | 'notice' | 'offer_call'; option?: 'A' | 'B' }, ctx) => {
           const d = await need(a.application_id, ctx);
           if (a.kind === 'notice' && !d.notice) throw new CoreError('INVALID', `Application #${d.applicationId} isn’t incomplete, so there’s no notice of incompleteness to draft.`);
+          const textBlock = (title: string, markdown: string): Block => ({ id: newBlockId('stk'), type: 'text', version: '1.0.0', title, provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown } });
+          if (a.kind === 'offer_call') {
+            const o = d.options?.find((x) => letter(x) === a.option && x.key !== 'asked');
+            if (!o) throw new CoreError('INVALID', `Which option should the call offer? Application #${d.applicationId} has no option ${a.option ?? 'chosen'}.`);
+            if (!o.fits) throw new CoreError('INVALID', `Option ${a.option} doesn’t fit policy: debt-to-income would be ${o.dti}%.`);
+            const words = offerCall(d, o, ctx.user.name);
+            const name = `Call ${d.name} with option ${a.option} for #${d.applicationId}, once approved`;
+            const out = task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: name, notes: words, due: deps.today() }, `Offer call for #${d.applicationId}, option ${a.option}`, [{ label: `Task for ${ctx.user.name}`, before: 'None', after: `${name} · due ${shortDay(deps.today())} · text below` }], `I’ve prepared a task with the offer call shown below. Use it **only once underwriting approves option ${a.option}**: DI doesn’t know their decision, and sends nothing.`, 'Saved the offer call as your task. Use it once underwriting approves.');
+            return { change: { ...out.change, blocks: [textBlock('Draft offer call', words)] } };
+          }
           const kind = a.kind === 'call_script' ? 'script' : a.kind;
           const words = draft(kind, d, ctx.user.name, deps.institution);
           const what = { script: 'Call', message: 'Send a secure message to', notice: 'Review the notice for' }[kind];
           const due = kind === 'notice' ? d.notice!.due : deps.today();
           const label = { script: 'call script', message: 'message', notice: 'incomplete-application notice' }[kind];
-          const out = task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `Task for ${ctx.user.name}`, before: 'None', after: `${what} ${d.name} · due ${shortDay(due)} · text below` }], `I’ve prepared a task with the ${label} shown below.${kind === 'notice' ? ` It must go by ${shortDay(due)}, day 30, after compliance review; it gives ${first(d.name)} 14 days to reply.` : ''} DI sends nothing.`, `Saved the ${label} as your task, due ${shortDay(due)}.`);
-          const preview: Block = { id: newBlockId('stk'), type: 'text', version: '1.0.0', title: `Draft ${label}`, provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: words } };
-          return { change: { ...out.change, blocks: [preview] } };
+          const out = task({ owner: { userId: ctx.user.id, name: ctx.user.name }, title: `${what} ${d.name} about #${d.applicationId}`, notes: words, due }, `${what} ${d.name} about #${d.applicationId}`, [{ label: `Task for ${ctx.user.name}`, before: 'None', after: `${what} ${d.name} · due ${shortDay(due)} · text below` }], `I’ve prepared a task with the ${label} shown below.${kind === 'notice' ? ` It must go by ${shortDay(due)}, day 30, after compliance review; it gives ${first(d.name)} 14 days to reply.` : ''}${words.includes('[add the link') ? ' Add the secure upload link from digital banking before you send it.' : ''} DI sends nothing.`, `Saved the ${label} as your task, due ${shortDay(due)}.`);
+          return { change: { ...out.change, blocks: [textBlock(`Draft ${label}`, words)] } };
         },
         apply: applyTask,
       },
@@ -361,7 +485,14 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const next = followUp(a.outcome, d, { userId: ctx.user.id, name: ctx.user.name }, deps.today());
           const word = `${OUTCOME_WORDS[a.outcome]}${a.lender_type ? ` (${a.lender_type.toLowerCase()})` : ''}`;
           const ends = a.outcome === 'financed_elsewhere' || a.outcome === 'withdrawn';
-          return { change: { summary: `Record #${d.applicationId}: ${word.toLowerCase()}`, changes: [{ label: `#${d.applicationId}, ${d.name}`, before: 'No outcome', after: word }, { label: 'Follow-up', before: 'None', after: `${next.title}, ${shortDay(next.due)}` }], text: `I’ve prepared the outcome and its follow-up. It’s recorded in DI; update the loan system as usual.${ends ? ' The application leaves your stuck list.' : ''}`, done: `Recorded “${word.toLowerCase()}” on #${d.applicationId} and set the follow-up for ${shortDay(next.due)}.`, risk: 'low', apply: { record: { applicationId: d.applicationId, outcome: a.outcome, lenderType: a.lender_type ?? null, note: null }, next } } };
+          // A withdrawn or incomplete application gets its letter drafted with the outcome, for compliance.
+          const letterWords = a.outcome === 'withdrawn' ? draft(d.notice ? 'notice' : 'withdrawal', d, ctx.user.name, deps.institution) : null;
+          if (letterWords) next.notes = letterWords;
+          const extra = letterWords ? ' The draft letter is below and goes in your task: compliance confirms which notice applies, and if they withdrew it themselves there may be none.' : a.outcome === 'counter_offered' ? ` The 90-day clock starts today: if it isn’t accepted by ${shortDay(addDays(deps.today(), COUNTER_NOTICE_DAYS))}, compliance confirms whether a notice is due.` : '';
+          const before = d.outcomes[0] ? OUTCOME_WORDS[d.outcomes[0].outcome] : 'No outcome';
+          const change = { summary: `Record #${d.applicationId}: ${word.toLowerCase()}`, changes: [{ label: `#${d.applicationId}, ${d.name}`, before, after: word }, { label: 'Follow-up', before: 'None', after: `${next.title}, ${shortDay(next.due)}${letterWords ? ' · draft below' : ''}` }], text: `I’ve prepared the outcome and its follow-up. It’s recorded in DI; update the loan system as usual.${extra}${ends ? ' The application leaves your stuck list.' : ''}`, done: `Recorded “${word.toLowerCase()}” on #${d.applicationId} and set the follow-up for ${shortDay(next.due)}.`, risk: 'low' as const, apply: { record: { applicationId: d.applicationId, outcome: a.outcome, lenderType: a.lender_type ?? null, note: null }, next } };
+          const preview: Block[] = letterWords ? [{ id: newBlockId('stk'), type: 'text', version: '1.0.0', title: d.notice ? 'Draft notice of what’s missing' : 'Draft withdrawal letter', provenance: { agent: STUCK_AGENT, runId: ctx.runId, operations: ['stuck.draft'], sources: [] }, freshness: { kind: 'none' }, data: { markdown: letterWords } }] : [];
+          return { change: { ...change, blocks: preview } };
         },
         apply: async (p: { record: { applicationId: number; outcome: StuckOutcome; lenderType: string | null; note: string | null }; next: { owner: { userId: string; name: string }; title: string; notes: string; due: string } }, meta, ctx) => {
           await deps.stuck.record(p.record, { approvalId: meta.approvalId, actor: ctx.user.name });

@@ -2,14 +2,14 @@
 // that fit policy, and every action ending in a staff task. DI decides no credit and contacts nobody.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
-import { ApprovalStore, CalendarStore, counterOptions, monthlyPayment, OperationsService, PipelineService, ReferralDeskService, ReferralService, StuckService, TaskService } from '@dinext/di-core';
+import { ApprovalStore, CalendarStore, counterOptions, monthlyPayment, OperationsService, payrollOf, PipelineService, ReferralDeskService, ReferralService, StuckService, TaskService } from '@dinext/di-core';
 import { createPool, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { draft, followUp, nextActions, STUCK_REQUEST, stuckModule, type StuckDeps } from '../src/index.ts';
 import { stuckFollowUp, ToolGateway, type LapTaskPayload } from '../src/gateway.ts';
 import { runInboxOffline } from '../src/inbox.ts';
 import { ModuleGateway } from '../src/moduleAgent.ts';
 import { tasksModule } from '../src/tasks.ts';
-import { pullThroughSentence } from '../src/stuck.ts';
+import { offerCall, payrollLine, pullThroughSentence, steps } from '../src/stuck.ts';
 
 const spec = stuckModule({ today: () => '2026-10-26' } as StuckDeps);
 const POLICY = { maxDti: 45, rate: 10.9, term: 36, consolidationTerm: 60, payrollProvesIncome: 'unconfirmed' };
@@ -28,6 +28,9 @@ describe('asking about stuck applications', () => {
       ['Record that application #78 financed elsewhere with a dealer', 'stk_outcome'],
       ['Record that we couldn’t reach Jamie (application #1769)', 'stk_outcome'],
       ['Show our pull-through and why loans were lost', 'stk_results'],
+      ['Send the payroll proof for application #1769 to underwriting', 'stk_send_payroll'],
+      ['Draft the offer call for option B for application #2693', 'stk_draft'],
+      ['Record application #1769: documents received', 'stk_outcome'],
     ];
     for (const [text, tool] of cases) {
       expect(STUCK_REQUEST.test(text), text).toBe(true);
@@ -80,6 +83,52 @@ describe('wording and follow-ups', () => {
   it('offers at most two actions, the notice only near its deadline', () => {
     expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 9, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft address message']);
     expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 22, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft address message', 'Draft Reg B notice']);
+  });
+});
+
+describe('the buttons on one application', () => {
+  const detail = { applicationId: 1769, name: 'Jamie Russell', category: 'Auto', reason: 'shopping', closed: null, openCondition: 'Two recent pay stubs', payroll: payrollOf([{ counterparty: 'COASTAL ENERGY CO', amount: 2897.19, post_date: '2026-10-15' }, { counterparty: 'COASTAL ENERGY CO', amount: 2897.19, post_date: '2026-10-01' }, { counterparty: 'COASTAL ENERGY CO', amount: 2897.19, post_date: '2026-09-15' }]), policy: POLICY, options: null, notice: null } as never;
+
+  it('describes the payroll DI holds, and no more', () => {
+    expect(payrollLine((detail as { payroll: never }).payroll)).toBe('3 deposits from Coastal Energy Co, Sep 15 to Oct 15, $2,897 each time, about twice a month');
+  });
+
+  it('offers every way to move it on and to record what happened, each one DI understands', () => {
+    const all = steps(detail).flatMap((s) => s.actions);
+    expect(all.map((a) => a.label)).toEqual(['Draft the call script', 'Draft upload message', 'Book closing', 'Send to underwriting', 'Documents received', 'Not reached', 'Financed at a dealer', 'Financed elsewhere', 'Withdrawn']);
+    for (const reason of ['shopping', 'structure', 'identity', 'unfunded', 'offered', 'moving', 'waiting'] as const) {
+      for (const s of steps({ ...(detail as object), reason } as never)) {
+        expect(s.actions.length, `${reason}: ${s.title}`).toBeLessThanOrEqual(3);
+        for (const a of s.actions) {
+          expect(a.label.length, a.label).toBeLessThanOrEqual(30);
+          if (a.label === 'Create a follow-up') continue;
+          expect(STUCK_REQUEST.test(a.ask), a.ask).toBe(true);
+          const tool = (spec.plan(a.ask, {} as never) as { tool: string }).tool;
+          expect(tool, a.ask).toBe(/^Record/.test(a.ask) ? 'stk_outcome' : /^Send the payroll/.test(a.ask) ? 'stk_send_payroll' : /^Book/.test(a.ask) ? 'stk_book' : 'stk_draft');
+        }
+      }
+    }
+    expect(spec.plan('Record application #2693: counteroffer made', {} as never)).toMatchObject({ args: { outcome: 'counter_offered' } });
+    expect(spec.plan('Record application #2693: counteroffer accepted', {} as never)).toMatchObject({ args: { outcome: 'counter_accepted' } });
+    expect(spec.plan('Record application #78: financed elsewhere with another lender', {} as never)).toMatchObject({ args: { outcome: 'financed_elsewhere', lender_type: 'Another lender' } });
+    expect(steps({ ...(detail as object), closed: 'withdrawn' } as never)).toEqual([]);
+  });
+
+  it('puts the new payment and the saving into the offer call, and nothing DI inferred', () => {
+    const [, smaller, consolidate] = counterOptions({ amount: 8000, income: 2200, debt: 772, policy: POLICY, cards: [{ creditor: 'Discover Card', balance: 6500, apr: 24, payment: 195 }] });
+    const app = { name: 'Patricia Lindqvist', branch: 'Westport', amount: 8000, policy: POLICY };
+    expect(offerCall(app, consolidate!, 'Ana Ruiz')).toMatch(/\$14,500 over 60 months at 10\.9%, about \$31\d a month\. It pays off your \$6,500 Discover Card balance, now at 24%\. Altogether you’d pay about \$1[12]\d more each month than today and about \$850 less interest on that balance in the first year\./);
+    expect(offerCall(app, smaller!, 'Ana Ruiz')).toMatch(/We can lend \$6,500 instead of \$8,000/);
+    expect(offerCall(app, consolidate!, 'Ana Ruiz')).not.toMatch(/dealer|inquiry/i);
+  });
+
+  it('writes an upload message and a script with the payment', () => {
+    const app = { applicationId: 1769, name: 'Jamie Russell', branch: 'Westport', product: 'Auto loan', amount: 18_800, applied: '2026-10-18', reason: 'shopping', rate: 7.49, term: 60, openCondition: 'Two recent pay stubs', notice: null } as never;
+    expect(draft('message', app, 'Ana Ruiz', 'Harborview')).toMatch(/needs one more thing: two recent pay stubs\. Upload them with this secure link: \[add the link before sending\]/);
+    expect(draft('script', app, 'Ana Ruiz', 'Harborview')).toMatch(/approved rate is 7\.49% for 60 months, about \$377 a month/);
+    const letter = draft('withdrawal', app, 'Ana Ruiz', 'Harborview Federal Credit Union');
+    expect(letter).toMatch(/draft for compliance review, not sent/);
+    expect(letter.length).toBeLessThanOrEqual(500);
   });
 });
 
@@ -261,6 +310,48 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
       const admin = createPool(`${process.env.DI_DB_ADMIN_URL ?? 'mysql://root:dinext_local_root@127.0.0.1:3307'}/${SCHEMA}`);
       await admin.query('DELETE FROM esp_com_lines WHERE com_id = ?', [made.comId]);
       await admin.query('DELETE FROM esp_com_items WHERE com_id = ?', [made.comId]);
+      await admin.end();
+    }
+  });
+
+  it('follows a counteroffer from the day it is made, and a withdrawal drafts its letter', async () => {
+    type Change = { change: { changes: { after: string }[]; apply: { record: never; next: { due: string; notes: string; title: string } }; blocks?: unknown[]; text: string } };
+    const run = async (name: string, args: object) => (await tool(name).run(args as never, ctx)) as Change;
+    const mine = { employeeId: 1, branches: ['Westport'] };
+    const pay = await run('stk_send_payroll', { application_id: 1769 });
+    expect(pay.change.text).toContain('take-home pay, not gross');
+    expect((pay.change.apply as unknown as { notes: string }).notes.length).toBeLessThanOrEqual(500);
+    for (const b of pay.change.blocks ?? []) expect(blockSchema.safeParse(b).success).toBe(true);
+    // Nothing to send for an applicant whose pay doesn't come here.
+    await expect(run('stk_send_payroll', { application_id: 2693 })).rejects.toThrow(/no payroll deposits on file/);
+    expect((await run('stk_draft', { application_id: 2693, kind: 'offer_call', option: 'B' })).change.text).toContain('only once underwriting approves');
+    // Julian's application is incomplete and past day 21: the view carries the drafted notice.
+    const julian = (await tool('stk_application').run({ application_id: 2531 } as never, ctx)) as unknown as { blocks: { type: string; title?: string }[] };
+    expect(julian.blocks.map((b) => b.title)).toContain('Draft notice of what’s missing');
+    for (const b of julian.blocks) expect(blockSchema.safeParse(b).success).toBe(true);
+    const withdrawn = await run('stk_outcome', { application_id: 2531, outcome: 'withdrawn' });
+    expect(withdrawn.change.apply.next.notes).toMatch(/Notice of incomplete application \(draft for compliance review/);
+    expect(withdrawn.change.apply.next.notes.length).toBeLessThanOrEqual(500);
+    expect(withdrawn.change.blocks).toHaveLength(1);
+    const offered = await run('stk_outcome', { application_id: 2693, outcome: 'counter_offered' });
+    expect(offered.change.text).toContain('The 90-day clock starts today');
+    expect(offered.change.apply.next.title).toMatch(/^Hear back on the counteroffer/);
+    const admin = createPool(`${process.env.DI_DB_ADMIN_URL ?? 'mysql://root:dinext_local_root@127.0.0.1:3307'}/${SCHEMA}`);
+    try {
+      await deps.stuck.record({ applicationId: 2693, outcome: 'counter_offered', lenderType: null, note: null }, { approvalId: 'apr_test_offer', actor: 'Ana Ruiz' });
+      const waiting = (await deps.stuck.queue(mine)).items.find((a) => a.applicationId === 2693)!;
+      expect(waiting.reason).toBe('offered');
+      expect((Date.parse(waiting.counter!.due) - Date.parse(waiting.counter!.on)) / 86_400_000).toBe(90);
+      // A call that didn't get through leaves the clock running.
+      await deps.stuck.record({ applicationId: 2693, outcome: 'not_reached', lenderType: null, note: null }, { approvalId: 'apr_test_unreached', actor: 'Ana Ruiz' });
+      const detail = (await deps.stuck.application(2693, mine))!;
+      expect(detail.reason).toBe('offered');
+      expect(steps(detail).flatMap((s) => s.actions.map((a) => a.label))).toContain('Offer call: option B');
+      await deps.stuck.record({ applicationId: 2693, outcome: 'counter_accepted', lenderType: null, note: null }, { approvalId: 'apr_test_accepted', actor: 'Ana Ruiz' });
+      const moving = (await deps.stuck.application(2693, mine))!;
+      expect([moving.reason, moving.counter]).toEqual(['moving', null]);
+    } finally {
+      await admin.query("DELETE FROM lap_outcome WHERE approval_id LIKE 'apr_test_%'");
       await admin.end();
     }
   });
