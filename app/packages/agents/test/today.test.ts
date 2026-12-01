@@ -158,7 +158,8 @@ describe.skipIf(!up)('the day against the warehouse', () => {
     expect(todayList(p, 'R-1', { startsWork: true }).data.items[0]!.link).toMatch(/^\/c\/new\?q=/);
     // A stalled application's card carries its next steps (M3).
     const app = todayList(p, 'R-1', { startsWork: true }).data.items.find((i) => i.id.startsWith('a'))!;
-    expect(app.actions!.map((a) => a.label)).toEqual(['Why is it stuck?', 'Create a follow-up']);
+    // The doing comes first, as the button; the question reads as a link beside it.
+    expect(app.actions!.map((a) => a.label)).toEqual(['Create a follow-up', 'Why is it stuck?']);
   });
 
   it('lines up follow-ups for a lead, for other people’s applications', async () => {

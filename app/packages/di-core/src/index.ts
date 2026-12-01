@@ -98,3 +98,4 @@ export { DecisionTableService, PRICING_EXCEPTION_BP, compileTable, parseCell, va
 export { SURVIVAL_FEATURES, SURVIVAL_LABELS, SurvivalModelService, fitCox, outlook, type SurvivalRecord } from './survivalModel.ts';
 export { ActivityService } from './activity.ts';
 export { AiBudgetStore, AiConnectionStore, ANTHROPIC_KEY, settingsKeyFrom, type AiConnectionStatus } from './aiSettings.ts';
+export { StuckService, OUTCOMES, DRAFT_NOTICE_FROM, NOTICE_DAYS, UNFUNDED_AFTER, counterOptions, monthlyPayment, shortDay, type StuckApp, type StuckDetail, type StuckOutcome, type StuckReason, type StuckWho, type CounterOption, type CreditPolicy, type Card, type Evidence, type PullThrough } from './stuck.ts';

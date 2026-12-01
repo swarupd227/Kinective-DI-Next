@@ -92,3 +92,4 @@ export { SURVIVAL_REQUEST, survivalModule } from './survivalAgent.ts';
 export { ACTIVITY_REQUEST, activityModule } from './activity.ts';
 export { COLLECTIONS_RESULT, RENEWAL_RESULT, followThroughModule } from './followThrough.ts';
 export { MONEY_LEAVING_REQUEST, MONEY_TRAIL, MORNING_REQUEST, appointmentList, moneyTrailModule, morningList, morningModule, morningSummary, openingLine, pace, readMorning, type Morning, type MorningDeps } from './morning.ts';
+export { stuckModule, queueList, queueSentence, nextActions, advice, draft, followUp, STUCK_REQUEST, STUCK_AGENT, type StuckDeps } from './stuck.ts';

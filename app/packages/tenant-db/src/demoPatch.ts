@@ -11,6 +11,9 @@
 //   suzanne-undo     takes back the payroll and payments the first run gave Suzanne Jackson, who has no checking
 //   withdrawals      a few large withdrawals, so the money-leaving signal is in the data (it was never raised)
 //   tom              Tom Walsh's appointment goes to his DI user, emp:2
+//   lap-stuck        what the loan system and credit report know about four stuck applications (conditions,
+//                    signals, income and debts, tradelines, addresses), the credit policy limits and the
+//                    reasons past applications were withdrawn [Assumption: DI would receive these feeds]
 //   referrals-fresh  open referrals months past due move to the last two weeks, so nobody's day reads as
 //                    neglected; recorded by date, so running the patch on a later day freshens them again
 import mysql from 'mysql2/promise';
@@ -243,6 +246,93 @@ async function referralsFresh(c: Conn) {
   return `${stale.length} long-overdue referrals moved to the last two weeks`;
 }
 
+/**
+ * Scenario 2, the stuck applications: the loan system detail DI doesn't hold yet, for four of Ana
+ * Ruiz's applications, dated around the 25 October data day. Existing members are used, and nothing is
+ * given them that their record contradicts: payroll is already in their transactions, the card
+ * payments are already there, and the one dealership payment goes from a checking account they have.
+ */
+async function stuckApps(c: Conn) {
+  await c.query(`CREATE TABLE IF NOT EXISTS lap_credit_policy (loan_category VARCHAR(40) PRIMARY KEY, max_dti DECIMAL(4,1) NOT NULL, rate DECIMAL(5,2) NOT NULL, term_months SMALLINT NOT NULL, consolidation_term_months SMALLINT NOT NULL, payroll_proves_income VARCHAR(12) NOT NULL)`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cdm_loan_app_detail (application_id INT PRIMARY KEY, monthly_income DECIMAL(12,2) NULL, monthly_debt DECIMAL(12,2) NULL, rate DECIMAL(5,2) NULL, term_months SMALLINT NULL, conditionally_approved DATE NULL, approval_expires DATE NULL)`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cdm_loan_app_condition (condition_id INT AUTO_INCREMENT PRIMARY KEY, application_id INT NOT NULL, label VARCHAR(120) NOT NULL, requested_on DATE NOT NULL, times_opened SMALLINT NOT NULL, last_opened_on DATE NULL, received_on DATE NULL, KEY ix_cond_app (application_id))`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cdm_loan_app_signal (signal_id INT AUTO_INCREMENT PRIMARY KEY, application_id INT NOT NULL, signal_date DATE NOT NULL, kind VARCHAR(24) NOT NULL, detail VARCHAR(200) NOT NULL, source VARCHAR(60) NOT NULL, KEY ix_sig_app (application_id))`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cdm_credit_tradeline (tradeline_id INT AUTO_INCREMENT PRIMARY KEY, party_id INT NOT NULL, creditor VARCHAR(60) NOT NULL, kind VARCHAR(20) NOT NULL, balance DECIMAL(12,2) NOT NULL, apr DECIMAL(5,2) NOT NULL, monthly_payment DECIMAL(10,2) NOT NULL, reported_on DATE NOT NULL, KEY ix_trade_party (party_id))`);
+  await c.query(`CREATE TABLE IF NOT EXISTS cdm_party_address_history (history_id INT AUTO_INCREMENT PRIMARY KEY, party_id INT NOT NULL, source VARCHAR(12) NOT NULL, street VARCHAR(80) NOT NULL, city VARCHAR(40) NOT NULL, zip CHAR(5) NOT NULL, effective_on DATE NOT NULL, KEY ix_addrh_party (party_id))`);
+  await c.query(`CREATE TABLE IF NOT EXISTS lap_outcome (outcome_id INT AUTO_INCREMENT PRIMARY KEY, application_id INT NOT NULL, outcome VARCHAR(24) NOT NULL, lender_type VARCHAR(30) NULL, note VARCHAR(300) NULL, recorded_by VARCHAR(80) NOT NULL, recorded_on DATE NOT NULL, approval_id VARCHAR(48) NOT NULL, UNIQUE KEY ux_outcome (approval_id), KEY ix_outcome_app (application_id))`);
+  const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
+  await c.query(`GRANT INSERT ON \`${db!.d}\`.\`lap_outcome\` TO 'dinext'@'%'`);
+
+  // The limits a counteroffer is worked out from. The credit policy owner has not confirmed that
+  // payroll deposits can stand in for pay stubs, so DI says "if policy allows".
+  await c.query('INSERT IGNORE INTO lap_credit_policy (loan_category, max_dti, rate, term_months, consolidation_term_months, payroll_proves_income) VALUES ?', [[
+    ['Auto', 50, 7.49, 60, 60, 'unconfirmed'], ['Personal', 45, 10.9, 36, 60, 'unconfirmed'], ['Credit Card', 45, 17.9, 36, 60, 'unconfirmed'], ['Consumer', 45, 10.9, 36, 60, 'unconfirmed'],
+  ]]);
+
+  // Why earlier applications were withdrawn, so lost loans have reasons to learn from.
+  const gone = await q<{ application_id: number; decided_date: unknown }>(c, "SELECT application_id, decided_date FROM cdm_loan_application WHERE status_code = 'WITHDRAWN' AND is_duplicate = 0 AND decided_date >= '2026-07-01'");
+  const reason = (id: number) => (id % 10 < 5 ? ['financed_elsewhere', id % 10 < 3 ? 'Dealer' : 'Another lender'] : id % 10 < 7 ? ['not_reached', null] : ['withdrawn', null]);
+  if (gone.length) {
+    await c.query('INSERT IGNORE INTO lap_outcome (application_id, outcome, lender_type, note, recorded_by, recorded_on, approval_id) VALUES ?', [gone.map((g) => { const [o, l] = reason(g.application_id); return [g.application_id, o, l, null, 'Loan system history', day(g.decided_date), `demo-lap-${g.application_id}`]; })]);
+  }
+
+  const app = async (id: number, product: RegExp) => {
+    const [a] = await q<{ party_id: number; product: string; owner_employee_id: number }>(c, 'SELECT party_id, product, owner_employee_id FROM cdm_loan_application WHERE application_id = ?', [id]);
+    return a && Number(a.owner_employee_id) === 1 && product.test(a.product) ? a : null;
+  };
+  const done: string[] = [];
+
+  // 1. Jamie Russell: conditionally approved, pay stubs asked for and opened, then a dealer's inquiry.
+  const jamie = await app(1769, /auto/i);
+  if (jamie) {
+    await c.query("UPDATE cdm_loan_app_hold SET hold_code = 'INCOME_DOCS' WHERE application_id = 1769");
+    await c.query("REPLACE INTO cdm_loan_app_detail VALUES (1769, NULL, NULL, 7.49, 60, '2026-10-21', '2026-11-20')");
+    await c.query("INSERT INTO cdm_loan_app_condition (application_id, label, requested_on, times_opened, last_opened_on, received_on) VALUES (1769, 'Two recent pay stubs', '2026-10-21', 2, '2026-10-23', NULL)");
+    await c.query("INSERT INTO cdm_loan_app_signal (application_id, signal_date, kind, detail, source) VALUES (1769, '2026-10-24', 'credit_inquiry', 'A new auto credit inquiry from Valley Motors', 'Credit report in the loan system')");
+    done.push('Jamie Russell');
+  }
+
+  // 2. Patricia Lindqvist: referred by underwriting, a little over the debt-to-income limit, with a card at 24%.
+  const patricia = await app(2693, /personal/i);
+  if (patricia) {
+    await c.query('UPDATE cdm_loan_application SET amount = 8000 WHERE application_id = 2693');
+    await c.query("REPLACE INTO cdm_loan_app_hold (application_id, hold_code, since_date) VALUES (2693, 'DTI', '2026-10-22')");
+    await c.query("REPLACE INTO cdm_loan_app_detail VALUES (2693, 2200, 772, 10.90, 36, NULL, NULL)");
+    await c.query("INSERT INTO cdm_loan_app_signal (application_id, signal_date, kind, detail, source) VALUES (2693, '2026-10-22', 'underwriting_refer', 'Referred by underwriting: debt-to-income over the guideline', 'Loan system')");
+    await c.query('INSERT INTO cdm_credit_tradeline (party_id, creditor, kind, balance, apr, monthly_payment, reported_on) VALUES (?, ?, ?, ?, ?, ?, ?)', [patricia.party_id, 'Discover Card', 'credit_card', 6500, 24, 195, '2026-10-19']);
+    done.push('Patricia Lindqvist');
+  }
+
+  // 3. Julian Mendoza: the identity check failed on an address the bureau hasn't caught up with.
+  const julian = await app(2531, /card/i);
+  if (julian) {
+    const [now] = await q<{ street: string; city: string; zip: string }>(c, 'SELECT street, city, zip FROM cdm_party_address WHERE party_id = ?', [julian.party_id]);
+    if (now) {
+      await c.query('INSERT INTO cdm_party_address_history (party_id, source, street, city, zip, effective_on) VALUES ?', [[
+        [julian.party_id, 'core', now.street, now.city, now.zip, '2026-10-04'],
+        [julian.party_id, 'bureau', '412 Alder Court', now.city, now.zip, '2019-03-11'],
+      ]]);
+      await c.query("INSERT INTO cdm_loan_app_signal (application_id, signal_date, kind, detail, source) VALUES (2531, '2026-10-07', 'identity_failed', 'Identity check failed: the address didn’t match', 'Loan system')");
+      done.push('Julian Mendoza');
+    }
+  }
+
+  // 4. Gary Powell: approved, never funded, and a payment to a dealership from their checking two days later.
+  const gary = await app(78, /auto/i);
+  if (gary) {
+    const [from] = await q<{ account_id: number }>(c, "SELECT t.account_id FROM cdm_transaction t JOIN cdm_deposit_account d ON d.account_id = t.account_id WHERE t.party_id = ? AND d.close_date IS NULL AND d.deposit_category LIKE '%Checking%' LIMIT 1", [gary.party_id]);
+    await c.query("UPDATE cdm_loan_application SET funded_date = NULL, expected_close = NULL, status_detail = 'Approved, not yet funded' WHERE application_id = 78");
+    await c.query("REPLACE INTO cdm_loan_app_detail VALUES (78, NULL, NULL, 7.49, 60, NULL, '2026-11-06')");
+    if (from) {
+      const [t] = await q<{ n: number }>(c, 'SELECT COALESCE(MAX(txn_id), 0) AS n FROM cdm_transaction');
+      await c.query("INSERT INTO cdm_transaction (txn_id, account_id, party_id, post_date, amount, txn_type, description, counterparty) VALUES (?, ?, ?, '2026-10-11', -2000, 'ACH', 'ACH DEBIT RIVERSIDE AUTO GROUP DEPOSIT', 'RIVERSIDE AUTO GROUP')", [Number(t!.n) + 1, from.account_id, gary.party_id]);
+      await c.query("INSERT INTO cdm_loan_app_signal (application_id, signal_date, kind, detail, source) VALUES (78, '2026-10-11', 'dealer_payment', '$2,000 paid from checking to Riverside Auto Group', 'Checking transactions')");
+    }
+    done.push('Gary Powell');
+  }
+  return `${done.length} stuck applications (${done.join(', ')}), ${gone.length} withdrawal reasons`;
+}
+
 const admin = process.env.DI_DB_ADMIN_URL ?? ADMIN_DB_URL;
 for (const t of TENANTS) {
   const c = await mysql.createConnection({ uri: `${admin.replace(/\/+$/, '')}/${t.schema}`, ...dbSsl() }).catch(() => null);
@@ -265,6 +355,7 @@ for (const t of TENANTS) {
       if (await has(c, 'col_outreach')) await once(c, 'f4-collections', () => collections(c));
       if (await has(c, 'cdm_transaction')) await once(c, 's2-suzanne-undo', () => suzanneUndo(c));
       await once(c, 'large-withdrawals', () => withdrawals(c));
+      if (await has(c, 'cdm_loan_app_hold')) await once(c, 'lap-stuck', () => stuckApps(c));
       if (await has(c, 'cal_event')) await once(c, 'tom-user', async () => `${((await c.query("UPDATE cal_event SET owner_user_id = 'emp:2' WHERE owner_user_id = 'user:6002'"))[0] as { affectedRows: number }).affectedRows} appointments moved to emp:2`);
     }
   } finally {
