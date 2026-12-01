@@ -76,7 +76,8 @@ describe('wording and follow-ups', () => {
     const me = { userId: 'user:6101', name: 'Ana Ruiz' };
     expect(followUp('financed_elsewhere', app, me, '2026-10-26').due).toBe('2026-12-25');
     expect(followUp('not_reached', app, me, '2026-10-26').due).toBe('2026-10-28');
-    expect(followUp('withdrawn', app, me, '2026-10-26')).toMatchObject({ due: '2026-11-17' });
+    expect(followUp('incomplete', app, me, '2026-10-26')).toMatchObject({ due: '2026-11-17' });
+    expect(followUp('withdrawn', app, me, '2026-10-26').title).toMatch(/withdrawal letter/);
     expect(followUp('counter_accepted', app, me, '2026-10-26').owner.userId).toBe('team:underwriting');
   });
 
@@ -95,7 +96,9 @@ describe('the buttons on one application', () => {
 
   it('offers every way to move it on and to record what happened, each one DI understands', () => {
     const all = steps(detail).flatMap((s) => s.actions);
-    expect(all.map((a) => a.label)).toEqual(['Draft the call script', 'Draft upload message', 'Book closing', 'Send to underwriting', 'Documents received', 'Not reached', 'Financed at a dealer', 'Financed elsewhere', 'Withdrawn']);
+    expect(all.map((a) => a.label)).toEqual(['Draft the call script', 'Draft upload message', 'Book closing', 'Send to underwriting', 'Documents received', 'Not reached', 'Financed at a dealer', 'Another lender', 'Withdrawn']);
+    expect(steps({ ...(detail as object), notice: { day: 9, due: '2026-11-03' } } as never).at(-1)!.actions.map((a) => a.label)).toEqual(['Withdrawn', 'Closed as incomplete']);
+    expect(spec.plan('Record application #2531: closed as incomplete', {} as never)).toMatchObject({ args: { outcome: 'incomplete' } });
     for (const reason of ['shopping', 'structure', 'identity', 'unfunded', 'offered', 'moving', 'waiting'] as const) {
       for (const s of steps({ ...(detail as object), reason } as never)) {
         expect(s.actions.length, `${reason}: ${s.title}`).toBeLessThanOrEqual(3);
@@ -117,7 +120,7 @@ describe('the buttons on one application', () => {
   it('puts the new payment and the saving into the offer call, and nothing DI inferred', () => {
     const [, smaller, consolidate] = counterOptions({ amount: 8000, income: 2200, debt: 772, policy: POLICY, cards: [{ creditor: 'Discover Card', balance: 6500, apr: 24, payment: 195 }] });
     const app = { name: 'Patricia Lindqvist', branch: 'Westport', amount: 8000, policy: POLICY };
-    expect(offerCall(app, consolidate!, 'Ana Ruiz')).toMatch(/\$14,500 over 60 months at 10\.9%, about \$31\d a month\. It pays off your \$6,500 Discover Card balance, now at 24%\. Altogether you’d pay about \$1[12]\d more each month than today and about \$850 less interest on that balance in the first year\./);
+    expect(offerCall(app, consolidate!, 'Ana Ruiz')).toMatch(/\$14,500 over 60 months at an interest rate of 10\.9%, about \$31\d a month\. That’s the \$8,000 you asked for, plus \$6,500 to pay off your Discover Card balance, now at 24%\. Altogether you’d pay about \$1[12]\d more each month than today and about \$850 less interest on that balance in the first year\./);
     expect(offerCall(app, smaller!, 'Ana Ruiz')).toMatch(/We can lend \$6,500 instead of \$8,000/);
     expect(offerCall(app, consolidate!, 'Ana Ruiz')).not.toMatch(/dealer|inquiry/i);
   });
@@ -333,9 +336,15 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     expect(julian.blocks.map((b) => b.title)).toContain('Draft notice of what’s missing');
     for (const b of julian.blocks) expect(blockSchema.safeParse(b).success).toBe(true);
     const withdrawn = await run('stk_outcome', { application_id: 2531, outcome: 'withdrawn' });
-    expect(withdrawn.change.apply.next.notes).toMatch(/Notice of incomplete application \(draft for compliance review/);
-    expect(withdrawn.change.apply.next.notes.length).toBeLessThanOrEqual(500);
-    expect(withdrawn.change.blocks).toHaveLength(1);
+    expect(withdrawn.change.apply.next.notes).toMatch(/^Withdrawal of application \(draft for compliance review/);
+    expect(withdrawn.change.text).toContain('Once you approve, DI records it');
+    const lapsed = await run('stk_outcome', { application_id: 2531, outcome: 'incomplete' });
+    expect(lapsed.change.apply.next.notes).toMatch(/Notice of incomplete application[\s\S]*Date: \[add when sent\][\s\S]*confirm it in our app[\s\S]*Harborview Federal Credit Union$/);
+    for (const out of [withdrawn, lapsed]) {
+      expect(out.change.apply.next.notes.length).toBeLessThanOrEqual(500);
+      expect(out.change.blocks).toHaveLength(1);
+    }
+    await expect(run('stk_outcome', { application_id: 78, outcome: 'incomplete' })).rejects.toThrow(/isn’t incomplete/);
     const offered = await run('stk_outcome', { application_id: 2693, outcome: 'counter_offered' });
     expect(offered.change.text).toContain('The 90-day clock starts today');
     expect(offered.change.apply.next.title).toMatch(/^Hear back on the counteroffer/);

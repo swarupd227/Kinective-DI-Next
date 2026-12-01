@@ -137,7 +137,7 @@ export function ApprovalCardView({ block }: { block: ApprovalCardBlock }) {
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Ctrl/Cmd+Enter approves from any field in the card
     <section className={clsx(styles.card, styles[d.riskTier], locked && styles.locked)} aria-labelledby={headingId} onKeyDown={onKeyDown}>
       <header className={styles.band}>
-        <span className={styles.eyebrow}>{resolved ? 'Decision recorded' : expired ? 'Approval expired' : 'Approval needed'}</span>
+        <span className={styles.eyebrow}>{resolved?.decision === 'expired' ? 'Expired, nothing changed' : resolved ? 'Decision recorded' : expired ? 'Approval expired' : 'Approval needed'}</span>
         <RiskBadge tier={d.riskTier} />
       </header>
 

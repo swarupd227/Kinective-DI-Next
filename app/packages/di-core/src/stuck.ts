@@ -30,10 +30,10 @@ export const UNFUNDED_AFTER = 10;
 const FRESH_SIGNAL_DAYS = 7;
 
 export type StuckReason = 'shopping' | 'structure' | 'identity' | 'unfunded' | 'waiting' | 'offered' | 'moving';
-/** Outcomes a person records. The first four keep the application open; the last two end it in DI's queue. */
-export const OUTCOMES = ['documents_received', 'counter_offered', 'counter_accepted', 'not_reached', 'financed_elsewhere', 'withdrawn'] as const;
+/** Outcomes a person records. The first four keep the application open; the last three end it in DI's queue. */
+export const OUTCOMES = ['documents_received', 'counter_offered', 'counter_accepted', 'not_reached', 'financed_elsewhere', 'withdrawn', 'incomplete'] as const;
 export type StuckOutcome = (typeof OUTCOMES)[number];
-const CLOSING: StuckOutcome[] = ['financed_elsewhere', 'withdrawn'];
+const CLOSING: StuckOutcome[] = ['financed_elsewhere', 'withdrawn', 'incomplete'];
 /** What a person recorded that changes where an open application stands. */
 const PROGRESS: StuckOutcome[] = ['documents_received', 'counter_offered', 'counter_accepted'];
 type Progress = { outcome: StuckOutcome; on: string };
@@ -72,7 +72,7 @@ export interface CounterOption {
   /** Interest saved in the first year, when a dearer balance is paid off. */
   saves: number | null;
   /** The balance this option pays off. */
-  paysOff: { creditor: string; balance: number; apr: number } | null;
+  paysOff: { creditor: string; balance: number; apr: number; payment: number } | null;
 }
 
 /** The level monthly payment on an amount at an annual rate over a number of months. */
@@ -93,7 +93,7 @@ export function counterOptions(p: { amount: number; income: number; debt: number
     const payment = monthlyPayment(amount, policy.rate, months);
     const change = payment - (paidOff?.payment ?? 0);
     const dti = pct((p.debt + change) / p.income);
-    return { key, label, amount, months, payment: Math.round(payment), monthlyChange: Math.round(change), dti, fits: dti <= policy.maxDti, interest: Math.round(payment * months - amount), saves: paidOff ? Math.round((paidOff.balance * (paidOff.apr - policy.rate)) / 100) : null, paysOff: paidOff ? { creditor: paidOff.creditor, balance: paidOff.balance, apr: paidOff.apr } : null };
+    return { key, label, amount, months, payment: Math.round(payment), monthlyChange: Math.round(change), dti, fits: dti <= policy.maxDti, interest: Math.round(payment * months - amount), saves: paidOff ? Math.round((paidOff.balance * (paidOff.apr - policy.rate)) / 100) : null, paysOff: paidOff ? { creditor: paidOff.creditor, balance: paidOff.balance, apr: paidOff.apr, payment: paidOff.payment } : null };
   };
   const out = [option('asked', `As asked: ${usd(p.amount)}`, p.amount, policy.term, null)];
   for (let amount = Math.ceil(p.amount / 500) * 500 - 500; amount >= 500; amount -= 500) {
@@ -369,7 +369,7 @@ export class StuckService {
       reason = 'identity';
       const moved = addresses.find((a) => a.source === 'core');
       why = `${identity.detail}.${moved ? ` Our records show a new address from ${shortDay(day(moved.effective_on))}; the credit bureau has the old one.` : ''}`;
-      risk = !notice ? 'It lapses if nothing happens.' : notice.day >= DRAFT_NOTICE_FROM ? `The notice is due ${shortDay(notice.due)}; a draft is ready to review.` : `It lapses if nothing happens; the notice is due ${shortDay(notice.due)}.`;
+      risk = !notice ? 'It lapses if nothing happens.' : notice.day >= DRAFT_NOTICE_FROM ? `Past ${shortDay(notice.due)} the notice is late; a draft is ready to review.` : `It lapses if nothing happens; the notice is due ${shortDay(notice.due)}.`;
     } else if (approved) {
       reason = 'unfunded';
       const decided = day(r.decided_date);
@@ -380,7 +380,7 @@ export class StuckService {
       if (r.stall_days === null || days <= r.stall_days) return null;
       reason = 'waiting';
       why = r.hold_label ? `${r.hold_label}.` : 'The loan system records no reason.';
-      risk = notice && notice.day >= DRAFT_NOTICE_FROM ? `The notice is due ${shortDay(notice.due)}; a draft is ready to review.` : `${days} days without moving, over the ${r.stall_days}-day limit.`;
+      risk = notice && notice.day >= DRAFT_NOTICE_FROM ? `Past ${shortDay(notice.due)} the notice is late; a draft is ready to review.` : `${days} days without moving, over the ${r.stall_days}-day limit.`;
     }
     const number = memberNumber(r.party_id);
     return { applicationId: r.application_id, partyId: r.party_id, name: `${r.first_name} ${r.last_name}`, memberNumber: number, last4: number.slice(-4), branch: r.branch, owner: r.owner ?? 'Unassigned', ownerId: r.owner_employee_id, product: r.product, category: r.loan_category, amount: Number(r.amount), statusCode: r.status_code, status: r.status, applied, since, days, reason, why, risk, due, notice, counter };
@@ -418,9 +418,9 @@ export class StuckService {
       ...conditions.map((c) => ({ date: day(c.requested_on), what: `${c.label} requested; opened ${c.times_opened} ${c.times_opened === 1 ? 'time' : 'times'}${c.last_opened_on ? `, last ${shortDay(day(c.last_opened_on))}` : ''}; ${c.received_on ? `received ${shortDay(day(c.received_on))}` : 'not received'}`, source: 'Document requests' })),
       ...signals.map((s) => ({ date: day(s.signal_date), what: s.detail, source: s.source })),
       ...addresses.map((a) => ({ date: day(a.effective_on), what: `${a.source === 'core' ? 'Our address' : 'Credit bureau address'}: ${a.street}, ${a.city} ${a.zip}`, source: a.source === 'core' ? 'Core' : 'Credit report in the loan system' })),
-      ...held.map((c) => ({ date: null, what: `${c.creditor}: ${usd(c.balance)} at ${c.apr}%, ${usd(c.payment)} a month`, source: 'Credit report in the loan system' })),
+      ...held.map((c) => ({ date: null, what: `${c.creditor}: ${usd(c.balance)} at ${c.apr}%; reported payment ${usd(c.payment)} a month, the figure the options use`, source: 'Credit report in the loan system' })),
       ...(pay ? [{ date: pay.last, what: `Payroll from ${pay.from}, ${usd(pay.each)} each time, ${pay.count} deposits on file`, source: 'Direct deposit feed' }] : []),
-      ...outside.map((o) => ({ date: day(o.last_date), what: `Pays ${tidyName(o.counterparty)} about ${usd(Number(o.avg_amount))}, ${o.n} times (${/AUTO PYMT/.test(o.description) ? 'a car loan elsewhere' : 'a card elsewhere'})`, source: 'Checking transactions' })),
+      ...outside.map((o) => ({ date: day(o.last_date), what: `Paid ${tidyName(o.counterparty)} from checking ${o.n} times, about ${usd(Number(o.avg_amount))} each (${/AUTO PYMT/.test(o.description) ? 'a car loan elsewhere' : 'a card elsewhere'})`, source: 'Checking transactions' })),
       ...(login[0]?.last_login ? [{ date: day(login[0].last_login), what: 'Last signed in to online or mobile banking', source: 'Digital banking' }] : []),
     ].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
     return {

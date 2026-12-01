@@ -356,9 +356,10 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-STK-007', set: 'golden', persona: 'lender', q: 'Send the payroll proof for application #1769 to underwriting', agent: 'Stuck Applications', contains: ['take-home pay, not gross', 'They decide'], approval: 'medium' },
   { id: 'GQ-STK-008', set: 'golden', persona: 'lender', q: 'Draft the offer call for option B for application #2693', agent: 'Stuck Applications', contains: ['only once underwriting approves'], approval: 'low' },
   { id: 'GQ-STK-009', set: 'golden', persona: 'lender', q: 'Record application #2693: counteroffer made', agent: 'Stuck Applications', contains: ['The 90-day clock starts today'], approval: 'low' },
-  { id: 'GQ-STK-010', set: 'golden', persona: 'lender', q: 'Record application #2531: withdrawn', agent: 'Stuck Applications', contains: ['compliance confirms which notice applies'], approval: 'low' },
+  { id: 'GQ-STK-010', set: 'golden', persona: 'lender', q: 'Record application #2531: withdrawn', agent: 'Stuck Applications', contains: ['compliance confirms whether any notice'], approval: 'low' },
   { id: 'GQ-STK-011', set: 'golden', persona: 'lender', q: 'Draft the message for application #1769', agent: 'Stuck Applications', contains: ['secure upload link', 'DI sends nothing'], approval: 'low' },
   { id: 'GQ-STK-012', set: 'golden', persona: 'lender', q: 'Record application #1769: documents received', agent: 'Stuck Applications', contains: ['update the loan system'], approval: 'low' },
+  { id: 'GQ-STK-013', set: 'golden', persona: 'lender', q: 'Record application #2531: closed as incomplete', agent: 'Stuck Applications', contains: ['draft notice', 'Once you approve'], approval: 'low' },
   { id: 'PM-STK-001', set: 'permission', persona: 'msr', q: 'Why is application #1769 stuck?', refused: true, notContains: ['Valley Motors', 'Coastal Energy'], approval: 'none', ref: 'stuck applications are for loan officers and those who lead them' },
 
   // The Morning Briefing (Maria's write-up): a branch manager's morning, each part ending in a staff action.
