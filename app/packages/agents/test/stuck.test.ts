@@ -82,10 +82,10 @@ describe('wording and follow-ups', () => {
 
 describe('a follow-up on a stuck application', () => {
   it('keeps the reason, the deadline and the caution within the note', () => {
-    const said = stuckFollowUp({ applicationId: 1769, product: 'Auto loan', why: 'A long reason. '.repeat(60), risk: 'They may finance it at a dealer today.', due: 'Today by noon' });
+    const said = stuckFollowUp({ applicationId: 1769, product: 'Auto loan', reason: 'shopping', why: 'A long reason. '.repeat(60), risk: 'They may finance it at a dealer today.', due: 'Today by noon' });
     expect(said.notes.length).toBe(500);
     expect(said.notes).toMatch(/^Application #1769, Auto loan\. Follow up today by noon\. /);
-    expect(said.notes).toMatch(/Likely, not certain: don’t quote it to the member\.$/);
+    expect(said.notes).toMatch(/ Next: call before noon\. As of the last loan system load\. Likely, not certain: don’t quote it to the member\.$/);
     expect(said.reason).toMatch(/^Today by noon: /);
   });
 });
@@ -180,15 +180,18 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     };
     const [jamie, doyle] = await ask(gateway(deps.stuck), [1769, 2501]);
     expect(jamie!.notes).toContain('Valley Motors');
-    expect(jamie!.reason).toMatch(/^Today by noon: .*They may finance it at a dealer today\.$/);
+    expect(jamie!.reason).toMatch(/^Today by noon: Asked Oct 21 for two recent pay stubs; they opened the request twice but haven’t sent them\. .*They may finance it at a dealer today\. Next: call before noon\.$/);
     expect(jamie!.priority).toBe('High');
     expect(jamie!.notes!.length).toBeLessThanOrEqual(500);
     // One that is only past its time limit says what the loan system says, as before.
     expect(doyle!.notes).not.toContain('Likely, not certain');
+    expect(doyle!.reason).toMatch(/\(limit \d+\)\.$/);
+    // The soonest due comes first, however the applications were asked for.
+    expect((await ask(gateway(deps.stuck), [2501, 2531, 2693, 1769])).map((i) => i.applicationId)).toEqual([1769, 2693, 2531, 2501]);
     // Without the detail loaded, the loan system's reason stands.
     const [plain] = await ask(gateway(), [1769]);
     expect(plain!.notes).not.toContain('Valley Motors');
-    expect(plain!.reason).toContain('threshold');
+    expect(plain!.reason).toContain('(limit 7).');
     const admin = createPool(`${process.env.DI_DB_ADMIN_URL ?? 'mysql://root:dinext_local_root@127.0.0.1:3307'}/${SCHEMA}`);
     await admin.query("DELETE FROM ai_approvals WHERE thread_id = 'thr_lapstk'");
     await admin.end();

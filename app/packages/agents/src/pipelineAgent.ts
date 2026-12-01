@@ -191,6 +191,9 @@ export function rateText(r: LapRate) {
 export function taskCard(d: LapTaskDraft, input: Pick<PipelineInput, 'runId' | 'user'>): ApprovalCardBlock {
   const { items } = d.payload;
   const n = items.length;
+  // One owner for every row is said once, which leaves the reason its width on a phone.
+  const one = new Set(items.map((i) => i.to)).size === 1 ? items[0]!.to : null;
+  const likely = items.some((i) => i.inferred) ? ' Why a loan is stuck is likely, not certain: don’t quote it to the member.' : '';
   return {
     id: newBlockId('apr'),
     type: 'approval_card',
@@ -206,14 +209,14 @@ export function taskCard(d: LapTaskDraft, input: Pick<PipelineInput, 'runId' | '
       requestedBy: { kind: 'agent_run', runId: input.runId, agent: PIPELINE_AGENT, onBehalfOf: input.user.id, onBehalfOfName: input.user.name },
       preview: {
         kind: 'bulk',
-        description: 'Each task lands in the owner’s Referrals list.',
+        description: `${one ? `All for ${one}, in their Referrals list.` : 'Each task lands in the owner’s Referrals list.'}${likely}`,
         count: n,
         columns: [
           { field: 'application', headerName: 'Application', type: 'text' },
-          { field: 'owner', headerName: 'Owner', type: 'text' },
+          ...(one ? [] : [{ field: 'owner', headerName: 'Owner', type: 'text' as const }]),
           { field: 'why', headerName: 'Why', type: 'text' },
         ],
-        sample: items.slice(0, 10).map((i) => ({ application: i.label, owner: i.to, why: i.reason })),
+        sample: items.slice(0, 10).map((i) => ({ application: i.label, ...(one ? {} : { owner: i.to }), why: i.reason })),
       },
       affected: { records: n, users: new Set(items.map((i) => i.to)).size, external: 0 },
       confirmation: { methods: ['click', 'keyboard', 'voice'], typedValue: null, stepUp: false, secondApprover: null, noteRequired: false },

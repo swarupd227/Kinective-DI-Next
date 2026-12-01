@@ -205,6 +205,14 @@ interface Condition {
   received_on: unknown;
 }
 
+/** "Asked Oct 21 for two recent pay stubs; they opened the request twice but haven't sent them." */
+export function askedFor(c: { label: string; requested_on: unknown; times_opened: number }) {
+  const what = c.label.replace(/^[A-Z](?=[a-z])/, (x) => x.toLowerCase());
+  const it = /s$| and /.test(what) ? 'them' : 'it';
+  const opened = c.times_opened === 0 ? 'they haven’t opened the request or sent' : `they opened the request ${c.times_opened === 1 ? 'once' : c.times_opened === 2 ? 'twice' : `${c.times_opened} times`} but haven’t sent`;
+  return `Asked ${shortDay(day(c.requested_on))} for ${what}; ${opened} ${it}.`;
+}
+
 const APP_SQL = `SELECT a.application_id, a.party_id, p.first_name, p.last_name, l.name AS branch, e.display_name AS owner, a.owner_employee_id, a.product, a.loan_category, a.amount,
     a.status_code, m.label AS status, a.applied_date, a.status_since, a.decided_date, COALESCE(t.days, m.stall_days) AS stall_days,
     r.label AS hold_label, r.next_step, d.monthly_income, d.monthly_debt, d.rate, d.term_months, d.approval_expires
@@ -305,13 +313,13 @@ export class StuckService {
     let due: StuckApp['due'] = 'This week';
     if (!approved && open && shopping) {
       reason = 'shopping';
-      why = `${open.label} asked for ${shortDay(day(open.requested_on))}, opened ${open.times_opened === 1 ? 'once' : `${open.times_opened} times`}, not sent. ${shopping.detail} on ${shortDay(day(shopping.signal_date))}.`;
+      why = `${askedFor(open)} ${shopping.detail} on ${shortDay(day(shopping.signal_date))}.`;
       risk = 'They may finance it at a dealer today.';
       due = 'Today by noon';
     } else if (!approved && asked && !asked.fits) {
       reason = 'structure';
       why = `Debt-to-income would be ${asked.dti}% as asked, over the ${policy!.maxDti}% limit.`;
-      risk = cards.length ? `Likely declined, and they keep paying ${cards[0]!.apr}% on the ${cards[0]!.creditor}.` : 'Likely declined as asked.';
+      risk = cards.length ? `It will probably be declined, and they keep paying ${cards[0]!.apr}% on the ${cards[0]!.creditor}.` : 'It will probably be declined as asked.';
       due = 'Today';
     } else if (!approved && identity) {
       reason = 'identity';

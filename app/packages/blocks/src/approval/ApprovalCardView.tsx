@@ -385,7 +385,7 @@ function Preview({ preview }: { preview: ApprovalPreview }) {
           )}
           <table className={styles.sample}>
             <caption className="dn-visually-hidden">
-              {preview.sample.length < preview.count ? `Sample of ${preview.sample.length} of ${preview.count} records` : `All ${preview.count} records`}
+              {preview.sample.length < preview.count ? `Sample of ${preview.sample.length} of ${preview.count} records` : preview.count === 1 ? '1 record' : `All ${preview.count} records`}
             </caption>
             <thead>
               <tr>
