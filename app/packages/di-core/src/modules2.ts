@@ -207,6 +207,22 @@ export class CallReportService {
     return { current, prior: prior ?? null, label: quarterLabel(current), priorLabel: prior ? quarterLabel(prior) : null, dueDate: due.toISOString().slice(0, 10), edition: CALL_REPORT_EDITION };
   }
 
+  /** Net worth over total assets for every quarter on file, oldest first, as each 5300 reported it. */
+  async capitalHistory() {
+    const found = await rows<{ q: unknown; code: string; amount: unknown }>(this.pool, "SELECT quarter_end AS q, code, amount FROM cr_value WHERE code IN ('997', 'NW0010', '998') ORDER BY quarter_end");
+    const by = new Map<string, Map<string, number>>();
+    for (const r of found) {
+      const end = day(r.q);
+      if (!by.has(end)) by.set(end, new Map());
+      if (r.amount !== null) by.get(end)!.set(r.code, Number(r.amount));
+    }
+    return [...by].flatMap(([end, v]) => {
+      const [netWorth, assets, ratio] = [v.get('997'), v.get('NW0010'), v.get('998')];
+      // "exact" is for changes between quarters, so a change agrees with the governed metric's.
+      return netWorth !== undefined && assets && ratio !== undefined ? [{ end, label: quarterLabel(end), netWorth, assets, ratio, exact: (netWorth / assets) * 100 }] : [];
+    });
+  }
+
   async lines(): Promise<CallReportLine[]> {
     const { current, prior } = await this.quarters();
     const lines = await rows<Record<string, unknown>>(this.pool, 'SELECT * FROM cr_line ORDER BY sort_order');

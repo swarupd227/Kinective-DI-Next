@@ -17,6 +17,16 @@ describe('answers that read as sentences', () => {
     expect(say('The ratio {{cet}} points since last year.')).toBe('The ratio rose 34 bp since last year.');
   });
 
+  it('never reads a whole change as a change in every period', () => {
+    const t = new Map<string, Resolved>([['c', { id: 'c', value: 43, text: 'rose 43 bp', total: true }], ['d', { id: 'd', value: 43, text: '43 bp', total: true }], ['avg', { id: 'avg', value: 2, text: '$2.0M' }]]);
+    const read = (s: string) => verifyNarrative(s, t, []).text;
+    expect(read('The ratio {{c}} every quarter.')).toBe('The ratio rose 43 bp in all.');
+    expect(read('The ratio rose {{d}} each quarter, with no fall.')).toBe('The ratio rose 43 bp in all, with no fall.');
+    expect(read('The ratio {{c}} basis points in every quarter.')).toBe('The ratio rose 43 bp in all.');
+    // An average is an amount per period.
+    expect(read('Loans grew {{avg}} each month.')).toBe('Loans grew $2.0M each month.');
+  });
+
   it('removes a sentence with a placeholder the model wrote badly', () => {
     expect(say('Mortgage rose by $660.6K, out of a total branch change of {{total_chg}`. Other categories barely moved.')).toBe('Other categories barely moved.');
   });

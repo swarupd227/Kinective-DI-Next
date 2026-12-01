@@ -100,6 +100,8 @@ export interface Resolved {
   id: string;
   text: string;
   value: number;
+  /** A change between two periods, so never an amount per period. */
+  total?: boolean;
 }
 
 export function resolveRef(ref: z.infer<typeof Ref>, results: Map<string, SemanticResult>): Resolved {
@@ -142,7 +144,7 @@ export function resolveRef(ref: z.infer<typeof Ref>, results: Map<string, Semant
       const b = aggregate(select(result, ref.compare_to), ref.metric, fmt, 'sum');
       const d = a - b;
       // Changes in a rate are reported in basis points (spec 10.4 units: "bp").
-      return { id: ref.id, value: d, text: directional(d, isPercent(fmt) ? formatMetric(Math.abs(d) * 100, 'bp') : formatMetric(Math.abs(d), fmt)) };
+      return { id: ref.id, value: d, total: true, text: directional(d, isPercent(fmt) ? formatMetric(Math.abs(d) * 100, 'bp') : formatMetric(Math.abs(d), fmt)) };
     }
     case 'pct_change': {
       if (!ref.compare_to) throw new AnswerError('pct_change needs compare_to');
@@ -150,7 +152,7 @@ export function resolveRef(ref: z.infer<typeof Ref>, results: Map<string, Semant
       const b = aggregate(select(result, ref.compare_to), ref.metric, fmt, 'sum');
       if (!b) throw new AnswerError('Cannot compute a percent change from zero');
       const p = ((a - b) / Math.abs(b)) * 100;
-      return { id: ref.id, value: p, text: directional(p, formatMetric(Math.abs(p), 'pct')) };
+      return { id: ref.id, value: p, total: true, text: directional(p, formatMetric(Math.abs(p), 'pct')) };
     }
     case 'share': {
       if (isPercent(fmt)) throw new AnswerError('A share of a ratio is not meaningful');
@@ -202,8 +204,11 @@ export function verifyNarrative(template: string, resolved: Map<string, Resolved
     }
     return true;
   });
+  // "{{change}} every quarter" would turn the whole change into a change in each one.
+  const wholes = new Set([...resolved.values()].filter((r) => r.total).map((r) => r.id));
   const text = kept
     .join(' ')
+    .replace(/(\{\{\s*([a-z][a-z0-9_]*)\s*\}\}(?:\s*(?:basis points|bps?|points?))?)\s+(?:in\s+)?(?:every|each)\s+(?:quarter|month|year)\b/g, (all: string, figure: string, id: string) => (wholes.has(id) ? `${figure} in all` : all))
     .replace(/\{\{\s*([a-z][a-z0-9_]*)\s*\}\}/g, (_, id: string) => resolved.get(id)!.text)
     // A change placeholder carries its own direction word ("rose $938K"), so a narrative that also wrote
     // the word, or repeated the placeholder after "by", would read "rose rose" or "rose $938K by rose $938K".

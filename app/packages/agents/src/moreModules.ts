@@ -299,6 +299,17 @@ export function operationsModule(ops: OperationsService): ModuleSpec {
 
 // ---- 5300 Call Report -------------------------------------------------------------------------
 
+/** How the ratio got here, in a sentence; "every quarter" only when each one moved the same way. */
+export function overQuarters(history: { label: string; ratio: number; exact: number }[]) {
+  const first = history[0];
+  const last = history.at(-1);
+  if (!first || !last || history.length < 3) return '';
+  const steps = history.slice(1).map((h, i) => h.exact - history[i]!.exact);
+  const way = steps.every((s) => s > 0) ? 'risen every quarter' : steps.every((s) => s < 0) ? 'fallen every quarter' : 'moved';
+  const bp = Math.round((last.exact - first.exact) * 100);
+  return ` It has ${way} since ${first.label}, from ${first.ratio.toFixed(2)}% to ${last.ratio.toFixed(2)}% at ${last.label} (${bp === 0 ? 'no change' : `${bp > 0 ? 'up' : 'down'} ${Math.abs(bp)} bp`} in all).`;
+}
+
 export function callReportModule(cr: CallReportService, files: FileStore | null = null): ModuleSpec {
   const noAccess = 'The 5300 Call Report is for credit unions with the module. A bank call report is scoped separately by Kinective.';
   const need = (ctx: ModuleContext) => guard(ctx, 'callreport', noAccess);
@@ -334,7 +345,7 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
 - "How is 025B calculated?", "why did 041B go up?", "what's in line 013?": cr_line_explain with the account code.
 - "What moved more than 10% since last quarter?", "which lines need an explanation?": cr_variance.
 - "Show schedule A delinquency", "show the balance sheet", "show charge-offs": cr_schedule with the schedule (SFC, SIE, A, B, D, G) and, for Schedule A, a section word.
-- "What's our net worth ratio?", "are we well capitalized?", "are we on the CCULR?": cr_capital.
+- "What's our net worth ratio?", "show it by quarter", "how has it trended?", "are we well capitalized?", "are we on the CCULR?": cr_capital. It returns every quarter on file.
 - "Draft explanations for the lines that moved": cr_variance, then write one short draft per line from its figures in your message, saying a person adds them in the 5300 workspace.
 - "Check our figures against DI", "where do we differ from our prepared 5300?": cr_reconcile.
 - "DI is correct on 013 because…", "the prepared figure is right on 370, adjust DI", "that's explained: …": cr_resolve (resolution DI correct, Prepared correct or Explained, with the person's reason).
@@ -724,15 +735,17 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
       },
       {
         name: 'cr_capital',
-        description: 'Net worth (997), total assets for the ratio (NW0010), the net worth ratio (998) and its PCA classification (700), and whether the credit union is complex and on the CCULR.',
+        description: 'Net worth (997), total assets for the ratio (NW0010), the net worth ratio (998) for the quarter being filed and for every earlier quarter on file, its PCA classification (700), and whether the credit union is complex and on the CCULR.',
         input: z.object({}).strict(),
         run: async (_: unknown, ctx) => {
           need(ctx);
           const q = await cr.quarters();
           const c = await cr.capital();
           const moved = c.priorRatio !== null ? Math.round((c.ratio - c.priorRatio) * 100) : null;
+          const history = await cr.capitalHistory();
           return {
-            text: `The net worth ratio is **${c.ratio.toFixed(2)}%** at ${q.label}${moved !== null ? `, ${moved >= 0 ? 'up' : 'down'} ${Math.abs(moved)} bp from ${q.priorLabel}` : ''}: net worth of ${dollars(c.netWorth)} on total assets of ${dollars(c.assets)}. That is **${c.classification}** (7% or more under 12 CFR 702.102).${c.complex ? ` With assets over $500 million the credit union is complex, and ${c.cculr ? `it has elected the CCULR, which needs a net worth ratio of 9% or more, so ${c.ratio >= 9 ? 'it qualifies' : 'it falls short'}` : 'it files the risk-based capital ratio'}.` : ''}`,
+            text: `The net worth ratio is **${c.ratio.toFixed(2)}%** at ${q.label}${moved !== null ? `, ${moved >= 0 ? 'up' : 'down'} ${Math.abs(moved)} bp from ${q.priorLabel}` : ''}: net worth of ${dollars(c.netWorth)} on total assets of ${dollars(c.assets)}. That is **${c.classification}** (7% or more under 12 CFR 702.102).${c.complex ? ` With assets over $500 million the credit union is complex, and ${c.cculr ? `it has elected the CCULR, which needs a net worth ratio of 9% or more, so ${c.ratio >= 9 ? 'it qualifies' : 'it falls short'}` : 'it files the risk-based capital ratio'}.` : ''}${overQuarters(history)}`,
+            ...(history.length > 2 ? { blocks: [moduleTable(spec, `Net worth ratio, last ${history.length} quarters`, ctx.runId, 'callreport.capital_history', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'netWorth', headerName: 'Net worth', type: 'currency' }, { field: 'assets', headerName: 'Total assets', type: 'currency' }, { field: 'ratio', headerName: 'Net worth ratio', type: 'percent' }], history.map((h) => ({ quarter: h.label, netWorth: h.netWorth, assets: h.assets, ratio: h.ratio })))] } : {}),
           };
         },
       },
