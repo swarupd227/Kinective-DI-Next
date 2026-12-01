@@ -2,9 +2,10 @@
 // that fit policy, and every action ending in a staff task. DI decides no credit and contacts nobody.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
-import { CalendarStore, counterOptions, monthlyPayment, StuckService, TaskService } from '@dinext/di-core';
-import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
+import { ApprovalStore, CalendarStore, counterOptions, monthlyPayment, PipelineService, ReferralService, StuckService, TaskService } from '@dinext/di-core';
+import { createPool, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { draft, followUp, nextActions, STUCK_REQUEST, stuckModule, type StuckDeps } from '../src/index.ts';
+import { stuckFollowUp, ToolGateway, type LapTaskPayload } from '../src/gateway.ts';
 import { pullThroughSentence } from '../src/stuck.ts';
 
 const spec = stuckModule({ today: () => '2026-10-26' } as StuckDeps);
@@ -76,6 +77,16 @@ describe('wording and follow-ups', () => {
   it('offers at most two actions, the notice only near its deadline', () => {
     expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 9, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft address message']);
     expect(nextActions({ applicationId: 1, reason: 'identity', notice: { day: 22, due: '2026-11-03' } }).map((a) => a.label)).toEqual(['Draft address message', 'Draft Reg B notice']);
+  });
+});
+
+describe('a follow-up on a stuck application', () => {
+  it('keeps the reason, the deadline and the caution within the note', () => {
+    const said = stuckFollowUp({ applicationId: 1769, product: 'Auto loan', why: 'A long reason. '.repeat(60), risk: 'They may finance it at a dealer today.', due: 'Today by noon' });
+    expect(said.notes.length).toBe(500);
+    expect(said.notes).toMatch(/^Application #1769, Auto loan\. Follow up today by noon\. /);
+    expect(said.notes).toMatch(/Likely, not certain: don’t quote it to the member\.$/);
+    expect(said.reason).toMatch(/^Today by noon: /);
   });
 });
 
@@ -158,6 +169,29 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
     expect(mine.actions!.map((a) => a.label)).toEqual(['Draft call script for Jamie', 'See why']);
     expect(mine).toMatchObject({ covers: 'applications', title: 'Stuck applications', badge: 'Dealer risk by noon' });
     expect(mine.why).toContain('(#1769)');
+  });
+
+  it('puts the stuck reason on a follow-up, for the owner or whoever leads them', async () => {
+    const gateway = (stuck?: StuckService) => new ToolGateway({ referrals: new ReferralService(pool, 'credit_union'), pipeline: new PipelineService(pool), approvals: new ApprovalStore(pool), ...(stuck ? { stuck } : {}) });
+    const ask = async (g: ToolGateway, ids: number[]) => {
+      const r = await g.call('lap_follow_ups_create', { application_ids: ids }, { user: { id: 'user:5120', name: 'Marcus Reed' }, apps: ['lap', 'referrals'], purviewBranches: ['Westport'], employeeId: 6, lap: { details: true, leads: true }, runId: 'R-lap-stk', threadId: 'thr_lapstk', members: new Map() }, 'pipeline');
+      expect(r.ok, JSON.stringify(r.content)).toBe(true);
+      return (r as unknown as { tasks: { payload: LapTaskPayload } }).tasks.payload.items;
+    };
+    const [jamie, doyle] = await ask(gateway(deps.stuck), [1769, 2501]);
+    expect(jamie!.notes).toContain('Valley Motors');
+    expect(jamie!.reason).toMatch(/^Today by noon: .*They may finance it at a dealer today\.$/);
+    expect(jamie!.priority).toBe('High');
+    expect(jamie!.notes!.length).toBeLessThanOrEqual(500);
+    // One that is only past its time limit says what the loan system says, as before.
+    expect(doyle!.notes).not.toContain('Likely, not certain');
+    // Without the detail loaded, the loan system's reason stands.
+    const [plain] = await ask(gateway(), [1769]);
+    expect(plain!.notes).not.toContain('Valley Motors');
+    expect(plain!.reason).toContain('threshold');
+    const admin = createPool(`${process.env.DI_DB_ADMIN_URL ?? 'mysql://root:dinext_local_root@127.0.0.1:3307'}/${SCHEMA}`);
+    await admin.query("DELETE FROM ai_approvals WHERE thread_id = 'thr_lapstk'");
+    await admin.end();
   });
 
   it('prepares every action for approval and refuses another officer’s applications', async () => {

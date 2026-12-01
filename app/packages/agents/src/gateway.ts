@@ -4,7 +4,7 @@
 // payload is executed, once, with the approval ID as its idempotency key.
 import { z } from 'zod';
 import type { SemanticService } from '@dinext/semantic';
-import { ApprovalStore, CLOSED_STAGES, CoreError, type ReferralCredit, PIPELINE_VIEWS, usd, OFFER_RULES, type MaturingCertificates, type OfferCost, type RetentionService, type GoalsService, type GoalsWho, type PayoutBatch, type ScoreExplanation, type Scorecard, type ApprovalRecord, type AtRiskMember, type ChangeMeta, type InboxBox, type InboxDetail, type InboxItem, type MemberProfile, type ReferralStage, type PartyHit, type PipelineApplication, type PipelineFound, type PipelineService, type PipelineStatus, type PipelineSummary, type PipelineView, type PipelineWho, type ReferralService, type RelationshipService, type RiskTier, type RouteResult, type Topic } from '@dinext/di-core';
+import { ApprovalStore, CLOSED_STAGES, CoreError, type ReferralCredit, PIPELINE_VIEWS, usd, OFFER_RULES, type MaturingCertificates, type OfferCost, type RetentionService, type GoalsService, type GoalsWho, type PayoutBatch, type ScoreExplanation, type StuckApp, type StuckService, type Scorecard, type ApprovalRecord, type AtRiskMember, type ChangeMeta, type InboxBox, type InboxDetail, type InboxItem, type MemberProfile, type ReferralStage, type PartyHit, type PipelineApplication, type PipelineFound, type PipelineService, type PipelineStatus, type PipelineSummary, type PipelineView, type PipelineWho, type ReferralService, type RelationshipService, type RiskTier, type RouteResult, type Topic } from '@dinext/di-core';
 
 export type AgentId = 'referral' | 'relationship' | 'goal' | 'inbox' | 'pipeline' | 'incentives' | 'retention';
 
@@ -447,6 +447,18 @@ function profileForModel(p: MemberProfile, ref: string) {
   };
 }
 
+/**
+ * A follow-up on an application that needs someone for a reason the loan system doesn't record, such as
+ * a dealer's credit inquiry: the task says why, what is at risk and by when, within the note's 500
+ * characters, and that staff treat it as likely.
+ */
+export function stuckFollowUp(s: Pick<StuckApp, 'applicationId' | 'product' | 'why' | 'risk' | 'due'>) {
+  const reason = `${s.why} ${s.risk}`;
+  const head = `Application #${s.applicationId}, ${s.product}. Follow up ${s.due.toLowerCase()}. `;
+  const tail = ' As of the last loan system load. Likely, not certain: don’t quote it to the member.';
+  return { reason: `${s.due}: ${reason}`, notes: `${head}${reason.slice(0, 500 - head.length - tail.length)}${tail}` };
+}
+
 export class ToolGateway {
   constructor(
     private readonly deps: {
@@ -454,6 +466,8 @@ export class ToolGateway {
       approvals: ApprovalStore;
       relationship?: RelationshipService;
       pipeline?: PipelineService;
+      /** Why applications are stuck, where the loan system detail for it is loaded. */
+      stuck?: Pick<StuckService, 'queue'>;
       goals?: GoalsService;
       retention?: RetentionService;
       semantic?: SemanticService | null;
@@ -636,6 +650,9 @@ export class ToolGateway {
           if (!ctx.lap?.details) return { ok: false, code: 'NOT_ALLOWED', content: { error: 'NOT_ALLOWED', message: 'Your access shows pipeline totals, so you can’t create tasks for individual applications.' } };
           const apps = await Promise.all(a.application_ids.map((id) => pipeline.application(id, lapWho(ctx), ctx)));
           const open = await this.deps.referrals.openFor(LAP_TASK_TYPE, apps.map((x) => x.partyId));
+          // The reasons behind the stuck list go on the task too. "Waiting" adds nothing to the loan system's own.
+          const queued = this.deps.stuck ? (await this.deps.stuck.queue({ branches: ctx.purviewBranches ?? null })).items : [];
+          const flagged = new Map(queued.filter((s) => s.reason !== 'waiting').map((s) => [s.applicationId, s]));
           const items: LapTaskPayload['items'] = [];
           const skipped: string[] = [];
           for (const x of apps) {
@@ -645,7 +662,10 @@ export class ToolGateway {
             }
             const route = await this.deps.referrals.route(LAP_TASK_TYPE, x.partyId);
             const reason = `${x.hold ? `${x.hold.label}. ` : ''}${x.daysInStatus} days ${inStatus(x.status)}${x.threshold !== null ? `, threshold ${x.threshold}` : ''}`;
-            items.push({ typeId: LAP_TASK_TYPE, partyId: x.partyId, assigneeEmployeeId: x.owner.employeeId, fields: { application_id: String(x.applicationId) }, notes: `Application #${x.applicationId}, ${x.product}: ${reason}, as of the last loan system load. ${x.hold?.nextStep ?? 'Check what’s holding it.'}`, priority: x.stalled ? 'High' : 'Normal', toQueueId: route.queueId, applicationId: x.applicationId, label: `#${x.applicationId} ${x.lastName}, ${x.product}`, to: x.owner.name, reason, branch: x.branch });
+            // Only whoever owns the application, or leads its owner, is told what DI inferred.
+            const stuck = ctx.lap.leads || x.owner.employeeId === ctx.employeeId ? flagged.get(x.applicationId) : undefined;
+            const said = stuck ? stuckFollowUp(stuck) : { reason, notes: `Application #${x.applicationId}, ${x.product}: ${reason}, as of the last loan system load. ${x.hold?.nextStep ?? 'Check what’s holding it.'}` };
+            items.push({ typeId: LAP_TASK_TYPE, partyId: x.partyId, assigneeEmployeeId: x.owner.employeeId, fields: { application_id: String(x.applicationId) }, notes: said.notes, priority: stuck || x.stalled ? 'High' : 'Normal', toQueueId: route.queueId, applicationId: x.applicationId, label: `#${x.applicationId} ${x.lastName}, ${x.product}`, to: x.owner.name, reason: said.reason, branch: x.branch });
           }
           if (!items.length) return { ok: false, code: 'NOT_FOUND', content: { error: 'NOT_FOUND', message: 'Those applications already have an open follow-up task.', skipped } };
           const payload: LapTaskPayload = { items };

@@ -571,7 +571,7 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
       () => false,
     );
     const goals = hasGoals ? new GoalsService(pool) : null;
-    const workflow = referrals ? { referrals, relationship, gateway: new ToolGateway({ referrals, relationship: relationship ?? undefined, pipeline: pipeline ?? undefined, goals: goals ?? undefined, retention: new RetentionService(pool), semantic, approvals: new ApprovalStore(pool), onProfileView }) } : null;
+    const workflow = referrals ? { referrals, relationship, gateway: new ToolGateway({ referrals, relationship: relationship ?? undefined, pipeline: pipeline ?? undefined, stuck: hasStuck ? stuck : undefined, goals: goals ?? undefined, retention: new RetentionService(pool), semantic, approvals: new ApprovalStore(pool), onProfileView }) } : null;
     // Report templates exist once the tenant was seeded with Slice 6 or later.
     const hasReports = await pool.query('SELECT 1 FROM esp_report_templates LIMIT 1').then(
       () => true,
