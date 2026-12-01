@@ -49,14 +49,14 @@ describe('asking about the net worth ratio', () => {
 
   it('reads the CEO’s own questions, and never answers one with another', () => {
     const cases: [string, string, Record<string, unknown>?][] = [
-      ['Show me how much of the drop in our net worth ratio came from growth and how much from earnings. Explain the earnings part line by line, show the trend for the last two years, project the next four quarters, and tell me what you recommend.', 'nw_brief', { expects: 'lower' }],
+      ['Show me how much of the drop in our net worth ratio came from growth and how much from earnings. Explain the earnings part line by line, show the trend for the last two years, project the next four quarters, and tell me what you recommend.', 'nw_brief', { expects: 'lower', quarters: 4 }],
       ['Brief me on our net worth ratio', 'nw_brief', {}],
       ['How much of the change in our net worth ratio came from growth and how much from earnings?', 'nw_drivers', {}],
       ['Where did our deposit growth come from this quarter: core shares or certificates, a promotion, large depositors or public units?', 'nw_assets', { sources: true }],
       ['Will the new deposits stay, or is some of it seasonal or one-time money?', 'nw_limits', { topic: 'deposit_stay' }],
       ['Were there any one-time items in our earnings, like securities losses, a legal settlement, merger costs or a special dividend?', 'nw_limits', { topic: 'one_time' }],
       ['Show our net worth ratio for the last 12 quarters on one chart', 'nw_trend', { asked_quarters: 12 }],
-      ['How far is our net worth ratio from 7%, the board floor and the risk-based capital requirement?', 'nw_target', {}],
+      ['How far is our net worth ratio from 7%, the board floor and the risk-based capital requirement?', 'nw_target', { lines: true }],
       ['What happens to our net worth ratio under a stress case with higher loan losses and rates up 200 basis points?', 'nw_outlook', { losses_up_pct: 100, rates_bp: 200 }],
       ['What happens to our net worth ratio if loan losses triple?', 'nw_outlook', { losses_up_pct: 200, rates_bp: 0 }],
       ['What happens to our net worth ratio under a stress case?', 'nw_outlook', { losses_up_pct: 100, rates_bp: 200 }],
@@ -214,11 +214,14 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
   });
 
   it('briefs the CEO in one answer: the split, the earnings, the trend, a stress and a recommendation', async () => {
+    const four = await run('nw_brief', { expects: 'lower', quarters: 4 });
+    expect(four.text).toMatch(/\*\*Next four quarters:\*\* at the recent pace Q4 2026 10\.71%, Q1 2027 [\d.]+%, Q2 2027 [\d.]+%, Q3 2027 [\d.]+%\./);
+    expect(four.text).not.toContain('Next eight quarters');
     const brief = await run('nw_brief', { expects: 'lower' });
     expect(brief.text).toMatch(/^\*\*It didn’t drop\. The ratio is 10\.58%, up \d+ bp since Q3 2025:\*\*/);
     expect(brief.text).toContain('**Earnings:** Q3 2026 earned');
     expect(brief.text).toContain('not yet two years');
-    expect(brief.text).toMatch(/Under stress \(loan losses double and rates rise 200 bp\) \d+\.\d\d% and \d+\.\d\d%/);
+    expect(brief.text).toMatch(/Under stress \(loan losses double and rates rise 200 bp\) it still rises, more slowly: \d+\.\d\d% and \d+\.\d\d%/);
     expect(brief.text).toContain('**DI’s recommendation:**');
     expect(brief.text).toContain('**Not covered:**');
     expect(brief.text).not.toMatch(/NaN|undefined|Infinity/);
@@ -226,13 +229,19 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     for (const b of brief.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
 
     const stress = await run('nw_outlook', { losses_up_pct: 100, rates_bp: 200 });
-    expect(stress.text).toMatch(/^\*\*Under stress \(loan losses double and rates rise 200 bp\) the ratio goes from 10\.58%/);
+    expect(stress.text).toMatch(/^\*\*Under stress \(loan losses double and rates rise 200 bp\) it still rises, more slowly:\*\* from 10\.58%/);
+    expect((await run('nw_outlook', { losses_up_pct: 300, rates_bp: 0 })).text).toMatch(/^\*\*Under stress \([^)]+\) it falls:\*\*/);
+    // Estimates are drawn dashed, beside the plan and peer lines.
+    const drawn = stress.blocks![0]!.data as { series: { comparison?: boolean }[]; markLines: { label: string }[] };
+    expect(drawn.series.map((x) => Boolean(x.comparison))).toEqual([false, true, true]);
+    expect(drawn.markLines.map((x) => x.label)).toEqual(['Plan 10.50%', 'Peer median 10.90%']);
     expect(stress.text).toContain('DI’s rate model');
     for (const b of stress.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
     expect((await run('nw_outlook', { rates_bp: 400 })).text).toContain('Rates are left out');
 
     expect((await run('nw_trend', { asked_quarters: 12 })).text).toMatch(/^\*\*DI has 5 quarters on file, not the 12 asked\.\*\*/);
-    expect((await run('nw_target', { peer_trend: true })).text).toMatch(/358 bp above NCUA’s 7%.*CCULR elected.*no separate board floor.*can’t say whether peers/);
+    expect((await run('nw_target', { peer_trend: true })).text).toMatch(/^\*\*10\.58% against the 10\.90% peer median, 32 bp below\.\*\* .*Q2 2026.*ours is Q3 2026.*can’t say whether peers/);
+    expect((await run('nw_target', { lines: true })).text).toMatch(/^\*\*358 bp above NCUA’s 7%[\s\S]*no separate board floor[\s\S]*CCULR elected/);
     expect((await run('nw_assets', { sources: true })).text).toMatch(/^DI doesn’t yet show whether/);
     for (const topic of ['loan_sale', 'below_7', 'sub_debt', 'deposit_stay', 'depositors', 'one_time', 'discretionary', 'underwriting']) {
       const said = await run('nw_limits', { topic });
@@ -242,6 +251,7 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     const note = (await run('nw_note', { committee: true })) as unknown as { change: { summary: string; apply: { notes: string } } };
     expect(note.change.summary).toContain('board and supervisory committee');
     expect(note.change.apply.notes).toContain('DI’s recommendation');
+    expect(note.change.apply.notes).toMatch(/358 bp above the 7% well-capitalized line.*earnings added 94, asset growth took away 38.*a thin margin/);
     // The saved task holds 500 characters: the whole note has to fit.
     expect(note.change.apply.notes.length).toBeLessThanOrEqual(500);
   });

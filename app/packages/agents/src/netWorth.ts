@@ -43,7 +43,16 @@ const dearer = (pct: number) => (pct === 100 ? 'loan losses double' : pct === 20
 const stressWords = (s: Stress) => [s.lossesUpPct ? dearer(s.lossesUpPct) : '', s.ratesBp ? `rates ${s.ratesBp > 0 ? 'rise' : 'fall'} ${Math.abs(s.ratesBp)} bp` : ''].filter(Boolean).join(' and ') || 'nothing changes';
 const times10 = (pct: number) => `${(1 + pct / 100).toFixed(1)} times`;
 /** How much dearer losses would have to be to take the ratio under plan, naming the rate move held. */
-const breaking = (b: { breaks: number | null; stress: Stress }) => (b.breaks === null ? '' : ` ${b.stress.ratesBp ? `With rates ${b.stress.ratesBp > 0 ? 'up' : 'down'} ${Math.abs(b.stress.ratesBp)} bp, it` : 'It'} takes losses of ${times10(b.breaks)} the last year’s to go under plan.`);
+const breaking = (b: { breaks: number | null; stress: Stress }) => (b.breaks === null ? '' : ` ${b.stress.ratesBp ? `With rates ${b.stress.ratesBp > 0 ? 'up' : 'down'} ${Math.abs(b.stress.ratesBp)} bp, it` : 'It'} takes losses of ${times10(b.breaks)} the last year’s to go under plan within eight quarters.`);
+/** "8 bp above", "32 bp below": where a ratio stands against a mark. */
+const gap = (ratio: number, mark: number) => `${Math.round(Math.abs(ratio - mark) * 100)} bp ${ratio >= mark ? 'above' : 'below'}`;
+/** What a stressed path does, in words, and why: the ratio rises only while net worth outgrows assets. */
+const course = (now: number, hard: Projected[], base: Projected[]) => {
+  const [year, end] = [hard[3]!.ratio, hard[7]!.ratio];
+  if (year < now && end < now) return { words: 'it falls', why: 'After the stress, earnings no longer keep up with asset growth.' };
+  if (year >= now && end >= now) return { words: end < base[7]!.ratio ? 'it still rises, more slowly' : 'it still rises', why: 'Earnings, even after the stress, still grow net worth faster than assets.' };
+  return { words: 'it changes direction', why: '' };
+};
 const quarters = (n: number) => `${n} ${n === 1 ? 'quarter' : 'quarters'}`;
 
 /** The pace a question asks about, over the recent one. */
@@ -158,7 +167,8 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
   };
 
   /** The filed ratio, and where each path takes it from the latest quarter. */
-  const chart = (runId: string, q: CapitalQuarter[], paths: { name: string; path: Projected[] }[], plan: number | undefined): Block => {
+  const chart = (runId: string, q: CapitalQuarter[], paths: { name: string; path: Projected[] }[], plan: number | undefined, peer?: number): Block => {
+    const lines = [...(plan !== undefined ? [{ value: plan, label: `Plan ${p2(plan)}` }] : []), ...(peer !== undefined ? [{ value: peer, label: `Peer median ${p2(peer)}` }] : [])];
     const now = q.at(-1)!;
     const keys = paths.map((_, i) => `p${i}`);
     const filed = q.map((x, i) => [x.label, x.ratio, ...paths.map(() => (i === q.length - 1 && paths.length ? now.ratio : null))]);
@@ -175,11 +185,12 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
       data: {
         chartType: 'line',
         dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'filed', displayName: 'Filed' }, ...paths.map((p, i) => ({ name: keys[i]!, displayName: p.name }))], source: [...filed, ...ahead] },
-        series: [{ name: 'Filed', encode: { x: 'x', y: 'filed' } }, ...paths.map((p, i) => ({ name: p.name, encode: { x: 'x', y: keys[i]! } }))],
+        // Estimates are dashed, so they can't be taken for what was filed.
+        series: [{ name: 'Filed', encode: { x: 'x', y: 'filed' } }, ...paths.map((p, i) => ({ name: p.name, encode: { x: 'x', y: keys[i]! }, comparison: true }))],
         // No axis title: the card's own title says it, and on a phone it ran into the legend.
         axes: { y: [{ unit: 'percent' }] },
         legend: paths.length > 0,
-        ...(plan !== undefined ? { markLines: [{ value: plan, label: `Plan ${p2(plan)}` }] } : {}),
+        ...(lines.length ? { markLines: lines } : {}),
       },
     };
   };
@@ -200,10 +211,10 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
     // A cost's rise lowers net income.
     const lines = [
       { name: 'Interest income', now: f.interestIncome, was: g.interestIncome, sign: 1, act: null },
-      { name: 'Dividends and interest paid', now: f.interestCost, was: g.interestCost, sign: -1, act: { label: 'Rates to change', ask: 'Which deposit rates should we change?' } },
-      { name: 'Credit loss expense', now: f.creditLoss, was: g.creditLoss, sign: -1, act: { label: 'Late loans', ask: 'Show delinquency 60+ by branch' } },
+      { name: 'Dividends and interest paid', now: f.interestCost, was: g.interestCost, sign: -1, act: { label: 'Which rates to change?', ask: 'Which deposit rates should we change?' } },
+      { name: 'Credit loss expense', now: f.creditLoss, was: g.creditLoss, sign: -1, act: { label: 'Late loans by branch', ask: 'Show delinquency 60+ by branch' } },
       { name: 'Other income', now: f.otherIncome, was: g.otherIncome, sign: 1, act: null },
-      { name: 'Operating expense', now: f.expense, was: g.expense, sign: -1, act: { label: 'Ask why', ask: `Create a task for Priya Shah to explain the change in operating expense in ${now.label}` } },
+      { name: 'Operating expense', now: f.expense, was: g.expense, sign: -1, act: { label: 'Ask Priya why', ask: `Create a task for Priya Shah to explain the change in operating expense in ${now.label}` } },
       { name: 'Net income', now: f.netIncome, was: g.netIncome, sign: 1, act: null },
     ];
     const effects = lines.slice(0, -1).map((l) => ({ name: `${l.now >= l.was ? 'higher' : 'lower'} ${l.name.toLowerCase()}`, effect: (l.now - l.was) * l.sign })).sort((x, y) => Math.abs(y.effect) - Math.abs(x.effect));
@@ -212,14 +223,14 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
     const table = tableOf(`What earned it: ${now.label} against ${before.label}`, runId, 'networth.earnings', [{ field: 'line', headerName: 'Line', type: 'text' }, { field: 'now', headerName: now.label, type: 'text' }, { field: 'was', headerName: before.label, type: 'text' }, { field: 'effect', headerName: 'Effect on net income', type: 'text' }], lines.map((l) => ({ line: l.name, now: money(l.now), was: money(l.was), effect: signed((l.now - l.was) * l.sign) })));
     return {
       earned: `${now.label} earned ${money(f.netIncome)}, ${diff >= 0 ? 'up' : 'down'} ${money(Math.abs(diff))} on ${before.label}`,
-      roa: `a return on assets of ${p2(roa)}, that quarter’s alone at an annual rate`,
+      roa: `a return on assets of ${p2(roa)}, annualized for the quarter`,
       moves: effects.slice(0, 3).map((e) => `${e.name} ${e.effect >= 0 ? 'added' : 'took'} ${money(Math.abs(e.effect))}`).join('; '),
       table: withRowActions(table, lines.map((l) => (l.act ? { actions: [{ label: l.act.label, link: askLink(l.act.ask) }] } : undefined))),
     };
   };
 
   const optionsTable = (all: CapitalOption[], label: string, runId: string) => {
-    const table = tableOf(`Options, sized for ${label}`, runId, 'networth.options', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'effect', headerName: 'Ratio effect', type: 'text' }, { field: 'cost', headerName: 'What it costs', type: 'text' }], all.map((o) => ({ option: `${capital1(o.name)}: ${worth(o)}`, effect: bp(o.bp), cost: o.cost })));
+    const table = tableOf(`Options, sized for ${label}`, runId, 'networth.options', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'effect', headerName: 'Ratio effect', type: 'text' }, { field: 'cost', headerName: 'Cost', type: 'text' }], all.map((o) => ({ option: `${capital1(o.name)}: ${worth(o)}`, effect: bp(o.bp), cost: o.cost })));
     return withTableActions(withRowActions(table, all.map((o) => ({ actions: [{ label: 'Add to ALCO', link: askLink(askOption(o)) }] }))), [{ label: 'Draft a board note', ask: 'Draft a board note on our net worth ratio' }]);
   };
 
@@ -263,7 +274,9 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
       discretionary: { text: '**DI doesn’t mark which spending is discretionary:** that is management’s call. It can show operating expense against budget, account by account.', ask: ['Are operating expenses over budget, and which expense lines caused it?'] },
       underwriting: { text: '**DI doesn’t judge underwriting policy.** It can show where losses and late loans are, so the people who own the policy can.', ask: ['Did the provision for credit losses jump, and which loan portfolio caused it?', 'Show delinquency 60+ by branch'] },
     };
-    return { text: said[topic].text, suggestions: said[topic].ask };
+    // An answer that gives no figure names no source.
+    const figures = topic === 'loan_sale' || topic === 'below_7' || topic === 'sub_debt';
+    return { text: said[topic].text, suggestions: said[topic].ask, ...(figures ? {} : { sources: [] }) };
   };
 
   const spec: ModuleSpec = {
@@ -278,13 +291,13 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
     sources,
     prompt: ({ tenant, user, title }) => `You are the Net Worth agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) watches the net worth ratio. You never decide: the board or ALCO does.
 
-- nw_brief: the whole question at once: how much of a change came from growth and how much from earnings, the earnings line by line, the trend, eight quarters ahead with a stress case, and what DI recommends. Use it when more than one of those is asked, or a recommendation.
+- nw_brief (quarters 4 when asked to project the next four): the whole question at once: how much of a change came from growth and how much from earnings, the earnings line by line, the trend, eight quarters ahead with a stress case, and what DI recommends. Use it when more than one of those is asked, or a recommendation.
 - nw_drivers: what moved the ratio, quarter by quarter, earnings against asset growth. "Why is it trending lower?"
 - nw_earnings (quarter, such as "Q3 2026"): what earned the net worth, line by line against the quarter before.
 - nw_assets (quarter, sources): what grew total assets and what funded them; sources when asked where deposit growth came from.
 - nw_trend (asked_quarters): the filed ratio on one chart.
 - nw_outlook (asset_growth_pct, roa_pct, losses_up_pct, rates_bp, all optional; of: shares, deposits or assets, the word the question used for what grows): where the ratio is heading over eight quarters, a what-if, and a stress case (losses_up_pct 100 and rates_bp 200 unless the question gives others).
-- nw_target (peer_trend): the ratio against the board's plan, peers and NCUA's lines.
+- nw_target (lines, peer_trend): the ratio against the board's plan, peers and NCUA's lines.
 - nw_options: standard moves sized in basis points, largest first. "How can we improve it?"
 - nw_send (option: rates, borrowings, losses, expense or growth): put an option on the ALCO agenda. Returns approval_required.
 - nw_note (committee): draft a note to the board, and to the supervisory committee when named. Returns approval_required.
@@ -309,7 +322,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       const whole = BRIEF.test(t) && /\bline[- ]by[- ]line\b/i.test(t);
       const topic = whole ? null : limitIn(t);
       if (topic) return { tool: 'nw_limits', args: { topic } };
-      if (BRIEF.test(t)) return { tool: 'nw_brief', args: { ...lower, ...stressArgs } };
+      if (BRIEF.test(t)) return { tool: 'nw_brief', args: { ...lower, ...(/\bnext (?:four|4) quarters\b/i.test(t) ? { quarters: 4 as const } : {}), ...stressArgs } };
       if (OPTIONS.test(t)) return { tool: 'nw_options', args: {} };
       if (OUTLOOK.test(t)) {
         const s = scenarioIn(t, { roaPct: Number.NaN, growthPct: Number.NaN });
@@ -322,7 +335,10 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
         const count = n ? ({ twelve: 12, eight: 8 }[n as 'twelve' | 'eight'] ?? Number(n)) : years ? ({ two: 2, three: 3 }[years as 'two' | 'three'] ?? Number(years)) * 4 : undefined;
         return { tool: 'nw_trend', args: count ? { asked_quarters: count } : {} };
       }
-      if (TARGET.test(t)) return { tool: 'nw_target', args: /\b(?:pattern|same|trend\w*)\b/i.test(t) && /\bpeers?\b/i.test(t) ? { peer_trend: true } : {} };
+      if (TARGET.test(t)) {
+        if (/\b(?:pattern|same|trend\w*)\b/i.test(t) && /\bpeers?\b/i.test(t)) return { tool: 'nw_target', args: { peer_trend: true } };
+        return { tool: 'nw_target', args: /7 ?%|\bwell[- ]capital|\bthresholds?\b|\bfloor\b|\brisk[- ]based\b|\bcculr\b/i.test(t) ? { lines: true } : {} };
+      }
       if (EARNED.test(t)) return { tool: 'nw_earnings', args: asked };
       if (GREW.test(t)) return { tool: 'nw_assets', args: asked };
       return { tool: 'nw_drivers', args: lower };
@@ -331,8 +347,8 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       {
         name: 'nw_brief',
         description: 'The whole net worth question in one answer: growth against earnings, the latest quarter’s earnings line by line, the trend on file, eight quarters ahead at the recent pace and under a stress case, the options, and what DI recommends.',
-        input: z.object({ expects: z.enum(['lower']).optional().describe('Set when the question assumes the ratio has fallen.'), losses_up_pct: z.number().min(0).max(1000).optional(), rates_bp: z.number().int().min(-400).max(400).optional() }).strict(),
-        run: async (a: { expects?: 'lower'; losses_up_pct?: number; rates_bp?: number }, ctx) => {
+        input: z.object({ expects: z.enum(['lower']).optional().describe('Set when the question assumes the ratio has fallen.'), quarters: z.literal(4).optional().describe('Set when asked to project the next four quarters.'), losses_up_pct: z.number().min(0).max(1000).optional(), rates_bp: z.number().int().min(-400).max(400).optional() }).strict(),
+        run: async (a: { expects?: 'lower'; quarters?: 4; losses_up_pct?: number; rates_bp?: number }, ctx) => {
           guard(ctx);
           const { q, now, before, bench, pace } = await load();
           if (!pace) throw new CoreError('NOT_FOUND', 'DI needs a year’s income figures to brief you on the ratio.');
@@ -358,18 +374,23 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const ranked = await options(q);
           const say = advice(q, base, hard.path, plan, bench.peer?.value, ranked[0]);
           const history = `**Trend:** ${quarters(q.length)} on file, ${first.label} to ${now.label}${q.length < 8 ? ', not yet two years' : ''}. ${falls.length ? `It dipped in ${falls.join(' and ')}.` : 'It rose or held in every one.'}`;
+          const turn = course(now.ratio, hard.path, base);
+          const each = (path: Projected[]) => path.slice(0, 4).map((x) => `${x.label} ${p2(x.ratio)}`).join(', ');
+          const outlook = a.quarters
+            ? `**Next four quarters:** at the recent pace ${each(base)}. Under stress (${hard.words}) ${turn.words}: ${each(hard.path)}. ${against(hard.path.slice(0, 4), now.ratio, plan)}${breaking(hard)}${hard.left} The chart runs to ${base[7]!.label}.`
+            : `**Next eight quarters:** at the recent pace ${p2(base[3]!.ratio)} by ${base[3]!.label} and ${p2(base[7]!.ratio)} by ${base[7]!.label}. Under stress (${hard.words}) ${turn.words}: ${p2(hard.path[3]!.ratio)} and ${p2(hard.path[7]!.ratio)}. ${against(hard.path, now.ratio, plan)}${breaking(hard)}${hard.left}`;
           const text = [
             headline,
             e ? `**Earnings:** ${e.earned}, ${e.roa}. The largest moves: ${e.moves}.` : `**Earnings:** DI has no quarterly income figures to compare ${now.label} with ${before.label}.`,
             history,
-            `**Next eight quarters:** at the recent pace ${p2(base[3]!.ratio)} by ${base[3]!.label} and ${p2(base[7]!.ratio)} by ${base[7]!.label}. Under stress (${hard.words}) ${p2(hard.path[3]!.ratio)} and ${p2(hard.path[7]!.ratio)}. ${against(hard.path, now.ratio, plan)}${breaking(hard)}${hard.left}`,
+            outlook,
             `**DI’s recommendation:** ${say.text} ALCO and the board decide.`,
             `**Not covered:** one-time items, whether new deposits will stay, and how peers are trending (DI has one peer median${bench.peer ? `, ${p2(bench.peer.value)}` : ''}). Projections and option sizes are DI’s estimates.`,
           ].join('\n\n');
           return {
             text,
-            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan), bridgeTable(q, ctx.runId), ...(e ? [e.table] : []), ...(ranked.length ? [optionsTable(ranked, base[3]!.label, ctx.runId)] : [])],
-            suggestions: ['Draft a board note on our net worth ratio', ...(ranked[0] ? [askOption(ranked[0])] : [])],
+            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan, bench.peer?.value), bridgeTable(q, ctx.runId), ...(e ? [e.table] : []), ...(ranked.length ? [optionsTable(ranked, base[3]!.label, ctx.runId)] : [])],
+            suggestions: [...(ranked[0] ? [askOption(ranked[0])] : []), 'How far is our net worth ratio from the thresholds?'],
           };
         },
       },
@@ -385,7 +406,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const short = a.asked_quarters !== undefined && a.asked_quarters > q.length;
           return {
             text: `${short ? `**DI has ${quarters(q.length)} on file, not the ${a.asked_quarters} asked.** ` : ''}${short ? 'The' : '**The'} ratio went from ${p2(first.ratio)} in ${first.label} to ${p2(now.ratio)} in ${now.label}.${short ? '' : '**'} ${falls.length ? `It dipped in ${falls.join(' and ')}.` : 'It rose or held in every quarter.'}`,
-            blocks: [chart(ctx.runId, q, [], bench.plan?.value), bridgeTable(q, ctx.runId)],
+            blocks: [chart(ctx.runId, q, [], bench.plan?.value, bench.peer?.value), bridgeTable(q, ctx.runId)],
             suggestions: ['Where is our net worth ratio heading?', 'Brief me on our net worth ratio'],
           };
         },
@@ -501,9 +522,10 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           if (a.losses_up_pct || a.rates_bp) {
             const hard = await stressed(q, { lossesUpPct: a.losses_up_pct ?? 0, ratesBp: a.rates_bp ?? 0 }, plan);
             const table = tableOf('Eight quarters under stress', ctx.runId, 'networth.stress', [...columns, { field: 'stress', headerName: 'Under stress', type: 'percent' }, { field: 'assets', headerName: 'Total assets', type: 'text' }], hard.path.map((x, i) => ({ quarter: x.label, base: base[i]!.ratio, stress: x.ratio, assets: money(x.assets) })));
+            const turn = course(now.ratio, hard.path, base);
             return {
-              text: `**Under stress (${hard.words}) the ratio goes from ${p2(now.ratio)} to ${p2(hard.path[3]!.ratio)} by ${year.label} and ${p2(hard.path[7]!.ratio)} by ${end.label}**, against ${p2(year.ratio)} and ${p2(end.ratio)} at the recent pace. ${against(hard.path, now.ratio, plan)}${hard.dollars ? ` The stress is ${hard.dollars}.` : ''}${breaking(hard)}${hard.left} Asset growth stays at ${pace.growthPct.toFixed(1)}% a year. DI’s projection, not a forecast.`,
-              blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan), table],
+              text: `**Under stress (${hard.words}) ${turn.words}:** from ${p2(now.ratio)} to ${p2(hard.path[3]!.ratio)} by ${year.label} and ${p2(hard.path[7]!.ratio)} by ${end.label}, against ${p2(year.ratio)} and ${p2(end.ratio)} at the recent pace. ${turn.why ? `${turn.why} ` : ''}${against(hard.path, now.ratio, plan)}${hard.dollars ? ` The stress is ${hard.dollars}.` : ''}${breaking(hard)}${hard.left} Asset growth stays at ${pace.growthPct.toFixed(1)}% a year. DI’s estimate.`,
+              blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan, bench.peer?.value), table],
               suggestions: ['How can we improve our net worth ratio?', 'What happens to our net worth ratio if loan losses triple?'],
             };
           }
@@ -525,8 +547,8 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const named = grows ? `${capital1(word)} ${growth >= 0 ? '+' : ''}${growth}%` : `Return ${p2(roa ?? pace.roaPct)}`;
           const table = tableOf('The next eight quarters', ctx.runId, 'networth.outlook', [...columns, ...(scenario ? [{ field: 'scenario', headerName: named, type: 'percent' as const }] : []), { field: 'assets', headerName: scenario ? `Assets, ${named}` : 'Total assets', type: 'text' }], path.map((x, i) => ({ quarter: x.label, base: base[i]!.ratio, ...(scenario ? { scenario: x.ratio } : {}), assets: money(x.assets) })));
           return {
-            text: `${how}, the ratio goes from ${p2(now.ratio)} to **${p2(path[3]!.ratio)}** by ${year.label} and **${p2(path[7]!.ratio)}** by ${end.label}${what ? `, against ${p2(year.ratio)} and ${p2(end.ratio)} at the recent pace` : ''}. ${crossed.length ? `It would fall ${crossed.join(' and ')}. ` : plan !== undefined && path[7]!.ratio >= plan ? `It stays above the board’s ${p2(plan)} plan. ` : ''}At that return it would stop rising if assets grew faster than **${holds.toFixed(1)}% a year**.${room !== null && room > 0 && !what ? ` Next quarter, assets could grow ${money(room)} before it dropped under plan.` : ''} DI’s projection, not a forecast: it keeps the rate of return steady.`,
-            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, ...(scenario ? [{ name: named, path: scenario }] : [])], plan), table],
+            text: `${how}, the ratio goes from ${p2(now.ratio)} to **${p2(path[3]!.ratio)}** by ${year.label} and **${p2(path[7]!.ratio)}** by ${end.label}${what ? `, against ${p2(year.ratio)} and ${p2(end.ratio)} at the recent pace` : ''}. ${crossed.length ? `It would fall ${crossed.join(' and ')}. ` : plan !== undefined && path[7]!.ratio >= plan ? `It stays above the board’s ${p2(plan)} plan. ` : ''}At that return it would stop rising if assets grew faster than **${holds.toFixed(1)}% a year**.${room !== null && room > 0 && !what ? ` Next quarter, assets could grow ${money(room)} before it dropped under plan.` : ''} DI’s estimate: it keeps the rate of return steady.`,
+            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, ...(scenario ? [{ name: named, path: scenario }] : [])], plan, bench.peer?.value), table],
             suggestions: what ? ['How can we improve our net worth ratio?', 'Where is our net worth ratio heading?'] : [`What happens to our net worth ratio if assets grow ${Math.ceil(holds) + 3}% a year?`, 'What happens to our net worth ratio under a stress case?', 'How can we improve our net worth ratio?'],
           };
         },
@@ -534,16 +556,37 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       {
         name: 'nw_target',
         description: 'The net worth ratio against the board’s plan, the peer median and NCUA’s lines, with the room to each in assets.',
-        input: z.object({ peer_trend: z.boolean().optional().describe('Set when asked whether peers show the same pattern.') }).strict(),
-        run: async (a: { peer_trend?: boolean }, ctx) => {
+        input: z.object({ lines: z.boolean().optional().describe('Set when asked about 7%, well capitalized, a board floor, the CCULR or risk-based capital.'), peer_trend: z.boolean().optional().describe('Set when asked whether peers show the same pattern.') }).strict(),
+        run: async (a: { lines?: boolean; peer_trend?: boolean }, ctx) => {
           guard(ctx);
           const { now, bench } = await load();
           const elected = await deps.capital.cculrElected();
+          if (a.peer_trend) {
+            const peer = bench.peer;
+            return {
+              text: peer
+                ? `**${p2(now.ratio)} against the ${p2(peer.value)} peer median, ${gap(now.ratio, peer.value)}.** The peer figure is for ${peerGroup(peer.source)}; ours is ${now.label}. DI has that one figure and no history for it, so it can’t say whether peers show the same pattern.`
+                : 'DI has no peer figure for the net worth ratio on file, so it can’t say how peers are doing.',
+              suggestions: ['How far is our net worth ratio from the thresholds?', 'What moved our net worth ratio?'],
+            };
+          }
           const marks = [bench.plan ? { name: 'Board plan, 2026', value: bench.plan.value, source: bench.plan.source } : null, bench.peer ? { name: 'Peer median', value: bench.peer.value, source: bench.peer.source } : null, { name: 'CCULR minimum', value: NET_WORTH_FLOORS.cculr, source: 'NCUA, 12 CFR 702' }, { name: 'Well capitalized', value: NET_WORTH_FLOORS.wellCapitalized, source: 'NCUA, 12 CFR 702.102' }].filter((x) => x !== null);
+          // Asked about the lines, NCUA's come first.
+          if (a.lines) marks.sort((x, y) => x.value - y.value);
           const table = tableOf(`The ratio at ${now.label} against its marks`, ctx.runId, 'networth.target', [{ field: 'mark', headerName: 'Mark', type: 'text' }, { field: 'value', headerName: 'At', type: 'percent' }, { field: 'gap', headerName: 'We are', type: 'text' }, { field: 'room', headerName: 'Room in assets', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }], marks.map((m) => ({ mark: m.name, value: m.value, gap: bp(Math.round((now.ratio - m.value) * 100)), room: now.ratio >= m.value ? `${signed(assetRoom(now, m.value))}` : 'Already below', source: m.source })));
           const plan = bench.plan?.value;
+          const under = plan !== undefined && now.ratio >= plan ? ` With net worth unchanged, ${money(assetRoom(now, plan))} more in total assets would take it under plan.` : '';
+          const cculr = `${gap(now.ratio, NET_WORTH_FLOORS.cculr)} the 9% CCULR minimum`;
+          const text = a.lines
+            ? [
+              `**${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized).replace(/^./, (c) => c.toUpperCase())} NCUA’s 7% well-capitalized line**, at ${p2(now.ratio)} in ${now.label}.`,
+              `**Board floor:** no separate board floor on file${plan !== undefined ? `; against the ${p2(plan)} plan it is ${gap(now.ratio, plan)}` : ''}.`,
+              `**Risk-based capital:** ${elected ? `not filed, as the 5300 shows the CCULR elected; it is ${cculr}` : `DI doesn’t calculate it; it is ${cculr}`}.`,
+              `${bench.peer ? `It is ${gap(now.ratio, bench.peer.value)} the ${p2(bench.peer.value)} peer median.` : ''}${under}`.trim(),
+            ].filter(Boolean).join('\n\n')
+            : `**${p2(now.ratio)} at ${now.label}**: ${standing(now.ratio, plan, bench.peer?.value)}. It is ${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized)} NCUA’s 7% well-capitalized line and ${cculr}.${under}`;
           return {
-            text: `**${p2(now.ratio)} at ${now.label}**: ${standing(now.ratio, plan, bench.peer?.value)}. It is ${Math.round((now.ratio - NET_WORTH_FLOORS.wellCapitalized) * 100)} bp above NCUA’s 7% well-capitalized line and ${Math.round((now.ratio - NET_WORTH_FLOORS.cculr) * 100)} bp above the 9% CCULR minimum.${elected ? ' The 5300 shows the CCULR elected, so no separate risk-based capital ratio is filed.' : ''} DI has no separate board floor on file.${plan !== undefined && now.ratio >= plan ? ` With net worth unchanged, ${money(assetRoom(now, plan))} more in total assets would take it under plan.` : ''}${a.peer_trend ? ' DI has one peer median and no history for it, so it can’t say whether peers show the same pattern.' : ''}`,
+            text,
             blocks: [table],
             suggestions: ['Where is our net worth ratio heading?', 'How can we improve our net worth ratio?'],
           };
@@ -597,13 +640,16 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const top = (await options(q)).slice(0, 3);
           const say = base && hard ? advice(q, base, hard.path, plan, bench.peer?.value, top[0]) : null;
           const reader = a.committee ? 'board and supervisory committee' : 'board';
+          const tied = Math.abs(now.netWorth - q[0]!.netWorth - q.slice(1).reduce((s, x) => s + (x.flows?.netIncome ?? 0), 0)) < 10_000;
+          const thin = plan !== undefined && now.ratio >= plan && now.ratio - plan < THIN_PLAN_MARGIN;
           const words = [
-            `At ${now.label} the ratio is ${p2(now.ratio)}, ${b.change >= 0 ? 'up' : 'down'} ${Math.abs(b.change)} bp since ${q[0]!.label} (net worth ${bp(b.fromNetWorth)}, assets ${bp(b.fromAssets)}).`,
-            `It is ${standing(now.ratio, plan, bench.peer?.value)}.`,
-            base && hard ? `By ${base[7]!.label}: ${p2(base[7]!.ratio)} at recent pace, ${p2(hard.path[7]!.ratio)} if ${hard.words}.` : '',
+            `At ${now.label}: ${p2(now.ratio)}, ${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized)} the 7% well-capitalized line.`,
+            `${b.change >= 0 ? 'Up' : 'Down'} ${Math.abs(b.change)} bp since ${q[0]!.label}: ${tied ? 'earnings' : 'net worth growth'} ${b.fromNetWorth >= 0 ? 'added' : 'took away'} ${Math.abs(b.fromNetWorth)}, asset growth ${b.fromAssets <= 0 ? 'took away' : 'added'} ${Math.abs(b.fromAssets)}.`,
+            [plan !== undefined ? `${gap(now.ratio, plan)} the ${p2(plan)} plan${thin ? ', a thin margin' : ''}` : '', bench.peer ? `${gap(now.ratio, bench.peer.value)} the ${p2(bench.peer.value)} peer median` : ''].filter(Boolean).join('; ').concat('.'),
+            base && hard ? `By ${base[7]!.label}: ${p2(base[7]!.ratio)} at recent pace, ${p2(hard.path[7]!.ratio)} if ${hard.words.replace('loan losses', 'losses')}.` : '',
             say ? `DI’s recommendation: ${say.short}.` : '',
-            top.length ? `Options: ${top.map((o) => `${o.name} (${bp(o.bp)})`).join('; ')}.` : '',
-            'DI estimates; the board decides.',
+            top.length ? `Options: ${top.map((o) => `${o.name.replace(/^slow asset growth (\d+) point$/, 'slow asset growth by $1 point')} (${bp(o.bp)})`).join('; ')}.` : '',
+            'DI estimates; board decides.',
           ].filter(Boolean);
           const peers = bench.peer ? `\n\nPeer median: ${peerGroup(bench.peer.source)}.` : '';
           const due = inDays(7);
