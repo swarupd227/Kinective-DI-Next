@@ -2,7 +2,7 @@
 // risk; giving a task to someone else is medium. My Time shows only where the tenant has it
 // (FE-TASK-003).
 import { z } from 'zod';
-import { CoreError, type OperationsService, type ReferralService, type TaskService } from '@dinext/di-core';
+import { CoreError, shortDay, type OperationsService, type ReferralService, type TaskService } from '@dinext/di-core';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const clean = (t: string) => t.trim().replace(/[.!?]+$/, '').replace(/’/g, "'");
@@ -12,10 +12,11 @@ const plusDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`)
 const dayLabel = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`)).replace('Sept', 'Sep') : d);
 
 /** "Ask Ana Ruiz about referral #92686: they called for an update": a question to whoever holds it. */
-export const ASK_HOLDER = /^\s*ask [^:?]{2,60}? about referral #?(\d{1,9})\s*(?::\s*([\s\S]*))?$/i;
+export const ASK_HOLDER = /^\s*ask [^:?]{2,60}? about referral #?(\d{1,9})\s*[.!?]?\s*(?::\s*([\s\S]*))?$/i;
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-export function tasksModule(tasks: TaskService, people: OperationsService, today: () => string, referrals?: Pick<ReferralService, 'item'>): ModuleSpec {
+/** `workDay` is the day the app's pages count from (the day the latest build finished). */
+export function tasksModule(tasks: TaskService, people: OperationsService, today: () => string, referrals?: Pick<ReferralService, 'item'>, workDay: () => string = today): ModuleSpec {
   const noAccess = 'Tasks aren’t part of your DI access.';
   const need = (ctx: ModuleContext) => {
     if (!ctx.modules.includes('tasks')) throw new CoreError('NO_ACCESS', noAccess);
@@ -116,12 +117,15 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
           if (!r.assignee) return { text: `Nobody holds #${r.comId} yet, so there’s no one to ask.` };
           const owner = await people.user(r.assignee.name);
           if (owner.userId === ctx.user.id) return { text: `You hold #${r.comId} yourself.` };
+          // A question with nothing in it tells the holder nothing: DI asks for the words first.
           const message = a.message?.trim();
-          const title = cut(`Update ${ctx.user.name.split(' ')[0]} on ${r.name} (#${r.comId})${message ? `: ${message}` : ''}`, 160);
-          const due = today();
-          return { change: { summary: `Ask ${owner.name} about ${r.name} (#${r.comId})`, changes: [{ label: 'Task', before: '—', after: title }, { label: 'For', before: '—', after: owner.name }, ...(message ? [{ label: 'Your message', before: '—', after: message }] : []), { label: 'Due', before: '—', after: dayLabel(due) }], text: `I’ve prepared the question for **${owner.name}**.`, done: `Asked **${owner.name}**. It’s in the tasks you’ve given others.`, risk: 'medium', apply: { title, notes: message ? cut(`${ctx.user.name} wrote about #${r.comId}: “${message}”`, 500) : null, owner: { userId: owner.userId, name: owner.name }, due } } };
+          if (!message) throw new CoreError('INVALID', `What should ${owner.name} know about #${r.comId}? Type it and I’ll prepare the question.`);
+          const about = `Update ${ctx.user.name.split(' ')[0]} on ${r.name} (#${r.comId})`;
+          const due = workDay();
+          // The holder's list shows titles, so the title carries the words; the card shows them once.
+          return { change: { summary: `Ask ${owner.name} about ${r.name} (#${r.comId})`, changes: [{ label: 'Task', before: '—', after: about }, { label: 'For', before: '—', after: owner.name }, { label: 'Your message', before: '—', after: message }, { label: 'Due', before: '—', after: shortDay(due) }], text: `I’ve prepared the question for **${owner.name}**. Your message goes with the task.`, done: `Asked **${owner.name}**. It’s in the tasks you’ve given others.`, risk: 'medium', apply: { title: cut(`${about}: ${message}`, 160), notes: cut(`${ctx.user.name} wrote about #${r.comId}: “${message}”`, 500), owner: { userId: owner.userId, name: owner.name }, due } } };
         },
-        apply: async (p: Parameters<TaskService['create']>[0], meta, ctx) => tasks.create(p, { approvalId: meta.approvalId, actor: ctx.user.name, on: today() }),
+        apply: async (p: Parameters<TaskService['create']>[0], meta, ctx) => tasks.create(p, { approvalId: meta.approvalId, actor: ctx.user.name, on: workDay() }),
       },
       {
         name: 'tsk_complete',

@@ -239,14 +239,21 @@ describe.skipIf(!up)('Ana’s stuck applications', () => {
       expect(said).toEqual(['Only lending staff can add notes to application follow-ups. I can pass this to **Ana Ruiz**: “called them”']);
       expect(offered).toEqual([`Ask Ana Ruiz about referral #${made.comId}: called them`]);
       // The offer becomes a task for Ana in Sofia's words, with the number, whatever else the words mention.
-      const spec = tasksModule(new TaskService(pool), new OperationsService(pool), () => '2026-10-26', referrals);
+      const spec = tasksModule(new TaskService(pool), new OperationsService(pool), () => '2026-12-01', referrals, () => '2026-10-26');
       const words = `Ask Ana Ruiz about referral #${made.comId}: called about my tasks and delinquency`;
       expect(new ModuleGateway(new ApprovalStore(pool), [spec]).match(words)?.id).toBe('tasks');
       const plan = spec.plan(words, {} as never) as { tool: string; args: never };
       expect(plan.tool).toBe('tsk_ask');
-      const out = (await spec.tools.find((t) => t.name === 'tsk_ask')!.run(plan.args, { ...ctx, user: { id: sofia.userId, name: sofia.userName }, employeeId: 4, modules: ['tasks'] })) as { change: { changes: { label: string; after: string }[]; apply: { owner: { name: string }; due: string } } };
-      expect(out.change.changes[0]!.after).toMatch(new RegExp(`^Update Sofia on .+ \\(#${made.comId}\\): called about my tasks and delinquency$`));
+      const out = (await spec.tools.find((t) => t.name === 'tsk_ask')!.run(plan.args, { ...ctx, user: { id: sofia.userId, name: sofia.userName }, employeeId: 4, modules: ['tasks'] })) as { change: { changes: { label: string; after: string }[]; apply: { title: string; owner: { name: string }; due: string } } };
+      // The card says the words once; the task Ana sees carries them. It is due by the app's clock.
+      expect(out.change.changes.map((c) => c.after)).toEqual([expect.stringMatching(new RegExp(`^Update Sofia on [^:]+ \\(#${made.comId}\\)$`)), 'Ana Ruiz', 'called about my tasks and delinquency', 'Oct 26']);
+      expect(out.change.apply.title).toMatch(/\): called about my tasks and delinquency$/);
       expect(out.change.apply).toMatchObject({ owner: { name: 'Ana Ruiz' }, due: '2026-10-26' });
+      // With nothing to say, DI asks, and the answer completes the same request.
+      const bare = `Ask Ana Ruiz about referral #${made.comId}.`;
+      const empty = spec.plan(bare, {} as never) as { tool: string; args: never };
+      await expect(spec.tools.find((t) => t.name === empty.tool)!.run(empty.args, { ...ctx, user: { id: sofia.userId, name: sofia.userName }, employeeId: 4, modules: ['tasks'] })).rejects.toThrow(/What should Ana Ruiz know/);
+      expect(spec.plan(`${bare}: they want a call`, {} as never)).toMatchObject({ tool: 'tsk_ask', args: { referral_id: made.comId, message: 'they want a call' } });
       const desk = new ReferralDeskService(pool, referrals);
       expect((await desk.referral(made.comId, westport, sofia)).readOnly).toBe(true);
       expect((await desk.referral(made.comId, { ...westport, lap: { details: true } }, { userId: 'user:9229' })).readOnly).toBe(false);

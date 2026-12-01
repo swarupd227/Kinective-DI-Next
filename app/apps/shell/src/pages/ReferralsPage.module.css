@@ -262,6 +262,13 @@
   gap: var(--space-3);
 }
 
+/* On a phone the words get the whole width, with the button under them. */
+@media (width < 480px) {
+  .askForm {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .assign {
   display: flex;
   align-items: center;

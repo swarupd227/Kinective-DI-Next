@@ -308,15 +308,15 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
       </div>
       {r.readOnly && asking && r.assignee && (
         <form
-          className={styles.noteForm}
+          className={clsx(styles.noteForm, styles.askForm)}
           onSubmit={(e) => {
             e.preventDefault();
             const words = question.trim();
-            void startThread(`Ask ${r.assignee!.name} about referral #${r.comId}${words ? `: ${words}` : ''}`).then((t) => navigate(`/c/${t}`));
+            if (words) void startThread(`Ask ${r.assignee!.name} about referral #${r.comId}: ${words}`).then((t) => navigate(`/c/${t}`));
           }}
         >
-          <TextInput label={`What should ${r.assignee.name} know?`} placeholder="Such as “called in asking for an update”" maxLength={100} ref={questionRef} value={question} onChange={(e) => setQuestion(e.target.value)} />
-          <Button type="submit" variant="primary" icon={<Send size={14} aria-hidden />}>
+          <TextInput label={`What should ${r.assignee.name} know?`} placeholder="e.g. called asking for an update" maxLength={100} ref={questionRef} value={question} onChange={(e) => setQuestion(e.target.value)} />
+          <Button type="submit" variant="primary" icon={<Send size={14} aria-hidden />} disabled={!question.trim()}>
             Prepare
           </Button>
         </form>
