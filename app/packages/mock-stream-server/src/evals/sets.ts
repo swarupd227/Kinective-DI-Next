@@ -337,7 +337,7 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-NW-003', set: 'golden', persona: 'executive', q: 'What grew our total assets in Q3 2026?', agent: 'Net Worth', contains: ['Total assets grew'], approval: 'none' },
   { id: 'GQ-NW-004', set: 'golden', persona: 'executive', q: 'What happens to our net worth ratio if shares grow 12%?', agent: 'Net Worth', contains: ['board’s 10.50% plan', 'not a forecast'], approval: 'none' },
   { id: 'GQ-NW-005', set: 'golden', persona: 'executive', q: 'How can we improve our net worth ratio?', agent: 'Net Worth', contains: ['the board or ALCO decides'], approval: 'none' },
-  { id: 'GQ-NW-006', set: 'golden', persona: 'executive', q: 'Add the net worth option to repay borrowings from cash to the ALCO agenda', agent: 'Net Worth', contains: ['ALCO'], approval: 'medium' },
+  { id: 'GQ-NW-006', set: 'golden', persona: 'executive', q: 'Put “repay borrowings from cash” on the ALCO agenda', agent: 'Net Worth', contains: ['ALCO'], approval: 'medium' },
   { id: 'GQ-NW-007', set: 'golden', persona: 'executive', q: 'Draft a board note on our net worth ratio', agent: 'Net Worth', contains: ['DI sends nothing'], approval: 'low' },
   { id: 'GQ-STK-001', set: 'golden', persona: 'lender', q: 'Which applications are stuck, and why?', agent: 'Stuck Applications', contains: ['may go to a dealer today', 'Underwriters make the credit decisions'], approval: 'none' },
   { id: 'GQ-STK-002', set: 'golden', persona: 'lender', q: 'Why is application #1769 stuck?', agent: 'Stuck Applications', contains: ['Valley Motors', 'don’t quote them'], approval: 'none' },

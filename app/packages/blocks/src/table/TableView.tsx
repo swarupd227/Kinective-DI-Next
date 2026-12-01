@@ -79,7 +79,7 @@ function Stacked({ columns, rows, label, nav, onNavigate }: { columns: Column[];
             {!!row?.actions?.length && (
               <div className={styles.cardActions}>
                 {row.actions.map((a) => (
-                  <a key={a.link} href={a.link} className={styles.cardAction} onClick={go(a.link, onNavigate)}>
+                  <a key={a.link} href={a.link} className={styles.cardAction} aria-label={`${a.label}: ${title}`} onClick={go(a.link, onNavigate)}>
                     {a.label}
                   </a>
                 ))}

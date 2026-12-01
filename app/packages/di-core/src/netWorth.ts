@@ -59,6 +59,17 @@ export function ratioBridge(before: Pick<CapitalQuarter, 'netWorth' | 'assets' |
   return { change, fromNetWorth, fromAssets: change - fromNetWorth, netWorthGrowthPct: round((after.netWorth / before.netWorth - 1) * 100, 2), assetGrowthPct: round((after.assets / before.assets - 1) * 100, 2) };
 }
 
+/**
+ * What moved the ratio over every quarter on file: the quarters' own parts added up, so a reader's
+ * column totals agree with the sentence.
+ */
+export function periodBridge(q: Pick<CapitalQuarter, 'netWorth' | 'assets' | 'ratio'>[]) {
+  const parts = q.slice(1).map((x, i) => ratioBridge(q[i]!, x));
+  const total = (k: 'change' | 'fromNetWorth' | 'fromAssets') => parts.reduce((s, p) => s + p[k], 0);
+  const ends = ratioBridge(q[0]!, q.at(-1)!);
+  return { change: total('change'), fromNetWorth: total('fromNetWorth'), fromAssets: total('fromAssets'), netWorthGrowthPct: ends.netWorthGrowthPct, assetGrowthPct: ends.assetGrowthPct };
+}
+
 /** The return on assets and asset growth of the latest year on file: the pace a projection starts from. */
 export function recentPace(q: CapitalQuarter[]) {
   const year = q.slice(-4).filter((x) => x.flows);
@@ -132,6 +143,8 @@ export interface RateCut {
   breakEvenPct: number;
 }
 
+const millions = (n: number) => `$${(n / 1e6).toFixed(1)}M`;
+
 /** Standard moves, each measured against the year-ahead ratio at the recent pace; largest effect first. */
 export function capitalOptions(q: CapitalQuarter[], rate: RateCut | null): CapitalOption[] {
   const now = q.at(-1);
@@ -149,7 +162,7 @@ export function capitalOptions(q: CapitalQuarter[], rate: RateCut | null): Capit
   const out: CapitalOption[] = [];
   if (rate && rate.niiGain > 0) out.push({ key: 'rates', name: `lower ${rate.category.toLowerCase()} rates ${rate.cutBp} bp`, unit: 'a year', dollars: rate.niiGain, bp: kept(rate.niiGain), basis: `Our deposit beta says ${rate.category.toLowerCase()} pays above where it would now.`, cost: `Stops paying if more than ${rate.breakEvenPct}% of those balances leave.` });
   const repay = Math.min(now.borrowings, now.cash);
-  if (repay > 0) out.push({ key: 'borrowings', name: 'repay borrowings from cash', unit: 'off the balance sheet', dollars: repay, bp: smaller(repay), basis: 'Fewer assets for the same net worth.', cost: 'Less cash on hand: check liquidity first.' });
+  if (repay > 0) out.push({ key: 'borrowings', name: 'repay borrowings from cash', unit: 'off the balance sheet', dollars: repay, bp: smaller(repay), basis: 'Fewer assets for the same net worth.', cost: `Uses ${millions(repay)} of ${millions(now.cash)} cash: check liquidity first.` });
   if (losses > 0) out.push({ key: 'losses', name: `cut loan losses ${OPTION_SIZES.fewerLossesPct}%`, unit: 'a year', dollars: losses, bp: kept(losses), basis: `${OPTION_SIZES.fewerLossesPct}% off the last year’s net charge-offs, by working late loans sooner.`, cost: 'Collections time; results take quarters.' });
   if (expense > 0) out.push({ key: 'expense', name: `trim operating expense ${OPTION_SIZES.lessExpensePct}%`, unit: 'a year', dollars: expense, bp: kept(expense), basis: `${OPTION_SIZES.lessExpensePct}% off the last year’s operating expense.`, cost: 'Means choosing what to stop doing.' });
   out.push({ key: 'growth', name: `slow asset growth ${OPTION_SIZES.slowerGrowthPoints} point`, unit: 'off the balance sheet', dollars: slower, bp: smaller(slower), basis: 'For example, ending a deposit rate special sooner.', cost: 'Leaves less funding for new loans.' });

@@ -33,7 +33,11 @@ describe('asking about the net worth ratio', () => {
       expect(toolFor(text).tool, text).toBe(tool);
     }
     expect(toolFor('What earned our net worth in Q2 2026?').args).toEqual({ quarter: 'Q2 2026' });
-    expect(toolFor('What happens to our net worth ratio if shares grow 10%?').args).toEqual({ asset_growth_pct: 10 });
+    expect(toolFor('What happens to our net worth ratio if shares grow 10%?').args).toEqual({ asset_growth_pct: 10, of: 'shares' });
+    expect(toolFor('Put “repay borrowings from cash” on the ALCO agenda')).toEqual({ tool: 'nw_send', args: { option: 'borrowings' } });
+    expect(NET_WORTH_REQUEST.test('Put “cut loan losses 15%” on the ALCO agenda')).toBe(true);
+    // Another item for the ALCO agenda isn't a net worth option.
+    expect(NET_WORTH_REQUEST.test('Put the certificate pricing on the ALCO agenda')).toBe(false);
     expect(toolFor('Add the net worth option to lower certificate rates 40 bp to the ALCO agenda').args).toEqual({ option: 'rates' });
     expect(toolFor('Add the net worth option to slow asset growth 1 point to the ALCO agenda').args).toEqual({ option: 'growth' });
   });
@@ -123,10 +127,17 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
       expect(shown.text, name).not.toMatch(/NaN|undefined|Infinity/);
       for (const b of shown.blocks ?? []) expect(blockSchema.safeParse(b).success, name).toBe(true);
     }
-    expect((await run('nw_drivers')).text).toContain('all of it net income');
+    const drivers = await run('nw_drivers');
+    expect(drivers.text).toContain('all of it net income');
+    // The sentence's parts are the table's columns added up.
+    const parts = (drivers.blocks![0]!.data.rows as { earned: string; assets: string }[]).reduce((s, r) => [s[0]! + Number(r.earned.replace('−', '-').replace(' bp', '')), s[1]! + Number(r.assets.replace('−', '-').replace(' bp', ''))], [0, 0]);
+    expect(drivers.text).toContain(`Net worth growth added ${parts[0]} bp and asset growth took back ${Math.abs(parts[1]!)} bp`);
     // A question that assumes a fall is put right before anything else.
     expect(toolFor('Why is our net worth ratio trending lower?').args).toEqual({ expects: 'lower' });
     expect((await run('nw_drivers', { expects: 'lower' })).text).toMatch(/^\*\*It isn’t trending lower on the filed 5300s\*\*.*faster than \d+\.\d% a year/);
+    const shares = await run('nw_outlook', { asset_growth_pct: 15, of: 'shares' });
+    expect(shares.text).toMatch(/^If shares grow \*\*15\.0% a year\*\* and total assets grow with them/);
+    expect(JSON.stringify(shares.blocks![0]!.data.columns)).toContain('Shares +15%');
     expect((await run('nw_outlook', { asset_growth_pct: 15 })).text).toMatch(/fall below the board’s 10\.50% plan in \*\*Q\d 202\d\*\*/);
   });
 

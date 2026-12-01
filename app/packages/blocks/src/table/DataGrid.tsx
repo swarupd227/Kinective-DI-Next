@@ -78,8 +78,10 @@ function OpenCell(p: ICellRendererParams & { nav: RowNav }) {
 }
 
 /** Up to three things to do with the row. */
-function ActionsCell(p: ICellRendererParams & { nav: RowNav }) {
+function ActionsCell(p: ICellRendererParams & { nav: RowNav; named?: string }) {
   const list = p.nav.actions[Number(p.data?.[ROW_INDEX])] ?? [];
+  // Rows share their link words, so each link also says its row to a screen reader.
+  const row = p.named ? String(p.data?.[p.named] ?? '') : '';
   return (
     <span className={styles.rowActions}>
       {list.map((a) => (
@@ -87,6 +89,7 @@ function ActionsCell(p: ICellRendererParams & { nav: RowNav }) {
           key={a.link}
           href={a.link}
           className={styles.rowAction}
+          aria-label={row ? `${a.label}: ${row}` : undefined}
           onClick={(e) => {
             e.preventDefault();
             p.nav.onNavigate(a.link);
@@ -160,7 +163,7 @@ export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', fi
         };
       }),
       ...(nav && anyActions
-        ? [{ colId: 'row_actions', headerName: 'Next step', sortable: false, resizable: true, minWidth: actionsWidth, flex: 2, wrapText: true, autoHeight: true, cellRenderer: ActionsCell, cellRendererParams: { nav } } satisfies ColDef]
+        ? [{ colId: 'row_actions', headerName: 'Next step', sortable: false, resizable: true, minWidth: actionsWidth, flex: 2, wrapText: true, autoHeight: true, cellRenderer: ActionsCell, cellRendererParams: { nav, named: firstShown } } satisfies ColDef]
         : []),
     ],
     [columns, rows, sort, filters, nav, firstShown, anyActions, actionsWidth],
