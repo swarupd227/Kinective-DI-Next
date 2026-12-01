@@ -140,8 +140,10 @@ export function resolveRef(ref: z.infer<typeof Ref>, results: Map<string, Semant
       return { id: ref.id, value: rows.length, text: formatMetric(rows.length, 'count') };
     case 'change': {
       if (!ref.compare_to) throw new AnswerError('change needs compare_to');
-      const a = aggregate(rows, ref.metric, fmt, 'sum');
-      const b = aggregate(select(result, ref.compare_to), ref.metric, fmt, 'sum');
+      // A two-place rate changes by what its shown figures differ by: 10.14% to 10.58% is 44 bp.
+      const shown = (v: number) => (fmt === 'percent_2' || fmt === 'rate' ? Math.round(v * 100) / 100 : v);
+      const a = shown(aggregate(rows, ref.metric, fmt, 'sum'));
+      const b = shown(aggregate(select(result, ref.compare_to), ref.metric, fmt, 'sum'));
       const d = a - b;
       // Changes in a rate are reported in basis points (spec 10.4 units: "bp").
       return { id: ref.id, value: d, total: true, text: directional(d, isPercent(fmt) ? formatMetric(Math.abs(d) * 100, 'bp') : formatMetric(Math.abs(d), fmt)) };

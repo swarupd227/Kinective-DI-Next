@@ -181,6 +181,11 @@ describe.skipIf(!up)('more modules against the warehouse', () => {
       const table = r.blocks.find((b) => b.title === 'Net worth ratio, last 5 quarters') as { data: { rows: { quarter: string }[] } } | undefined;
       expect(table?.data.rows.map((x) => x.quarter)).toEqual(['Q3 2025', 'Q4 2025', 'Q1 2026', 'Q2 2026', 'Q3 2026']);
       expect(validateBlock(r.blocks[0]!).ok).toBe(true);
+      // The change in the sentence is what a reader gets from the table's own figures.
+      const rows = (table!.data.rows as unknown as { ratio: number; assets: string }[]);
+      expect(r.texts[0]).toContain(`(up ${Math.round((rows.at(-1)!.ratio - rows[0]!.ratio) * 100)} bp in all)`);
+      expect(rows.at(-1)!.assets).toMatch(/^\$1,\d{3}\.\dM$/);
+      expect(r.texts[0]).toMatch(/net worth of \$\d{3}\.\dM on \$1\.\d{2}B of total assets/);
     });
 
     it('lists what moved, and never files', async () => {

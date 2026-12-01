@@ -218,8 +218,7 @@ export class CallReportService {
     }
     return [...by].flatMap(([end, v]) => {
       const [netWorth, assets, ratio] = [v.get('997'), v.get('NW0010'), v.get('998')];
-      // "exact" is for changes between quarters, so a change agrees with the governed metric's.
-      return netWorth !== undefined && assets && ratio !== undefined ? [{ end, label: quarterLabel(end), netWorth, assets, ratio, exact: (netWorth / assets) * 100 }] : [];
+      return netWorth !== undefined && assets && ratio !== undefined ? [{ end, label: quarterLabel(end), netWorth, assets, ratio }] : [];
     });
   }
 
