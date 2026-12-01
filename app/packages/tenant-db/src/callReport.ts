@@ -3,6 +3,7 @@
 // call report ties to Home, the reports and the agents. The general ledger behind it maps each GL
 // account to its 5300 line; three accounts are left unmapped, which is the filing's one blocking edit.
 // Ratios are typical of a $1.9B federal credit union; nothing here is any real institution's data.
+import { netWorthRatio, TIE_LINES, tiedNetWorth } from './capitalTie.ts';
 import type { GeneratedTenant } from './generate.ts';
 import { NCUA_5300, NCUA_5300_EDITION } from './ncua5300.ts';
 
@@ -320,6 +321,17 @@ export function generateCallReport(t: GeneratedTenant) {
   };
 
   const quarters = CR_QUARTERS.map((q, i) => build(q, i));
+  // Earlier quarters' net worth follows from the earnings since.
+  const tied = tiedNetWorth(quarters.map((x, i) => ({ end: CR_QUARTERS[i]!.end, netWorth: x.values.get('997')!, incomeYtd: x.values.get('661A')! })));
+  quarters.forEach((x, i) => {
+    const delta = tied[i]! - x.values.get('997')!;
+    for (const [code, sign] of TIE_LINES) x.values.set(code, (x.values.get(code) ?? 0) + sign * delta);
+    for (const g of x.gl) {
+      const sign = TIE_LINES.find(([code]) => code === g.line)?.[1];
+      if (sign) g.amount += sign * delta;
+    }
+    x.values.set('998', netWorthRatio(tied[i]!, x.values.get('NW0010')!));
+  });
 
   // GL numbers follow the chart's ranges: assets 1, liabilities and shares 2, equity 3, income 4, expense 5.
   const range = (line: string) => {

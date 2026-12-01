@@ -177,7 +177,7 @@ describe.skipIf(!up)('more modules against the warehouse', () => {
 
     it('shows how the ratio got there over every quarter on file', async () => {
       const { r } = await run(cr, turn('Show our net worth ratio by quarter', 'thr_r12'));
-      expect(r.texts[0]).toMatch(/It has risen every quarter since Q3 2025, from 10\.\d{2}% to 10\.\d{2}% at Q3 2026 \(up \d+ bp in all\)\./);
+      expect(r.texts[0]).toMatch(/It has risen(?: every quarter| or held steady every quarter) since Q3 2025, from 10\.\d{2}% to 10\.\d{2}% at Q3 2026 \(up \d+ bp in all\)\./);
       const table = r.blocks.find((b) => b.title === 'Net worth ratio, last 5 quarters') as { data: { rows: { quarter: string }[] } } | undefined;
       expect(table?.data.rows.map((x) => x.quarter)).toEqual(['Q3 2025', 'Q4 2025', 'Q1 2026', 'Q2 2026', 'Q3 2026']);
       expect(validateBlock(r.blocks[0]!).ok).toBe(true);

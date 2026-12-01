@@ -312,7 +312,7 @@ export function overQuarters(history: { label: string; ratio: number }[]) {
   const last = history.at(-1);
   if (!first || !last || history.length < 3) return '';
   const steps = history.slice(1).map((h, i) => Math.round((h.ratio - history[i]!.ratio) * 100));
-  const way = steps.every((s) => s > 0) ? 'risen every quarter' : steps.every((s) => s < 0) ? 'fallen every quarter' : 'moved';
+  const way = steps.every((s) => s > 0) ? 'risen every quarter' : steps.every((s) => s < 0) ? 'fallen every quarter' : steps.every((s) => s >= 0) ? 'risen or held steady every quarter' : steps.every((s) => s <= 0) ? 'fallen or held steady every quarter' : 'moved';
   const bp = Math.round((last.ratio - first.ratio) * 100);
   return ` It has ${way} since ${first.label}, from ${first.ratio.toFixed(2)}% to ${last.ratio.toFixed(2)}% at ${last.label} (${bp === 0 ? 'no change' : `${bp > 0 ? 'up' : 'down'} ${Math.abs(bp)} bp`} in all).`;
 }
@@ -752,6 +752,7 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
           const history = await cr.capitalHistory();
           return {
             text: `The net worth ratio is **${c.ratio.toFixed(2)}%** at ${q.label}${moved !== null ? `, ${moved >= 0 ? 'up' : 'down'} ${Math.abs(moved)} bp from ${q.priorLabel}` : ''}: net worth of ${balance(c.netWorth)} on ${balance(c.assets)} of total assets. That is **${c.classification}** (7% or more under 12 CFR 702.102).${c.complex ? ` With assets over $500 million the credit union is complex, and ${c.cculr ? `it has elected the CCULR, which needs a net worth ratio of 9% or more, so ${c.ratio >= 9 ? 'it qualifies' : 'it falls short'}` : 'it files the risk-based capital ratio'}.` : ''}${overQuarters(history)}`,
+            ...(ctx.modules.includes('networth') ? { suggestions: ['What moved our net worth ratio?', 'How can we improve our net worth ratio?'] } : {}),
             ...(history.length > 2 ? { blocks: [moduleTable(spec, `Net worth ratio, last ${history.length} quarters`, ctx.runId, 'callreport.capital_history', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ratio', headerName: 'Net worth ratio', type: 'percent' }, { field: 'netWorth', headerName: 'Net worth', type: 'currency' }, { field: 'assets', headerName: 'Total assets', type: 'text' }], history.map((h) => ({ quarter: h.label, ratio: h.ratio, netWorth: h.netWorth, assets: millions(h.assets) })))] } : {}),
           };
         },

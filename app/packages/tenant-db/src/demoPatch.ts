@@ -16,7 +16,10 @@
 //                    reasons past applications were withdrawn [Assumption: DI would receive these feeds]
 //   referrals-fresh  open referrals months past due move to the last two weeks, so nobody's day reads as
 //                    neglected; recorded by date, so running the patch on a later day freshens them again
+//   capital-ties     earlier quarters' net worth on the 5300 follows from the net income since, so a change
+//                    in the ratio can be traced to earnings and asset growth; the filing quarter is unchanged
 import mysql from 'mysql2/promise';
+import { netWorthRatio, TIE_LINES, tiedNetWorth } from './capitalTie.ts';
 import { ADMIN_DB_URL, dbSsl } from './db.ts';
 import { TENANTS } from './generate.ts';
 
@@ -24,6 +27,33 @@ type Conn = mysql.Connection;
 const q = async <T>(c: Conn, sql: string, params: unknown[] = []) => (await c.query(sql, params))[0] as T[];
 const day = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v ?? '')).slice(0, 10);
 const has = (c: Conn, table: string) => q(c, `SELECT 1 FROM \`${table}\` LIMIT 1`).then(() => true, () => false);
+
+/** Net worth for the quarters before the filing one, worked back from the 5300's own net income. */
+async function capitalTies(c: Conn) {
+  // The date comes as text: as a Date it would shift a day east of Greenwich and match no row.
+  const found = await q<{ q: string; code: string; amount: unknown }>(c, "SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, code, amount FROM cr_value WHERE code IN ('997', '661A', 'NW0010') ORDER BY quarter_end");
+  const ends = [...new Set(found.map((r) => r.q))];
+  const value = (end: string, code: string) => Number(found.find((r) => r.q === end && r.code === code)?.amount);
+  const quarters = ends.map((end) => ({ end, netWorth: value(end, '997'), incomeYtd: value(end, '661A') }));
+  if (quarters.length < 2 || quarters.some((x) => !Number.isFinite(x.netWorth) || !Number.isFinite(x.incomeYtd))) return 'no quarters to tie';
+  const tied = tiedNetWorth(quarters);
+  let changed = 0;
+  for (const [i, x] of quarters.entries()) {
+    const delta = Math.round((tied[i]! - x.netWorth) * 100) / 100;
+    if (!delta) continue;
+    for (const [code, sign] of TIE_LINES) await c.query('UPDATE cr_value SET amount = amount + ? WHERE quarter_end = ? AND code = ?', [sign * delta, x.end, code]);
+    await c.query("UPDATE cr_value SET amount = ? WHERE quarter_end = ? AND code = '998'", [netWorthRatio(tied[i]!, value(x.end, 'NW0010')), x.end]);
+    // The ledger and the check that quote the quarter before the filing one follow it.
+    if (i === quarters.length - 2) {
+      for (const [code, sign] of TIE_LINES) await c.query('UPDATE cr_gl_account SET prior_balance = prior_balance + ? WHERE line_code = ?', [sign * delta, code]);
+      const now = netWorthRatio(tied.at(-1)!, value(quarters.at(-1)!.end, 'NW0010'));
+      const label = `Q${Math.ceil(Number(x.end.slice(5, 7)) / 3)} ${x.end.slice(0, 4)}`;
+      await c.query("UPDATE cr_check SET detail = ? WHERE name = 'Net worth ratio moved less than 50 basis points'", [`${now.toFixed(2)}%, against ${netWorthRatio(tied[i]!, value(x.end, 'NW0010')).toFixed(2)}% at ${label}.`]);
+    }
+    changed += 1;
+  }
+  return `net worth tied to net income in ${changed} earlier quarters`;
+}
 
 async function once(c: Conn, id: string, step: () => Promise<string>) {
   const [done] = await q<{ n: number }>(c, 'SELECT COUNT(*) AS n FROM meta_patch WHERE patch_id = ?', [id]);
@@ -350,6 +380,7 @@ for (const t of TENANTS) {
     if (await has(c, 'esp_com_items')) await once(c, 'e3-leavers', () => leavers(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (await has(c, 'esp_com_items')) await once(c, `referrals-fresh-${ago(0)}`, () => referralsFresh(c));
     if (cu) {
+      if (await has(c, 'cr_value')) await once(c, 'capital-ties', () => capitalTies(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-recent', () => sofiaRecent(c));
       if (await has(c, 'col_outreach')) await once(c, 'f4-collections', () => collections(c));

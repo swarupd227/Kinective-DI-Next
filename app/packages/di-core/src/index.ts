@@ -99,3 +99,4 @@ export { SURVIVAL_FEATURES, SURVIVAL_LABELS, SurvivalModelService, fitCox, outlo
 export { ActivityService } from './activity.ts';
 export { AiBudgetStore, AiConnectionStore, ANTHROPIC_KEY, settingsKeyFrom, type AiConnectionStatus } from './aiSettings.ts';
 export { StuckService, OUTCOMES, DRAFT_NOTICE_FROM, NOTICE_DAYS, UNFUNDED_AFTER, counterOptions, monthlyPayment, shortDay, type StuckApp, type StuckDetail, type StuckOutcome, type StuckReason, type StuckWho, type CounterOption, type CreditPolicy, type Card, type Evidence, type PullThrough } from './stuck.ts';
+export { NetWorthService, NET_WORTH_FLOORS, OPTION_SIZES, ratioBridge, recentPace, projectNetWorth, holdingGrowthPct, assetRoom, capitalOptions, quarterAfter, type CapitalQuarter, type CapitalOption, type RateCut, type QuarterFlows, type Projected, type OptionKey } from './netWorth.ts';

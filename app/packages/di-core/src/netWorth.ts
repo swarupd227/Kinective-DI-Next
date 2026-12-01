@@ -1,0 +1,216 @@
+// A credit union's net worth ratio, taken apart and looked ahead: what moved it (earnings against
+// asset growth), what earned the net worth and what grew the assets, where it is heading, and what each
+// of a few standard moves would be worth. Every figure comes from the filed 5300s and the board's own
+// plan; the projections and options are DI's estimates, and the board or ALCO decides.
+import type { Pool } from '@dinext/tenant-db';
+
+const rows = async <T>(pool: Pool, sql: string, params: unknown[] = []) => (await pool.query(sql, params))[0] as T[];
+const round = (n: number, places = 0) => Math.round(n * 10 ** places) / 10 ** places;
+
+/** NCUA's lines under prompt corrective action: well capitalized, and the complex credit union leverage ratio. */
+export const NET_WORTH_FLOORS = { wellCapitalized: 7, cculr: 9 };
+/** The size of each move the options are worked from. DI's assumptions, stated wherever they are used. */
+export const OPTION_SIZES = { fewerLossesPct: 15, lessExpensePct: 2, slowerGrowthPoints: 1 };
+
+/** What a quarter earned, from the year-to-date lines. Null for the first quarter on file unless it starts a year. */
+export interface QuarterFlows {
+  interestIncome: number;
+  interestCost: number;
+  netInterest: number;
+  creditLoss: number;
+  otherIncome: number;
+  expense: number;
+  netIncome: number;
+  chargeOffs: number;
+}
+
+export interface CapitalQuarter {
+  end: string;
+  label: string;
+  netWorth: number;
+  assets: number;
+  /** As filed on line 998, to two places. */
+  ratio: number;
+  loans: number;
+  investments: number;
+  cash: number;
+  shares: number;
+  borrowings: number;
+  flows: QuarterFlows | null;
+}
+
+const FLOW_LINES: Record<Exclude<keyof QuarterFlows, 'chargeOffs'>, string> = { interestIncome: '115', interestCost: '350', netInterest: 'IS0010', creditLoss: 'IS0017', otherIncome: '117', expense: '671', netIncome: '661A' };
+const CODES = ['997', '998', 'NW0010', '025B', 'AS0013', 'AS0009', '018', '860C', '550', '551', ...Object.values(FLOW_LINES)];
+const label = (end: string) => `Q${Math.ceil(Number(end.slice(5, 7)) / 3)} ${end.slice(0, 4)}`;
+
+/** The label of the quarter `n` quarters after a quarter end. */
+export function quarterAfter(end: string, n: number) {
+  const months = Number(end.slice(0, 4)) * 12 + Number(end.slice(5, 7)) - 1 + n * 3;
+  return `Q${Math.floor((months % 12) / 3) + 1} ${Math.floor(months / 12)}`;
+}
+
+/**
+ * What moved the ratio between two quarters, in basis points. Net worth growth is measured against the
+ * later assets; asset growth takes the rest, so the two always add to the change the ratios show.
+ */
+export function ratioBridge(before: Pick<CapitalQuarter, 'netWorth' | 'assets' | 'ratio'>, after: Pick<CapitalQuarter, 'netWorth' | 'assets' | 'ratio'>) {
+  const change = round((after.ratio - before.ratio) * 100);
+  const fromNetWorth = round(((after.netWorth - before.netWorth) / after.assets) * 10_000);
+  return { change, fromNetWorth, fromAssets: change - fromNetWorth, netWorthGrowthPct: round((after.netWorth / before.netWorth - 1) * 100, 2), assetGrowthPct: round((after.assets / before.assets - 1) * 100, 2) };
+}
+
+/** The return on assets and asset growth of the latest year on file: the pace a projection starts from. */
+export function recentPace(q: CapitalQuarter[]) {
+  const year = q.slice(-4).filter((x) => x.flows);
+  const span = q.slice(-5);
+  if (!year.length || span.length < 2) return null;
+  const average = span.reduce((s, x) => s + x.assets, 0) / span.length;
+  const roaPct = (year.reduce((s, x) => s + x.flows!.netIncome, 0) / year.length) * 4 / average * 100;
+  const quarters = span.length - 1;
+  const growthPct = ((span.at(-1)!.assets / span[0]!.assets) ** (4 / quarters) - 1) * 100;
+  return { roaPct: round(roaPct, 2), growthPct: round(growthPct, 1), quarters };
+}
+
+export interface Projected {
+  label: string;
+  netWorth: number;
+  assets: number;
+  ratio: number;
+}
+
+/** Net worth keeps what the assets earn; assets grow at the annual rate. Quarter by quarter. */
+export function projectNetWorth(from: Pick<CapitalQuarter, 'end' | 'netWorth' | 'assets'>, pace: { roaPct: number; growthPct: number }, quarters = 4): Projected[] {
+  const out: Projected[] = [];
+  let netWorth = from.netWorth;
+  let assets = from.assets;
+  for (let n = 1; n <= quarters; n += 1) {
+    const next = from.assets * (1 + pace.growthPct / 100) ** (n / 4);
+    netWorth += (pace.roaPct / 100 / 4) * ((assets + next) / 2);
+    assets = next;
+    out.push({ label: quarterAfter(from.end, n), netWorth, assets, ratio: round((netWorth / assets) * 100, 2) });
+  }
+  return out;
+}
+
+/** The annual asset growth at which the ratio ends a year where it started. */
+export function holdingGrowthPct(from: Pick<CapitalQuarter, 'end' | 'netWorth' | 'assets'>, roaPct: number) {
+  const now = from.netWorth / from.assets;
+  let low = -50;
+  let high = 100;
+  for (let i = 0; i < 60; i += 1) {
+    const mid = (low + high) / 2;
+    const end = projectNetWorth(from, { roaPct, growthPct: mid }).at(-1)!;
+    if (end.netWorth / end.assets > now) low = mid;
+    else high = mid;
+  }
+  return round(low, 1);
+}
+
+/** How much total assets could grow, net worth unchanged, before the ratio fell below a floor. */
+export const assetRoom = (from: Pick<CapitalQuarter, 'netWorth' | 'assets'>, floorPct: number) => from.netWorth / (floorPct / 100) - from.assets;
+
+export type OptionKey = 'rates' | 'borrowings' | 'losses' | 'expense' | 'growth';
+
+export interface CapitalOption {
+  key: OptionKey;
+  /** What would be done, as it reads after "Net worth: ". */
+  name: string;
+  /** The dollars it moves: income kept in a year, or assets no longer held. */
+  dollars: number;
+  unit: 'a year' | 'off the balance sheet';
+  /** Change to the ratio a year ahead, in basis points. */
+  bp: number;
+  basis: string;
+  cost: string;
+}
+
+/** The deposit rate cut the beta analysis puts first, when there is one. */
+export interface RateCut {
+  category: string;
+  cutBp: number;
+  niiGain: number;
+  breakEvenPct: number;
+}
+
+/** Standard moves, each measured against the year-ahead ratio at the recent pace; largest effect first. */
+export function capitalOptions(q: CapitalQuarter[], rate: RateCut | null): CapitalOption[] {
+  const now = q.at(-1);
+  const pace = recentPace(q);
+  if (!now || !pace) return [];
+  const ahead = projectNetWorth(now, pace).at(-1)!;
+  const base = ahead.netWorth / ahead.assets;
+  const kept = (income: number) => round(((ahead.netWorth + income) / ahead.assets - base) * 10_000);
+  const smaller = (assets: number) => round((ahead.netWorth / (ahead.assets - assets) - base) * 10_000);
+  const year = q.slice(-4).filter((x) => x.flows);
+  const annual = (k: 'chargeOffs' | 'expense') => (year.reduce((s, x) => s + x.flows![k], 0) / Math.max(1, year.length)) * 4;
+  const losses = (annual('chargeOffs') * OPTION_SIZES.fewerLossesPct) / 100;
+  const expense = (annual('expense') * OPTION_SIZES.lessExpensePct) / 100;
+  const slower = (now.assets * OPTION_SIZES.slowerGrowthPoints) / 100;
+  const out: CapitalOption[] = [];
+  if (rate && rate.niiGain > 0) out.push({ key: 'rates', name: `lower ${rate.category.toLowerCase()} rates ${rate.cutBp} bp`, unit: 'a year', dollars: rate.niiGain, bp: kept(rate.niiGain), basis: `Our deposit beta says ${rate.category.toLowerCase()} pays above where it would now.`, cost: `Stops paying if more than ${rate.breakEvenPct}% of those balances leave.` });
+  const repay = Math.min(now.borrowings, now.cash);
+  if (repay > 0) out.push({ key: 'borrowings', name: 'repay borrowings from cash', unit: 'off the balance sheet', dollars: repay, bp: smaller(repay), basis: 'Fewer assets for the same net worth.', cost: 'Less cash on hand: check liquidity first.' });
+  if (losses > 0) out.push({ key: 'losses', name: `cut loan losses ${OPTION_SIZES.fewerLossesPct}%`, unit: 'a year', dollars: losses, bp: kept(losses), basis: `${OPTION_SIZES.fewerLossesPct}% off the last year’s net charge-offs, by working late loans sooner.`, cost: 'Collections time; results take quarters.' });
+  if (expense > 0) out.push({ key: 'expense', name: `trim operating expense ${OPTION_SIZES.lessExpensePct}%`, unit: 'a year', dollars: expense, bp: kept(expense), basis: `${OPTION_SIZES.lessExpensePct}% off the last year’s operating expense.`, cost: 'Choosing what to stop.' });
+  out.push({ key: 'growth', name: `slow asset growth ${OPTION_SIZES.slowerGrowthPoints} point`, unit: 'off the balance sheet', dollars: slower, bp: smaller(slower), basis: 'For example, ending a deposit rate special sooner.', cost: 'Less funding for new loans.' });
+  return out.sort((a, b) => b.bp - a.bp);
+}
+
+export class NetWorthService {
+  constructor(private readonly pool: Pool) {}
+
+  /** Whether at least two quarters of a 5300 are on file. */
+  async loaded() {
+    return rows<{ n: number }>(this.pool, "SELECT COUNT(*) AS n FROM cr_value WHERE code = '997'").then((r) => Number(r[0]?.n) > 1, () => false);
+  }
+
+  /** Every quarter on file, oldest first. */
+  async quarters(): Promise<CapitalQuarter[]> {
+    // The date comes as text, so no time zone moves it.
+    const found = await rows<{ q: string; code: string; amount: unknown }>(this.pool, "SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, code, amount FROM cr_value WHERE code IN (?) ORDER BY quarter_end", [CODES]);
+    const by = new Map<string, Map<string, number>>();
+    for (const r of found) {
+      if (!by.has(r.q)) by.set(r.q, new Map());
+      if (r.amount !== null) by.get(r.q)!.set(r.code, Number(r.amount));
+    }
+    const ends = [...by.keys()];
+    return ends.flatMap((end, i) => {
+      const v = by.get(end)!;
+      const get = (code: string) => v.get(code) ?? 0;
+      if (!v.has('997') || !v.has('NW0010') || !v.has('998')) return [];
+      // Year to date starts again each January; a later quarter needs the one before it to be on file.
+      const sameYear = i > 0 && ends[i - 1]!.slice(0, 4) === end.slice(0, 4);
+      const before = sameYear ? by.get(ends[i - 1]!)! : null;
+      const starts = end.slice(5, 7) === '03';
+      const own = (code: string) => get(code) - (before?.get(code) ?? 0);
+      const flows = before || starts ? { ...(Object.fromEntries(Object.entries(FLOW_LINES).map(([k, code]) => [k, own(code)])) as Omit<QuarterFlows, 'chargeOffs'>), chargeOffs: own('550') - own('551') } : null;
+      return [{ end, label: label(end), netWorth: get('997'), assets: get('NW0010'), ratio: get('998'), loans: get('025B'), investments: get('AS0013'), cash: get('AS0009'), shares: get('018'), borrowings: get('860C'), flows }];
+    });
+  }
+
+  /** The board's plan and the peer median for the ratio, where loaded. */
+  async benchmarks() {
+    const found = await rows<{ kind: string; value: unknown; source: string }>(this.pool, "SELECT kind, value, source FROM fin_benchmark WHERE metric = 'net_worth_ratio'").catch(() => []);
+    const of = (kind: string) => {
+      const b = found.find((x) => x.kind === kind);
+      return b ? { value: Number(b.value), source: b.source } : null;
+    };
+    return { plan: of('plan'), peer: of('peer') };
+  }
+
+  /** Shares at two month ends, by product and by branch: what grew the funding. */
+  async shareGrowth(from: string, to: string) {
+    const by = async (column: string, join: string) =>
+      (await rows<{ name: string; was: unknown; now: unknown }>(this.pool, `SELECT ${column} AS name, SUM(CASE WHEN h.month_end = ? THEN h.balance ELSE 0 END) AS was, SUM(CASE WHEN h.month_end = ? THEN h.balance ELSE 0 END) AS now FROM hist_deposit_month h ${join} WHERE h.month_end IN (?, ?) GROUP BY ${column}`, [from, to, from, to]).catch(() => []))
+        .map((r) => ({ name: r.name, was: Number(r.was), now: Number(r.now) }))
+        .filter((r) => r.was || r.now)
+        .sort((a, b) => b.now - b.was - (a.now - a.was));
+    return { products: await by('h.deposit_category', ''), branches: await by('l.name', 'JOIN cdm_location l ON l.int_id = h.branch_id') };
+  }
+
+  /** What has been put in hand about net worth through DI, newest first. */
+  async actions() {
+    const found = await rows<{ title: string; owner_name: string; due: unknown; status: string; created_by: string }>(this.pool, "SELECT title, owner_name, DATE_FORMAT(due, '%Y-%m-%d') AS due, status, created_by FROM tsk_task WHERE title LIKE 'Net worth:%' ORDER BY task_id DESC LIMIT 20").catch(() => []);
+    return found.map((t) => ({ title: t.title, owner: t.owner_name, due: (t.due as string | null) ?? null, status: t.status, by: t.created_by }));
+  }
+}
