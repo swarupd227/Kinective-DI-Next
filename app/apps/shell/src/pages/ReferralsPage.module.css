@@ -64,16 +64,27 @@
   cursor: default;
 }
 
+/* Stage, priority and holder in fixed columns, so every row's controls line up down the list. */
 .inline {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   flex-shrink: 0;
+  grid-template-columns: 10rem 6rem 10rem;
+  align-items: center;
   gap: var(--space-2);
 }
 
+.inlineName {
+  overflow: hidden;
+  padding: 0 var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--type-caption-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .inline select {
+  min-width: 0;
   min-height: var(--density-control-height);
-  max-width: 12rem;
   padding: 0 var(--space-2);
   border: 1px solid var(--color-border-input);
   border-radius: var(--radius-sm);
@@ -90,14 +101,8 @@
 
   .inline {
     flex: 1 1 100%;
-    flex-wrap: nowrap;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     min-width: 0;
-  }
-
-  .inline select {
-    flex: 1 1 0;
-    min-width: 0;
-    max-width: none;
   }
 }
 
@@ -127,6 +132,7 @@
   display: grid;
   flex-shrink: 0;
   justify-items: end;
+  text-align: right;
 }
 
 .stage {
@@ -185,10 +191,11 @@
   background: var(--color-bg-hover);
 }
 
+/* Each stage is at least wide enough for its longest word, and the bar takes a second line rather
+   than cutting a name short (“New Referra”). */
 .stages {
   display: grid;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-auto-flow: column;
+  grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
   gap: var(--space-1);
   padding: 0;
   margin: 0;
@@ -196,7 +203,9 @@
 }
 
 .stageStep {
-  padding: var(--space-2) var(--space-3);
+  display: grid;
+  place-items: center;
+  padding: var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--color-bg-subtle);
   color: var(--color-text-muted);
@@ -226,6 +235,17 @@
 
 .facts dd {
   margin: 0;
+}
+
+.noteBlock {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.noteLabel {
+  color: var(--color-text-muted);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-line);
 }
 
 .note {
@@ -304,6 +324,17 @@
 
 .history li {
   display: grid;
+}
+
+/* Beside the list, the open referral stays in view while the list scrolls, and scrolls on its own
+   when it is taller than the screen. */
+@media (width >= 1024px) {
+  .withDetail .detail {
+    position: sticky;
+    top: var(--space-4);
+    max-height: calc(100dvh - 9rem);
+    overflow-y: auto;
+  }
 }
 
 @media (width < 1024px) {

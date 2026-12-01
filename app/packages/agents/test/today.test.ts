@@ -35,8 +35,10 @@ describe('asking for the day', () => {
 
   it('puts the overdue referral first, and says how late it is', () => {
     const item = (over: Partial<InboxItem>) => ({ comId: 1, name: 'Nora Chen', typeLabel: 'Retention follow-up', overdue: true, dueAt: new Date(Date.now() - 2.5 * 86_400_000).toISOString(), priority: 'High', assignee: { employeeId: 4, name: 'Sofia Ruiz' }, ...over }) as InboxItem;
-    expect(referralTake([item({}), item({ comId: 2, name: 'Grace Okafor', priority: 'Normal', dueAt: new Date().toISOString() })], true)).toEqual({ headline: 'Nora Chen’s retention follow-up comes first: overdue by 3 days. 2 are overdue in all.', action: { label: 'Prepare me for the meeting', ask: 'Prepare me for my meeting with Nora Chen' } });
-    expect(referralTake([item({})], false).headline).toContain('with Sofia Ruiz');
+    expect(referralTake([item({}), item({ comId: 2, name: 'Grace Okafor', priority: 'Normal', dueAt: new Date().toISOString() })], true)).toEqual({ headline: 'Work Nora Chen’s retention follow-up first: High priority and overdue by 3 days.', action: { label: 'Prepare me for the meeting', ask: 'Prepare me for my meeting with Nora Chen' } });
+    expect(referralTake([item({})], false).headline).toBe('Work Nora Chen’s retention follow-up first: High priority and overdue by 3 days. Sofia Ruiz has it.');
+    // At normal priority, the first is the one most overdue, and the sentence says so.
+    expect(referralTake([item({ priority: 'Normal' }), item({ comId: 2, name: 'Grace Okafor', priority: 'Normal', dueAt: new Date().toISOString() })], true).headline).toBe('Work Nora Chen’s retention follow-up first: overdue by 3 days, the longest.');
     expect(referralTake([], true).action).toBeUndefined();
   });
 });

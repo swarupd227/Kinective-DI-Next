@@ -237,9 +237,12 @@ export function referralTake(items: InboxItem[], own: boolean, now = Date.now())
   const late = items.filter((i) => i.overdue).sort((a, b) => referralWeight(b, now) - referralWeight(a, now));
   const top = late[0];
   if (!top) return { headline: items.length ? 'Nothing is overdue. Oldest work is first.' : 'Nothing is waiting.' };
-  const who = own || !top.assignee ? '' : ` with ${top.assignee.name}`;
-  const more = late.length > 1 ? ` ${late.length} are overdue in all.` : '';
-  return { headline: `${top.name}’s ${lower(top.typeLabel)}${who} comes first: overdue by ${days(overdueDays(top, now))}.${more}`, action: own ? { label: 'Prepare me for the meeting', ask: `Prepare me for my meeting with ${top.name}${top.last4 ? `, ending ${top.last4}` : ''}` } : { label: 'Show what’s overdue', ask: 'Show my team’s overdue referrals' } };
+  // Say why it is first, since the list beside it runs oldest first: a raised priority outranks a few
+  // more days late. The count is on the page already, so it isn't repeated here.
+  const late1 = days(overdueDays(top, now));
+  const why = top.priority === 'Urgent' || top.priority === 'High' ? `${top.priority} priority and overdue by ${late1}` : late.length > 1 ? `overdue by ${late1}, the longest` : `overdue by ${late1}`;
+  const who = own || !top.assignee ? '' : ` ${top.assignee.name} has it.`;
+  return { headline: `Work ${top.name}’s ${lower(top.typeLabel)} first: ${why}.${who}`, action: own ? { label: 'Prepare me for the meeting', ask: `Prepare me for my meeting with ${top.name}${top.last4 ? `, ending ${top.last4}` : ''}` } : { label: 'Show what’s overdue', ask: 'Show my team’s overdue referrals' } };
 }
 
 export interface TodayOutcome {

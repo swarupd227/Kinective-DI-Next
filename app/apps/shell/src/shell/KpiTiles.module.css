@@ -133,3 +133,30 @@
   line-height: var(--type-caption-line);
   font-weight: var(--weight-medium);
 }
+
+/* Three figures on a phone share one row, rather than two and a lone third with a gap beside it. */
+@media (width < 480px) {
+  .three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+
+  .three .tile {
+    padding-right: var(--space-2);
+    padding-left: var(--space-4);
+  }
+
+  .three .actionable {
+    padding: 0;
+  }
+
+  .three .act {
+    padding-right: var(--space-2);
+    padding-left: var(--space-4);
+  }
+
+  /* A third of a phone is too narrow for the words: the sparkle alone marks the tile as a question. */
+  .three .askWord {
+    display: none;
+  }
+}

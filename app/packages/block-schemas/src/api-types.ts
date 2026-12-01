@@ -182,7 +182,8 @@ export interface ReferralDetail extends ReferralSummary {
 export interface ReferralsIndex {
   take: DiTake;
   items: ReferralSummary[];
-  counts: { mine: number; team: number; overdue: number };
+  /** Sent: what this person sent, open or closed, so the Sent tab carries its count like the others. */
+  counts: { mine: number; team: number; overdue: number; sent?: number };
   /** False for leads and others who look after a team, whose view starts there. */
   hasOwnQueue: boolean;
   /** For editing in the list: the open stages, in order, and who works each queue. */

@@ -26,7 +26,7 @@ export function KpiTiles({ tiles, label = 'Key figures' }: { tiles: KpiTile[]; l
     void startThread(ask).then((id) => navigate(`/c/${id}`), () => setBusy(false));
   };
   return (
-    <ul className={styles.tiles} aria-label={label}>
+    <ul className={clsx(styles.tiles, tiles.length === 3 && styles.three)} aria-label={label}>
       {tiles.map((t, i) => {
         const tone = t.tone === 'danger' ? styles.danger : t.tone === 'warning' ? styles.warning : styles[`c${i % 4}`];
         const body = (
@@ -42,7 +42,7 @@ export function KpiTiles({ tiles, label = 'Key figures' }: { tiles: KpiTile[]; l
               <button type="button" className={styles.act} disabled={busy} onClick={() => act(t.ask!)} title={t.ask}>
                 {body}
                 <span className={styles.askHint}>
-                  <Sparkles size={12} aria-hidden /> Ask DI
+                  <Sparkles size={12} aria-hidden /> <span className={styles.askWord}>Ask DI</span>
                 </span>
               </button>
             ) : (

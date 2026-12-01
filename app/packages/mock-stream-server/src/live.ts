@@ -799,11 +799,11 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
       if (!wf || !s.apps.includes('referrals')) return null;
       const who = { userId: s.user.id, employeeId: PERSONAS[persona].employeeId };
       const ctx = { purviewBranches: PERSONAS[persona].purview, lap: lapAccess(persona) };
-      const [items, mine, team] = await Promise.all([wf.referrals.inbox(box, who, ctx), wf.referrals.inbox('mine', who, ctx), wf.referrals.inbox('team', who, ctx)]);
+      const [items, mine, team, sent] = await Promise.all([wf.referrals.inbox(box, who, ctx), wf.referrals.inbox('mine', who, ctx), wf.referrals.inbox('team', who, ctx), wf.referrals.inbox('sent', who, ctx)]);
       const own = worksOwnQueue(persona);
       // Mine and Team can be edited in the list; Sent is read-only (being the sender lets you read, not work).
       const edit = box === 'sent' ? undefined : { stages: (await wf.referrals.stages()).filter((st) => !CLOSED_STAGES.includes(st)), priorities: REFERRAL_PRIORITIES, teams: await wf.referrals.teams(items.map((i) => i.queueName)) };
-      return { take: referralTake(own ? mine : team, own), items: items.map((i) => referralView(i, wf.relationship ?? null)), counts: { mine: mine.length, team: team.length, overdue: (own ? mine : team).filter((i) => i.overdue).length }, hasOwnQueue: own, ...(edit ? { edit } : {}) };
+      return { take: referralTake(own ? mine : team, own), items: items.map((i) => referralView(i, wf.relationship ?? null)), counts: { mine: mine.length, team: team.length, overdue: (own ? mine : team).filter((i) => i.overdue).length, sent: sent.length }, hasOwnQueue: own, ...(edit ? { edit } : {}) };
     },
 
     async overdueReferrals(persona) {

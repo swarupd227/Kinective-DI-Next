@@ -21,8 +21,20 @@ type Box = 'mine' | 'team' | 'sent';
 const STAGES: ReferralStageName[] = ['New Referral', 'Active', 'Sold', 'Not Interested', 'Done'];
 const CLOSED = ['Sold', 'Not Interested', 'Done'];
 const age = (days: number) => (days === 0 ? 'Today' : days === 1 ? '1 day old' : `${days} days old`);
-const when = (iso: string) => new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(iso));
-const due = (iso: string) => new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(iso));
+const DAY = 86_400_000;
+const plural = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
+/** How late it is, counted the way DI's read counts it, so the row and the sentence above agree. */
+const lateBy = (dueAt: string) => Math.max(1, Math.ceil((Date.now() - Date.parse(dueAt)) / DAY));
+/** What a row says under its stage: how late, when it's due, or how old. */
+const timing = (r: ReferralSummary) => {
+  if (r.overdue) return `${plural(lateBy(r.dueAt))} overdue`;
+  if (!isOpen(r.stage)) return age(r.ageDays);
+  const left = Math.ceil((Date.parse(r.dueAt) - Date.now()) / DAY);
+  return left <= 0 ? 'Due today' : left === 1 ? 'Due tomorrow' : `Due in ${plural(left)}`;
+};
+// US dates for everyone (“Nov 21”), whatever the browser's own language.
+const when = (iso: string) => new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(iso));
+const due = (iso: string) => new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'short' }).format(new Date(iso));
 // Sold, Not Interested and Done close an item; any other stage, such as one the workflow adds, is open.
 const isOpen = (stage: ReferralStageName) => !CLOSED.includes(stage);
 
@@ -46,7 +58,7 @@ export function ReferralsPage() {
     <div className={page.page}>
       <header className={page.header}>
         <h1 className={page.title}>Referrals</h1>
-        <p className={page.lede}>{data ? (data.counts.overdue ? `${data.counts.overdue} overdue. Oldest first, so nothing waits too long.` : 'Oldest first, so nothing waits too long.') : `Work on your ${terms.person}s’ referrals, or ask DI what’s on your plate.`}</p>
+        <p className={page.lede}>{data ? (data.counts.overdue ? 'Overdue first, then oldest, so nothing waits too long.' : 'Oldest first, so nothing waits too long.') : `Work on your ${terms.person}s’ referrals, or ask DI what’s on your plate.`}</p>
         <SegmentedControl
           label="Referrals view"
           value={active}
@@ -57,7 +69,7 @@ export function ReferralsPage() {
           options={[
             ...(q.data?.hasOwnQueue === false ? [] : [{ value: 'mine' as const, label: `Mine${data ? ` (${data.counts.mine})` : ''}`, icon: <Inbox size={14} aria-hidden /> }]),
             { value: 'team' as const, label: `Team${data ? ` (${data.counts.team})` : ''}`, icon: <Users size={14} aria-hidden /> },
-            { value: 'sent' as const, label: 'Sent', icon: <Send size={14} aria-hidden /> },
+            { value: 'sent' as const, label: `Sent${data?.counts.sent !== undefined ? ` (${data.counts.sent >= 100 ? '100+' : data.counts.sent})` : ''}`, icon: <Send size={14} aria-hidden /> },
           ]}
         />
       </header>
@@ -76,7 +88,8 @@ export function ReferralsPage() {
           tiles={[
             ...(q.data?.hasOwnQueue === false ? [] : [{ label: 'Waiting for you', value: String(data.counts.mine) }]),
             { label: 'Open for the team', value: String(data.counts.team) },
-            { label: 'Overdue', value: String(data.counts.overdue), tone: data.counts.overdue ? ('danger' as const) : ('neutral' as const), ask: data.counts.overdue ? q.data?.take.action?.ask : undefined },
+            // No question on this tile: DI's read above already offers the same one as its button.
+            { label: 'Overdue', value: String(data.counts.overdue), tone: data.counts.overdue ? ('danger' as const) : ('neutral' as const) },
             { label: 'Oldest open', value: data.items.length ? age(Math.max(...data.items.map((r) => r.ageDays))).replace(' old', '') : '—' },
           ]}
         />
@@ -132,15 +145,16 @@ function Row({ item, showAssignee, selected, onOpen, edit, compact }: { item: Re
           </span>
         </span>
         <span className={styles.rowSide}>
+          {/* How late it is leads; the stage stays in view under it unless the select beside shows it. */}
           {item.overdue ? (
             <span className={styles.overdue}>
               <CircleAlert size={12} aria-hidden />
-              Overdue
+              {timing(item)}
             </span>
           ) : (
             !inline && <span className={styles.stage}>{item.stage}</span>
           )}
-          <span className={styles.rowSub}>{age(item.ageDays)}</span>
+          {item.overdue ? !inline && <span className={styles.rowSub}>{item.stage}</span> : <span className={styles.rowSub}>{timing(item)}</span>}
         </span>
       </button>
       {inline && (
@@ -159,6 +173,8 @@ function Row({ item, showAssignee, selected, onOpen, edit, compact }: { item: Re
               </option>
             ))}
           </select>
+          {/* Every row keeps the same three columns: with no one to pass it to, the holder shows as text. */}
+          {team.length === 0 && <span className={styles.inlineName}>{item.assignee?.name ?? 'Not claimed'}</span>}
           {team.length > 0 && (
             <select aria-label={`Assignee of ${label}`} value={item.assignee?.employeeId ?? ''} disabled={act.isPending} onChange={(e) => act.mutate({ kind: 'assign', employeeId: Number(e.target.value) })}>
               {!item.assignee && <option value="">Not claimed</option>}
@@ -237,7 +253,7 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
             {r.name}
           </h2>
           <p className={styles.rowSub}>
-            {r.typeLabel} · #{r.comId} · …{r.last4}
+            {r.typeLabel} · Referral #{r.comId} · {r.last4 === 'new' ? 'New prospect' : `${terms.person[0]!.toUpperCase()}${terms.person.slice(1)} ending ${r.last4}`}
           </p>
         </div>
         <button type="button" className={styles.close} aria-label="Close referral" onClick={onClose}>
@@ -278,7 +294,13 @@ function Detail({ id, onClose }: { id: number; onClose: () => void }) {
           Lending staff work this follow-up and its note.{r.assignee ? ` Ask ${r.assignee.name} if the ${terms.person} needs an update.` : ''}
         </p>
       ) : (
-        r.notes && <p className={styles.note}>{r.notes}</p>
+        // Labelled as the note it is, so it doesn't read as the referral's status.
+        r.notes && (
+          <div className={styles.noteBlock}>
+            <p className={styles.noteLabel}>Last note</p>
+            <p className={styles.note}>{r.notes}</p>
+          </div>
+        )
       )}
 
       <div className={styles.actions}>
