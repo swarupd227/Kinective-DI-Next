@@ -294,7 +294,7 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
       },
       {
         name: 'stk_counteroffer',
-        description: 'The loan as asked against the options that fit credit policy: a smaller amount, or a larger loan that pays off a dearer card, with payment, debt-to-income and interest saved. The underwriter decides.',
+        description: 'The loan as asked against the options that fit credit policy: a smaller amount, or a larger loan that pays off a higher-rate card, with payment, debt-to-income and interest saved. The underwriter decides.',
         input: z.object({ application_id: idArg }).strict(),
         run: async (a: { application_id: number }, ctx) => {
           const d = await need(a.application_id, ctx);
