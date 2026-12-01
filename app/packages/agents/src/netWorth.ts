@@ -176,7 +176,8 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
         chartType: 'line',
         dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'filed', displayName: 'Filed' }, ...paths.map((p, i) => ({ name: keys[i]!, displayName: p.name }))], source: [...filed, ...ahead] },
         series: [{ name: 'Filed', encode: { x: 'x', y: 'filed' } }, ...paths.map((p, i) => ({ name: p.name, encode: { x: 'x', y: keys[i]! } }))],
-        axes: { y: [{ title: 'Net worth ratio', unit: 'percent' }] },
+        // No axis title: the card's own title says it, and on a phone it ran into the legend.
+        axes: { y: [{ unit: 'percent' }] },
         legend: paths.length > 0,
         ...(plan !== undefined ? { markLines: [{ value: plan, label: `Plan ${p2(plan)}` }] } : {}),
       },
