@@ -2,9 +2,11 @@
 // segments, the largest delinquent loans and losses. The ratio itself, its trend and "where does it
 // come from" stay with Analytics; this agent answers the collections and credit-risk questions.
 import { z } from 'zod';
+import type { Block, ChartBlock } from '@dinext/block-schemas';
 import { CoreError, DQ_BUCKETS, type CollectionsService, type DelinquencyService, type OperationsService } from '@dinext/di-core';
 import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import type { MemberLink } from './records.ts';
+import { newBlockId } from './answer.ts';
 
 const NO_ACCESS = 'Delinquency detail isn’t part of your DI access.';
 const guard = (ctx: ModuleContext) => {
@@ -25,6 +27,22 @@ const toCategory = (t: string) => {
 
 /** Charge-offs loan by loan rather than the ratio: which loans, by type, the largest, and recoveries. */
 const CHARGE_OFF_DETAIL = /\brecover(y|ies|ed)\b|\b(which|what) loans (were |did we |have we |got )?charged? ?off\b|\bloans? (we )?charged off\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (this year|year to date|ytd)\b|\bcharge-?off (detail|list)\b|\bcharge-?offs? and recoveries\b/i;
+
+/** Questions about the net charge-off ratio itself: code answers them word for word, so nothing is added that DI doesn't hold. */
+export const LOSS_RATIO =
+  /^(?![\s\S]*\b(?:how likely|odds|chances?|probability|likelihood|forecast|predict\w*|simulat\w*|monte|stress\w*|net worth|capital|provision|earnings|net income|roa|scorecard|board report|dashboard|briefing|lineage|come from|define|definition|calculated|by branch|which branch\w*)\b)[\s\S]*?(?:\bnet charge-?offs?\b|\bcharge-?off (?:ratio|rate)\b|\bnco\b|\bdelinquen\w*\b[\s\S]*\bcharge-?offs?\b|\bcharge-?offs?\b[\s\S]*\bdelinquen\w*\b)/i;
+const SIDE_BY_SIDE = /delinquen[\s\S]*charge-?off|charge-?off[\s\S]*delinquen|\bmonthly\b|\bby month\b|\bmonth by month\b/i;
+const BY_TYPE = /\bby (?:loan )?(?:type|category|product|portfolio)s?\b|\b(?:each|per) (?:loan )?(?:type|category|product|portfolio)\b/i;
+const MOVEMENT = /\btrend\w*\b|\bquarters?\b(?![\s\S]*\bplan\b)|\bhistory\b|\bover (?:time|the)\b|\bwhy\b|\bchang\w*|\bmoved?\b|\bdr(?:ove|ives?|iving)\b|\brisen?\b|\brose\b|\b(?:go(?:ne|ing)?|went|come) (?:up|down)\b|\bincreas\w*|\bdecreas\w*|\bfell\b|\bfalling\b/i;
+
+const quarterName = (end: string) => `Q${Math.ceil(Number(end.slice(5, 7)) / 3)} ${end.slice(0, 4)}`;
+const bp = (n: number) => `${n > 0.0005 ? '+' : n < -0.0005 ? '−' : ''}${Math.abs(Math.round(n * 100))} bp`;
+const money = (n: number) => (n < 0 ? `−${m(-n)}` : m(n));
+/** Where a ratio stands against a figure, in words, at the two places both are shown to. */
+const against = (actual: number, ref: number) => {
+  const gap = Math.round(actual * 100) - Math.round(ref * 100);
+  return gap === 0 ? 'level with' : `${Math.abs(gap)} bp ${gap < 0 ? 'below' : 'above'}`;
+};
 
 /** What the delinquency agent can act with: the collections team's queue, the staff directory, members' records. */
 export interface DelinquencyActions {
@@ -60,11 +78,39 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
   });
   /** The branch's manager, to ask for a plan. */
   const managerOf = async (branch: string) => (acts.people ? (await acts.people.users(`Manager ${branch}`)).find((u) => u.userClass === 'Manager' && u.branch === branch && u.status === 'Active') ?? null : null);
+  const lossSources: ModuleSpec['sources'] = [
+    { kind: 'table', label: 'Call Report values', ref: 'table:cr_value' },
+    { kind: 'table', label: 'Charge-offs and recoveries', ref: 'table:cdm_loan_chargeoff' },
+    { kind: 'table', label: 'Loan history (month-end)', ref: 'table:hist_loan_month' },
+  ];
+  /** The ratio at each quarter filed, with the plan and peer median drawn across it. */
+  const quarterChart = (ctx: ModuleContext, trend: { quarterEnd: string; ratio: number }[], bench: { plan: { value: number } | null; peer: { value: number } | null }): Block => {
+    const block: ChartBlock = {
+      id: newBlockId('cht'),
+      type: 'chart',
+      version: '2.0.0',
+      title: 'Net charge-off ratio by quarter',
+      subtitle: 'Year to date at each quarter end, annualized',
+      provenance: { agent: spec.agent, runId: ctx.runId, operations: ['dq.loss_quarters'], sources: lossSources },
+      freshness: { kind: 'nightly_build', asOf: `${trend.at(-1)!.quarterEnd}T00:00:00Z` },
+      a11y: { summary: `Line chart of the net charge-off ratio: ${trend.map((x) => `${quarterName(x.quarterEnd)} ${p2(x.ratio)}`).join(', ')}.` },
+      data: {
+        chartType: 'line',
+        dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'y', displayName: 'Net charge-off ratio' }], source: trend.map((x) => [quarterName(x.quarterEnd), Math.round(x.ratio * 100) / 100]) },
+        series: [{ name: 'Net charge-off ratio', encode: { x: 'x', y: 'y' } }],
+        axes: { y: [{ unit: 'percent' }] },
+        legend: false,
+        markLines: [...(bench.plan ? [{ value: bench.plan.value, label: `Plan ${p2(bench.plan.value)}` }] : []), ...(bench.peer ? [{ value: bench.peer.value, label: `Peers ${p2(bench.peer.value)}` }] : [])],
+      },
+    };
+    return block;
+  };
   const spec: ModuleSpec = {
     id: 'delinquency',
     prefix: 'dq',
     agent: 'Delinquency',
     request: new RegExp(`${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}`, 'i'),
+    exact: LOSS_RATIO,
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Delinquency history (month-end)', ref: 'table:hist_loan_dq_month' }],
     prompt: ({ tenant, user, title }) => `You are the Delinquency agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) manages credit quality. Buckets are the 5300's: Current, 30–59, 60–89, 90–179, 180–359 and 360+ days; 60+ is reportable delinquency. Roll rates are the share of last month's balance in a status that moved to each status this month.
@@ -77,7 +123,10 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
 - "Who makes our subprime loans?", "near-prime delinquency by officer": dq_by_originator with band.
 - "Is Eastgate's 60+ delinquency new loans or older ones?", "underwriting or collections?": dq_new_vs_older, optionally a branch and category.
 - "Assign the 60+ loans at Eastgate to collections", "assign loan 1234 to collections": dq_assign. It hands them to the collections team's queue, for approval; nobody is contacted by DI.
-- "What's our net charge-off ratio?", "allowance coverage?", "what's our NPL ratio?": dq_losses.
+- "What's our net charge-off ratio?", "against plan and peers?", "allowance coverage?", "what's our NPL ratio?": dq_losses.
+- "Net charge-off trend", "why did the ratio change?", "which loan types moved it?": dq_loss_trend.
+- "Net charge-off ratio by loan type": dq_loss_types.
+- "Does delinquency lead charge-offs?", "delinquency and charge-offs by month": dq_loss_monthly.
 - "Show charge-offs and recoveries by loan type", "which loans were charged off this year?", "largest charge-offs": dq_chargeoffs, optionally one category.
 - Apart from dq_assign you only read. Working a loan is the collector's action: you never contact a borrower or change a loan.`,
     plan: (text) => {
@@ -95,6 +144,11 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
         const ids = [...text.matchAll(/\bloans? #?(\d{3,})\b/gi)].map((x) => Number(x[1]));
         const days = /\b(30|60|90|180|360)\s*\+|\b(30|60|90|180|360) days/.exec(t);
         return { tool: 'dq_assign', args: { ...(ids.length ? { loan_ids: ids } : {}), min_days: days ? Number(days[1] ?? days[2]) : 60, ...(category ? { category } : {}), ...(branch ? { branch } : {}) } };
+      }
+      if (LOSS_RATIO.test(text)) {
+        if (SIDE_BY_SIDE.test(t)) return { tool: 'dq_loss_monthly', args: {} };
+        if (BY_TYPE.test(t) && /ratio|rate\b/.test(t)) return { tool: 'dq_loss_types', args: {} };
+        if (MOVEMENT.test(t)) return { tool: 'dq_loss_trend', args: {} };
       }
       if (CHARGE_OFF_DETAIL.test(t)) return { tool: 'dq_chargeoffs', args: category ? { category } : {} };
       if (/charge-?off|allowance|coverage|\bnco\b|loss|\bnpl\b|non-?performing/.test(t)) return { tool: 'dq_losses', args: {} };
@@ -363,15 +417,145 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       },
       {
         name: 'dq_losses',
-        description: 'Net charge-offs year to date and the annualized net charge-off ratio, the allowance for credit losses and its coverage of problem loans; for a bank, the nonperforming loans ratio (nonaccrual plus 90+ days past due) too. From the latest 5300 or FFIEC Call Report.',
+        description: 'Net charge-offs year to date and the annualized net charge-off ratio against this year’s plan and the peer median, the allowance for credit losses and its coverage of problem loans; for a bank, the nonperforming loans ratio (nonaccrual plus 90+ days past due) too. From the latest 5300 or FFIEC Call Report.',
         input: z.object({}).strict(),
         run: async (_: unknown, ctx) => {
           guard(ctx);
           const l = await dq.losses();
           if (!l) return { text: 'Charge-offs and the allowance come from the Call Report, which isn’t loaded for this institution.' };
+          const bench = await dq.lossBenchmarks();
+          const trend = await dq.lossTrend();
           // A bank reads its nonperforming loans (RC-N nonaccrual plus 90+ days past due); a credit union, 60+ delinquency.
           const npl = l.bank && l.nplRatio !== null ? ` Nonperforming loans are **${m(l.nonperforming ?? 0)}**, an NPL ratio of **${p2(l.nplRatio)}** of loans.` : '';
-          return { text: `Net charge-offs are **${m(l.netChargeOffs)}** year to date, an annualized **${p2(l.ncoRatio)}** of average loans (${m(l.averageLoans)}, the mean of this quarter’s and last year-end’s).${npl} The allowance is ${m(l.allowance)}, ${p2(l.allowanceToLoans)} of loans${l.coverage !== null ? `, covering ${l.bank ? 'nonperforming loans' : '60+ delinquency'} **${l.coverage.toFixed(2)} times**` : ''}.` };
+          const peerNote = bench.peer && /illustrative/i.test(bench.peer.source) ? ' (an illustrative figure)' : '';
+          const compared = [
+            ...(bench.plan ? [`**${against(l.ncoRatio, bench.plan.value)}** the ${p2(bench.plan.value)} plan`] : []),
+            ...(bench.peer ? [`**${against(l.ncoRatio, bench.peer.value)}** the ${p2(bench.peer.value)} peer median${peerNote}`] : []),
+          ];
+          const versus = compared.length ? ` That is ${compared.join(' and ')}.` : '';
+          const whole = ownBranch(ctx) || ctx.purviewBranches ? ' These are the whole institution’s figures, as filed.' : '';
+          return {
+            text: `Net charge-offs are **${m(l.netChargeOffs)}** year to date, an annualized **${p2(l.ncoRatio)}** of average loans (${m(l.averageLoans)}, the mean of this quarter’s and last year-end’s).${versus}${npl} The allowance is ${m(l.allowance)}, ${p2(l.allowanceToLoans)} of loans${l.coverage !== null ? `, covering ${l.bank ? 'nonperforming loans' : '60+ delinquency'} **${l.coverage.toFixed(2)} times**` : ''}.${whole}`,
+            blocks: [
+              ...(compared.length
+                ? [moduleTable(spec, `Net charge-off ratio at ${quarterName(l.quarterEnd)}`, ctx.runId, 'dq.losses', [{ field: 'measure', headerName: 'Measure', type: 'text' }, { field: 'ratio', headerName: 'Ratio', type: 'text' }, { field: 'source', headerName: 'From', type: 'text' }], [
+                    { measure: 'Actual, annualized', ratio: p2(l.ncoRatio), source: `${l.bank ? 'FFIEC Call Report' : '5300'}, year to date` },
+                    ...(bench.plan ? [{ measure: 'Plan', ratio: p2(bench.plan.value), source: bench.plan.source }] : []),
+                    ...(bench.peer ? [{ measure: 'Peer median', ratio: p2(bench.peer.value), source: bench.peer.source.replace(/^Peer median:\s*/, '') }] : []),
+                  ])]
+                : []),
+              ...(trend.length > 1 ? [quarterChart(ctx, trend, bench)] : []),
+            ],
+            sources: lossSources,
+            suggestions: ['Why did our net charge-off ratio change?', 'Net charge-off ratio by loan type', 'How likely are net charge-offs to exceed plan?'],
+          };
+        },
+      },
+      {
+        name: 'dq_loss_trend',
+        description: 'The net charge-off ratio quarter by quarter for every quarter on file, against plan and peers, and which loan types moved it against the same period a year earlier.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const trend = await dq.lossTrend();
+          if (!trend.length) return { text: 'Charge-offs come from the Call Report, which isn’t loaded for this institution.' };
+          const bench = await dq.lossBenchmarks();
+          const by = await dq.lossByCategory(scope(ctx));
+          const last = trend.at(-1)!;
+          // The same quarter a year earlier, so a year to date is set against a year to date.
+          const yearAgo = trend.find((x) => x.quarterEnd === `${Number(last.quarterEnd.slice(0, 4)) - 1}${last.quarterEnd.slice(4)}`) ?? null;
+          const moved = yearAgo
+            ? `The net charge-off ratio is **${p2(last.ratio)}** at ${quarterName(last.quarterEnd)}, against **${p2(yearAgo.ratio)}** a year earlier (${bp(last.ratio - yearAgo.ratio)}).`
+            : `The net charge-off ratio is **${p2(last.ratio)}** at ${quarterName(last.quarterEnd)}.`;
+          const low = trend.reduce((x, y) => (y.ratio < x.ratio ? y : x));
+          const high = trend.reduce((x, y) => (y.ratio > x.ratio ? y : x));
+          const range = trend.length > 1 ? ` Over the ${trend.length} quarters on file it has run from ${p2(low.ratio)} to ${p2(high.ratio)}.` : '';
+          const changes = (by?.categories ?? []).filter((c) => c.change !== null && Math.round(c.change * 100) !== 0).sort((x, y) => Math.abs(y.change!) - Math.abs(x.change!));
+          const own = ctx.purviewBranches ? ` The loan types are ${ownBranch(ctx) ? `${ownBranch(ctx)}’s` : 'your branches’'} own; the ratio above is the institution’s.` : '';
+          const cause = changes.length
+            ? ` By loan type, ${changes.slice(0, 3).map((c) => `**${inWords(c.category)}** ${c.change! > 0 ? 'added' : 'took off'} ${Math.abs(Math.round(c.change! * 100))} bp`).join(', ')}.${own} That is where the change sits, not why borrowers stopped paying.`
+            : by?.priorTo
+              ? ' No loan type moved it by a basis point.'
+              : '';
+          return {
+            text: `${moved}${range}${cause}`,
+            blocks: [
+              ...(trend.length > 1 ? [quarterChart(ctx, trend, bench)] : []),
+              moduleTable(spec, 'Net charge-offs by quarter', ctx.runId, 'dq.loss_trend', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'net', headerName: 'Net, year to date', type: 'currency' }, { field: 'loans', headerName: 'Average loans', type: 'currency' }, { field: 'ratio', headerName: 'Ratio, annualized', type: 'text' }], trend.map((x) => ({ quarter: quarterName(x.quarterEnd), net: Math.round(x.netYtd), loans: Math.round(x.averageLoans), ratio: p2(x.ratio) }))),
+              ...(by?.priorTo
+                ? [moduleTable(spec, `What moved it, ${quarterName(by.priorTo)} to ${quarterName(by.to)}`, ctx.runId, 'dq.loss_trend.category', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'before', headerName: `Net, ${quarterName(by.priorTo)} YTD`, type: 'currency' }, { field: 'now', headerName: `Net, ${quarterName(by.to)} YTD`, type: 'currency' }, { field: 'change', headerName: 'Effect on the ratio', type: 'text' }], [
+                    ...[...by.categories].sort((x, y) => Math.abs(y.change ?? 0) - Math.abs(x.change ?? 0)).map((c) => ({ category: c.category, before: Math.round(c.priorNet ?? 0), now: Math.round(c.net), change: c.change === null ? '—' : bp(c.change) })),
+                    { category: 'All loans', before: Math.round(by.total.priorNet ?? 0), now: Math.round(by.total.net), change: by.total.priorRatio === null ? '—' : bp(by.total.ratio - by.total.priorRatio) },
+                  ])]
+                : []),
+            ],
+            sources: lossSources,
+            suggestions: ['Net charge-off ratio by loan type', 'Which loans were charged off this year?', 'Show delinquency 60+ and net charge-offs by month'],
+          };
+        },
+      },
+      {
+        name: 'dq_loss_types',
+        description: 'The net charge-off ratio of each loan type: its net losses against its own average balance, year to date and annualized, beside the same period a year earlier.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const by = await dq.lossByCategory(scope(ctx));
+          if (!by) return { text: 'Charge-offs loan by loan aren’t loaded for this institution.' };
+          const highest = [...by.categories].sort((x, y) => y.ratio - x.ratio)[0]!;
+          const largest = by.categories[0]!;
+          const own = ownBranch(ctx);
+          return {
+            text: `${own ? `At ${own}, year` : 'Year'} to date at ${quarterName(by.to)}, **${inWords(highest.category)}** loans lose the most for their size, **${p2(highest.ratio)}** annualized, against ${p2(by.total.ratio)} for all loans.${largest.category !== highest.category ? ` The most dollars are in **${inWords(largest.category)}**, ${money(largest.net)} net, ${p2(largest.ratio)}.` : ` They are also the most dollars, ${money(largest.net)} net.`}`,
+            blocks: [
+              moduleTable(spec, `Net charge-off ratio by loan type, ${quarterName(by.to)} year to date`, ctx.runId, 'dq.loss_types', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'ratio', headerName: 'Ratio, annualized', type: 'text' }, ...(by.priorTo ? [{ field: 'before', headerName: `Same, ${quarterName(by.priorTo)}`, type: 'text' as const }] : []), { field: 'net', headerName: 'Net charged off', type: 'currency' }, { field: 'average', headerName: 'Average balance', type: 'currency' }], [
+                ...[...by.categories].sort((x, y) => y.ratio - x.ratio).map((c) => ({ category: c.category, ratio: p2(c.ratio), before: c.priorRatio === null ? '—' : p2(c.priorRatio), net: Math.round(c.net), average: Math.round(c.average) })),
+                { category: 'All loans', ratio: p2(by.total.ratio), before: by.total.priorRatio === null ? '—' : p2(by.total.priorRatio), net: Math.round(by.total.net), average: Math.round(by.total.average) },
+              ]),
+            ],
+            sources: lossSources,
+            suggestions: ['Why did our net charge-off ratio change?', 'Which loans were charged off this year?'],
+          };
+        },
+      },
+      {
+        name: 'dq_loss_monthly',
+        description: '60+ delinquency and net charge-offs month by month over the loan history (two years), side by side. It states no lag: the history is too short to measure one.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const months = await dq.lossMonthly(scope(ctx));
+          if (!months || months.length < 6) return { text: 'There isn’t enough monthly loan history to set delinquency beside charge-offs.' };
+          const avg = (xs: typeof months, k: 'ratio60' | 'lossRatio') => xs.reduce((s, x) => s + x[k], 0) / xs.length;
+          const recent = months.slice(-6);
+          const first = months.slice(0, 6);
+          const own = ownBranch(ctx);
+          const block: ChartBlock = {
+            id: newBlockId('cht'),
+            type: 'chart',
+            version: '2.0.0',
+            title: '60+ delinquency and net charge-offs by month',
+            subtitle: 'Net charge-offs are each month’s, annualized; single months swing',
+            provenance: { agent: spec.agent, runId: ctx.runId, operations: ['dq.loss_monthly'], sources: lossSources },
+            freshness: { kind: 'nightly_build', asOf: `${months.at(-1)!.month}T00:00:00Z` },
+            a11y: { summary: `Line chart of 60+ delinquency and annualized net charge-offs by month from ${months[0]!.label} to ${months.at(-1)!.label}.` },
+            data: {
+              chartType: 'line',
+              dataset: { dimensions: [{ name: 'x', displayName: 'Month', type: 'ordinal' }, { name: 'dq', displayName: '60+ delinquency' }, { name: 'nco', displayName: 'Net charge-offs' }], source: months.map((x) => [x.label, Math.round(x.ratio60 * 100) / 100, Math.round(x.lossRatio * 100) / 100]) },
+              series: [{ name: '60+ delinquency', encode: { x: 'x', y: 'dq' } }, { name: 'Net charge-offs, annualized', encode: { x: 'x', y: 'nco' } }],
+              axes: { y: [{ unit: 'percent' }] },
+              legend: true,
+            },
+          };
+          return {
+            text: `${own ? `At ${own}: ` : ''}Over the ${months.length} months to ${months.at(-1)!.label}, 60+ delinquency averaged **${p2(avg(recent, 'ratio60'))}** in the last six months against ${p2(avg(first, 'ratio60'))} in the first six, and net charge-offs, annualized, **${p2(avg(recent, 'lossRatio'))}** against ${p2(avg(first, 'lossRatio'))}. Charge-offs usually trail delinquency by some months, but **DI doesn’t state a lag for this institution**: ${months.length} months is too short to measure one.`,
+            blocks: [
+              block,
+              moduleTable(spec, 'By month, latest first', ctx.runId, 'dq.loss_monthly', [{ field: 'month', headerName: 'Month', type: 'text' }, { field: 'dq', headerName: '60+ delinquency', type: 'text' }, { field: 'net', headerName: 'Net charged off', type: 'currency' }, { field: 'nco', headerName: 'Annualized', type: 'text' }], [...months].reverse().map((x) => ({ month: x.label, dq: p2(x.ratio60), net: Math.round(x.net), nco: p2(x.lossRatio) }))),
+            ],
+            sources: lossSources,
+            suggestions: ['What are our roll rates?', 'Why did our net charge-off ratio change?'],
+          };
         },
       },
     ],

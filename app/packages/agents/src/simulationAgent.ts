@@ -9,7 +9,7 @@ import { newBlockId } from './answer.ts';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 export const SIMULATION_REQUEST =
-  /\bmonte[- ]?carlo\b|\bsimulat(?:e|ed|es|ion|ions|ing)\b|\b(?:range|distribution|spread) of (?:outcomes|results|capital|earnings|losses|possible)\b|\btail risk\b|\bworst (?:5|five|1|one) ?(?:%|percent)|\bworst (?:simulated )?paths\b|\b(?:what are the odds|how likely|chances?|probability|likelihood|odds)\b[^.?!]*\b(?:budget|targets?|(?:hit|meet|make|miss)(?:ing)? (?:the |our )?plan)\b|\b(?:budget|plan) at risk\b|\b(?:what are the odds|how likely|what(?:'s| is) the (?:chance|probability|likelihood)|chances?|probability|likelihood|odds)\b[^.?!]*\b(?:capital|leverage|net worth|breach|minimum|fall below|drop below|losses?|net income|earnings|nii|net interest income|lose money|loss year)\b/i;
+  /\bmonte[- ]?carlo\b|\bsimulat(?:e|ed|es|ion|ions|ing)\b|\b(?:range|distribution|spread) of (?:outcomes|results|capital|earnings|losses|possible)\b|\btail risk\b|\bworst (?:5|five|1|one) ?(?:%|percent)|\bworst (?:simulated )?paths\b|\b(?:what are the odds|how likely|chances?|probability|likelihood|odds)\b[^.?!]*\b(?:budget|targets?|(?:hit|meet|make|miss)(?:ing)? (?:the |our )?plan)\b|\b(?:budget|plan) at risk\b|\b(?:what are the odds|how likely|what(?:'s| is) the (?:chance|probability|likelihood)|chances?|probability|likelihood|odds)\b[^.?!]*\b(?:capital|leverage|net worth|breach|minimum|fall below|drop below|losses?|net income|earnings|nii|net interest income|lose money|loss year|charge-?offs?)\b/i;
 
 const p = (v: number, d = 1) => `${v.toFixed(d)}%`;
 const chance = (v: number) => (v === 0 ? 'none of the paths' : v < 0.1 ? 'under 0.1%' : v < 1 ? `${v.toFixed(1)}%` : `${v.toFixed(0)}%`);
@@ -71,9 +71,11 @@ export function simulationModule(svc: MonteCarloService): ModuleSpec {
 - "What do the worst paths have in common?", "what drives the tail?": sim_tail.
 - "What's the chance we hit the budget?", "which targets are at risk?", "Monte Carlo on the budget": sim_budget.
 - "What does the simulation assume?": sim_assumptions.
+- "How likely are net charge-offs to exceed plan?": sim_budget with focus net_charge_off_ratio.
 - Every answer already says these are chances under DI's illustrative assumptions, not a forecast. Don't say it again.`,
     plan: (t) => {
       if (/\bassum/i.test(t)) return { tool: 'sim_assumptions', args: {} };
+      if (/charge-?off|\bnco\b/i.test(t)) return { tool: 'sim_budget', args: { focus: 'net_charge_off_ratio' } };
       if (/\bbudget\b|\btargets?\b|\b(?:hit|meet|make|miss)(?:ing)? (?:the |our )?plan\b|\bplan at risk\b/i.test(t)) return { tool: 'sim_budget', args: {} };
       if (/\bworst\b|\btail\b|\bin common\b|\bdrives?\b|\bwhat goes wrong\b/i.test(t)) return { tool: 'sim_tail', args: {} };
       if (/\bnii\b|\bnet interest\b|\bearnings\b|\bnet income\b|\bincome\b|\blose money\b|\bloss year\b|\bprofit/i.test(t) && !/\bcapital\b|\bleverage\b|\bnet worth\b/i.test(t)) return { tool: 'sim_earnings', args: {} };
@@ -153,9 +155,9 @@ export function simulationModule(svc: MonteCarloService): ModuleSpec {
       },
       {
         name: 'sim_budget',
-        description: 'Monte Carlo on the budget: the next four quarters in thousands of random economies, read as the budget’s measures (ROA, NIM, efficiency, net charge-offs, the capital ratio, loan and deposit growth), against the latest budget’s targets. The range of each, the chance of meeting each target and all of them, and what moves ROA most.',
-        input: z.object({}).strict(),
-        run: async (_: unknown, ctx) => {
+        description: 'Monte Carlo on the budget: the next four quarters in thousands of random economies, read as the budget’s measures (ROA, NIM, efficiency, net charge-offs, the capital ratio, loan and deposit growth), against the latest budget’s targets. The range of each, the chance of meeting each target and all of them, and what moves ROA most. focus net_charge_off_ratio leads with the chance net charge-offs exceed their target.',
+        input: z.object({ focus: z.enum(['net_charge_off_ratio']).optional() }).strict(),
+        run: async (args: { focus?: 'net_charge_off_ratio' }, ctx) => {
           needBudget(ctx);
           const b = await budget();
           if (!b.year) return { text: 'There’s no budget in DI yet, so there are no targets to test. Ask the Budget agent to draft one.' };
@@ -164,8 +166,13 @@ export function simulationModule(svc: MonteCarloService): ModuleSpec {
           const risky = [...withTargets].sort((x, y) => x.chanceMeets! - y.chanceMeets!);
           const roa = b.measures.find((m) => m.key === 'return_on_assets')!;
           const top = b.drivers.slice(0, 2);
+          const nco = args.focus ? b.measures.find((m) => m.key === args.focus && m.target !== null && m.chanceMeets !== null) : undefined;
+          // Asked about one measure, the answer is that measure; the table below still shows them all.
+          const focused = nco
+            ? `Over the next four quarters, net charge-offs run **above the ${b.year} target of ${p(nco.target!, 2)} in ${chance(100 - nco.chanceMeets!)}** of ${b.paths.toLocaleString('en-US')} simulated economies${100 - nco.chanceMeets! === 0 ? '' : ' paths'}. The typical path is ${p(nco.p50, 2)}, and the worst 5% are ${p(nco.p95, 2)} or higher. These are chances under DI’s illustrative assumptions, not a forecast.`
+            : null;
           return {
-            text: `Over the next four quarters, in ${b.paths.toLocaleString('en-US')} simulated economies, ${roa.target !== null ? `ROA meets the ${b.year} target of ${p(roa.target, 2)} in **${chance(roa.chanceMeets!)}** of paths` : 'ROA'} (typical ${p(roa.p50, 2)}, worst 5% ${p(roa.p5, 2)} or lower). The targets most at risk: ${risky.slice(0, 3).map((m) => `**${m.label.toLowerCase()}** (${chance(m.chanceMeets!)} chance of meeting ${fmt(m, m.target!)}; typical ${fmt(m, m.p50)})`).join(', ')}. ${b.chanceAll !== null ? `The chance of meeting every target at once is ${chance(b.chanceAll)}.` : ''} ${top.length ? `What moves ROA most across the paths: ${top.map((d) => d.label.toLowerCase()).join(' and ')}.` : ''} Loan and deposit growth are centred on the last 12 months’ trend (${b.trend.loans !== null ? p(b.trend.loans, 1) : '—'} and ${b.trend.deposits !== null ? p(b.trend.deposits, 1) : '—'}), not on the plan. These are chances under DI’s illustrative assumptions, not a forecast.`,
+            text: focused ?? `Over the next four quarters, in ${b.paths.toLocaleString('en-US')} simulated economies, ${roa.target !== null ? `ROA meets the ${b.year} target of ${p(roa.target, 2)} in **${chance(roa.chanceMeets!)}** of paths` : 'ROA'} (typical ${p(roa.p50, 2)}, worst 5% ${p(roa.p5, 2)} or lower). The targets most at risk: ${risky.slice(0, 3).map((m) => `**${m.label.toLowerCase()}** (${chance(m.chanceMeets!)} chance of meeting ${fmt(m, m.target!)}; typical ${fmt(m, m.p50)})`).join(', ')}. ${b.chanceAll !== null ? `The chance of meeting every target at once is ${chance(b.chanceAll)}.` : ''} ${top.length ? `What moves ROA most across the paths: ${top.map((d) => d.label.toLowerCase()).join(' and ')}.` : ''} Loan and deposit growth are centred on the last 12 months’ trend (${b.trend.loans !== null ? p(b.trend.loans, 1) : '—'} and ${b.trend.deposits !== null ? p(b.trend.deposits, 1) : '—'}), not on the plan. These are chances under DI’s illustrative assumptions, not a forecast.`,
             blocks: [
               moduleTable(spec, `The ${b.year} budget across ${b.paths.toLocaleString('en-US')} simulated paths`, ctx.runId, 'sim.budget', [text('measure', 'Measure'), text('target', 'Target'), text('p5', 'Worst 5%'), text('p50', 'Typical'), text('p95', 'Best 5%'), text('meets', 'Chance of meeting it')], b.measures.map((m) => {
                 const worst = m.better === 'up' ? m.p5 : m.p95;

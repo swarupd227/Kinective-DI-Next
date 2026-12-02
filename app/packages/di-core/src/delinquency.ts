@@ -311,9 +311,9 @@ export class DelinquencyService {
     return { from, to, byCategory, total, largest, reported, since: { count: Number(since?.n ?? 0), amount: Number(since?.amt ?? 0) } };
   }
 
-  /** Net charge-offs and the allowance, from the latest 5300 when there is one. */
-  async losses() {
-    const cr = await rows<{ code: string; amount: number; q: unknown }>(this.pool, `SELECT code, amount, quarter_end AS q FROM cr_value WHERE quarter_end = (SELECT MAX(quarter_end) FROM cr_value) AND code IN ('550','551','025B','AS0048','041B','RIAD4635','RIAD4605','RCON2122','RCON3123','RCON1403','RCON1407')`).catch(() => []);
+  /** Net charge-offs and the allowance, from the latest 5300 when there is one, or from an earlier quarter's. */
+  async losses(asOf?: string) {
+    const cr = await rows<{ code: string; amount: number; q: unknown }>(this.pool, `SELECT code, amount, quarter_end AS q FROM cr_value WHERE quarter_end = ${asOf ? '?' : '(SELECT MAX(quarter_end) FROM cr_value)'} AND code IN ('550','551','025B','AS0048','041B','RIAD4635','RIAD4605','RCON2122','RCON3123','RCON1403','RCON1407')`, asOf ? [asOf] : []).catch(() => []);
     if (!cr.length) return null;
     const v = (c: string) => Number(cr.find((x) => x.code === c)?.amount ?? 0);
     const quarterEnd = day(cr[0]!.q);
@@ -325,13 +325,111 @@ export class DelinquencyService {
       const averageLoans = (loans + (Number(ye?.n ?? 0) || loans)) / 2;
       const net = v('RIAD4635') - v('RIAD4605');
       const nonperforming = v('RCON1403') + v('RCON1407');
-      return { bank: true, netChargeOffs: net, averageLoans, ncoRatio: ((net * (12 / months)) / averageLoans) * 100, allowance: v('RCON3123'), allowanceToLoans: (v('RCON3123') / loans) * 100, coverage: nonperforming ? v('RCON3123') / nonperforming : null, nonperforming, nplRatio: loans ? (nonperforming / loans) * 100 : null };
+      return { bank: true, quarterEnd, netChargeOffs: net, averageLoans, ncoRatio: ((net * (12 / months)) / averageLoans) * 100, allowance: v('RCON3123'), allowanceToLoans: (v('RCON3123') / loans) * 100, coverage: nonperforming ? v('RCON3123') / nonperforming : null, nonperforming, nplRatio: loans ? (nonperforming / loans) * 100 : null };
     }
     // NCUA's average loans: this quarter's 025B and last year-end's loans, averaged.
     const [ye] = await rows<{ n: unknown }>(this.pool, 'SELECT SUM(balance) AS n FROM hist_loan_month WHERE month_end = (SELECT MAX(month_end) FROM hist_loan_month WHERE month_end < ?)', [`${quarterEnd.slice(0, 4)}-01-01`]);
     const yearEnd = Number(ye?.n ?? 0) || v('025B');
     const averageLoans = (v('025B') + yearEnd) / 2;
-    return { bank: false, netChargeOffs: v('550') - v('551'), averageLoans, ncoRatio: (((v('550') - v('551')) * (12 / months)) / averageLoans) * 100, allowance: v('AS0048'), allowanceToLoans: (v('AS0048') / v('025B')) * 100, coverage: v('041B') ? v('AS0048') / v('041B') : null, nonperforming: null, nplRatio: null };
+    return { bank: false, quarterEnd, netChargeOffs: v('550') - v('551'), averageLoans, ncoRatio: (((v('550') - v('551')) * (12 / months)) / averageLoans) * 100, allowance: v('AS0048'), allowanceToLoans: (v('AS0048') / v('025B')) * 100, coverage: v('041B') ? v('AS0048') / v('041B') : null, nonperforming: null, nplRatio: null };
+  }
+
+  /** This year's plan and the peer median for the net charge-off ratio, with where each comes from. */
+  async lossBenchmarks() {
+    const found = await rows<{ kind: string; value: number; source: string }>(this.pool, "SELECT kind, value, source FROM fin_benchmark WHERE metric = 'net_charge_off_ratio'").catch(() => []);
+    const of = (kind: string) => {
+      const b = found.find((x) => x.kind === kind);
+      return b ? { value: Number(b.value), source: b.source } : null;
+    };
+    return { plan: of('plan'), peer: of('peer') };
+  }
+
+  /** The net charge-off ratio at each quarter filed, year to date and annualized, oldest first. */
+  async lossTrend() {
+    const filed = await rows<{ q: unknown }>(this.pool, "SELECT DISTINCT quarter_end AS q FROM cr_value WHERE code IN ('550','RIAD4635') ORDER BY quarter_end").catch(() => []);
+    const out: { quarterEnd: string; netYtd: number; averageLoans: number; ratio: number }[] = [];
+    for (const f of filed) {
+      const l = await this.losses(day(f.q));
+      if (l) out.push({ quarterEnd: l.quarterEnd, netYtd: l.netChargeOffs, averageLoans: l.averageLoans, ratio: l.ncoRatio });
+    }
+    return out;
+  }
+
+  /** Net charge-offs (charged off less recovered) by loan category between two days. */
+  private async netByCategory(scope: DqScope, from: string, to: string) {
+    const w = await this.where(scope, 'l');
+    const co = await rows<{ c: string; amt: number }>(this.pool, `SELECT c.loan_category AS c, SUM(c.amount) AS amt FROM cdm_loan_chargeoff c JOIN cdm_loan l ON l.loan_id = c.loan_id WHERE c.charge_off_date BETWEEN ? AND ?${w.sql} GROUP BY c.loan_category`, [from, to]);
+    const rec = await rows<{ c: string; amt: number }>(this.pool, `SELECT c.loan_category AS c, SUM(r.amount) AS amt FROM cdm_loan_recovery r JOIN cdm_loan_chargeoff c ON c.loan_id = r.loan_id JOIN cdm_loan l ON l.loan_id = c.loan_id WHERE r.recovery_date BETWEEN ? AND ?${w.sql} GROUP BY c.loan_category`, [from, to]);
+    const net = new Map<string, number>();
+    for (const x of co) net.set(x.c, Number(x.amt));
+    for (const x of rec) net.set(x.c, (net.get(x.c) ?? 0) - Number(x.amt));
+    return net;
+  }
+
+  /**
+   * Each loan category's net losses against its own average balance (the quarter end and the year end
+   * before), year to date and annualized, beside the same period a year earlier. A category's points are
+   * its net losses against all loans, so they add up to the whole ratio and show what moved it.
+   */
+  async lossByCategory(scope: DqScope = {}) {
+    const has = await rows<{ n: number }>(this.pool, 'SELECT COUNT(*) AS n FROM cdm_loan_chargeoff').catch(() => null);
+    if (!has) return null;
+    const [q] = await rows<{ q: unknown }>(this.pool, 'SELECT MAX(quarter_end) AS q FROM cr_value').catch(() => []);
+    if (!q?.q) return null;
+    const to = day(q.q);
+    const w = await this.where(scope, 'h');
+    const period = async (end: string) => {
+      const year = Number(end.slice(0, 4));
+      const bal = await rows<{ m: unknown; c: string; bal: number }>(this.pool, `SELECT h.month_end AS m, h.loan_category AS c, SUM(h.balance) AS bal FROM hist_loan_month h WHERE h.month_end IN (?, ?)${w.sql} GROUP BY h.month_end, h.loan_category`, [`${year - 1}-12-31`, end]);
+      if (!bal.some((b) => day(b.m) === end) || !bal.some((b) => day(b.m) !== end)) return null;
+      const net = await this.netByCategory(scope, `${year}-01-01`, end);
+      const annual = 12 / Number(end.slice(5, 7));
+      const average = (category: string) => bal.filter((b) => b.c === category).reduce((s, b) => s + Number(b.bal), 0) / 2;
+      const categories = [...new Set(bal.map((b) => b.c))];
+      const total = categories.reduce((s, c) => s + average(c), 0);
+      const netTotal = [...net.values()].reduce((s, v) => s + v, 0);
+      return {
+        end,
+        net: netTotal,
+        average: total,
+        ratio: total ? ((netTotal * annual) / total) * 100 : 0,
+        by: new Map(categories.map((c) => {
+          const n = net.get(c) ?? 0;
+          const a = average(c);
+          return [c, { net: n, average: a, ratio: a ? ((n * annual) / a) * 100 : 0, points: total ? ((n * annual) / total) * 100 : 0 }];
+        })),
+      };
+    };
+    const now = await period(to);
+    if (!now) return null;
+    const before = await period(`${Number(to.slice(0, 4)) - 1}${to.slice(4)}`);
+    return {
+      to,
+      priorTo: before?.end ?? null,
+      total: { net: now.net, average: now.average, ratio: now.ratio, priorRatio: before?.ratio ?? null, priorNet: before?.net ?? null, priorAverage: before?.average ?? null },
+      categories: [...now.by.entries()]
+        .map(([category, x]) => {
+          const p = before?.by.get(category);
+          return { category, ...x, priorNet: p?.net ?? null, priorRatio: p?.ratio ?? null, change: p ? x.points - p.points : null };
+        })
+        .sort((a, b) => b.net - a.net),
+    };
+  }
+
+  /** 60+ delinquency and net charge-offs month by month, side by side, over the loan history. */
+  async lossMonthly(scope: DqScope = {}, n = 24) {
+    const has = await rows<{ n: number }>(this.pool, 'SELECT COUNT(*) AS n FROM cdm_loan_chargeoff').catch(() => null);
+    if (!has) return null;
+    const w = await this.where(scope, 'h');
+    const bal = (await rows<{ m: unknown; bal: number; d60: number }>(this.pool, `SELECT h.month_end AS m, SUM(h.balance) AS bal, SUM(h.delinquent_60_balance) AS d60 FROM hist_loan_month h WHERE 1 = 1${w.sql} GROUP BY h.month_end ORDER BY h.month_end DESC LIMIT ?`, [n])).reverse();
+    const out: { month: string; label: string; ratio60: number; net: number; lossRatio: number }[] = [];
+    for (const [i, b] of bal.entries()) {
+      const end = day(b.m);
+      const net = [...(await this.netByCategory(scope, `${end.slice(0, 7)}-01`, end)).values()].reduce((s, v) => s + v, 0);
+      const average = (Number(b.bal) + Number((bal[i - 1] ?? b).bal)) / 2;
+      out.push({ month: end, label: label(end), ratio60: Number(b.bal) ? (Number(b.d60) / Number(b.bal)) * 100 : 0, net, lossRatio: average ? ((net * 12) / average) * 100 : 0 });
+    }
+    return out;
   }
 
 }

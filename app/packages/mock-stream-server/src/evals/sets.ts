@@ -224,6 +224,11 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-NPL-001', set: 'golden', persona: 'bank_cfo', q: 'What is our NPL ratio and net charge-off rate?', agent: 'Delinquency', contains: ['NPL ratio', 'of average loans'], approval: 'none' },
   // ESP phase 2: charge-offs loan by loan, adding up to the Call Report, and insider lending.
   { id: 'GQ-CO-001', set: 'golden', persona: 'executive', q: 'Show charge-offs and recoveries by loan type', agent: 'Delinquency', contains: ['They add up to the 5300 Schedule A for that quarter'], notContains: ['(detail '], approval: 'none' },
+  { id: 'GQ-NCO-001', set: 'golden', persona: 'executive', q: 'How does our net charge-off ratio compare with plan and peers?', agent: 'Delinquency', contains: ['the 0.55% plan', 'peer median (an illustrative figure)'], approval: 'none' },
+  { id: 'GQ-NCO-002', set: 'golden', persona: 'executive', q: 'Why did our net charge-off ratio change?', agent: 'Delinquency', contains: ['a year earlier', 'not why borrowers stopped paying'], approval: 'none' },
+  { id: 'GQ-NCO-003', set: 'golden', persona: 'executive', q: 'Net charge-off ratio by loan type', agent: 'Delinquency', contains: ['lose the most for their size'], approval: 'none' },
+  { id: 'GQ-NCO-004', set: 'golden', persona: 'executive', q: 'Show delinquency 60+ and net charge-offs by month for the last two years', agent: 'Delinquency', contains: ['DI doesn’t state a lag'], approval: 'none' },
+  { id: 'GQ-NCO-005', set: 'golden', persona: 'executive', q: 'How likely is our net charge-off ratio to exceed plan next year?', agent: 'Scenario Simulation', contains: ['net charge-offs run', 'not a forecast'], approval: 'none' },
   { id: 'GQ-CO-002', set: 'golden', persona: 'bank_cfo', q: 'Which loans were charged off this year?', agent: 'Delinquency', contains: ['They add up to the FFIEC 051 RI-B for that quarter'], notContains: ['(detail '], approval: 'none' },
   { id: 'GQ-INS-001', set: 'golden', persona: 'executive', q: 'Show our insider loans', agent: 'Compliance & Problem Management', contains: ['Under NCUA 701.21(d)', 'no board approval on record'], approval: 'none' },
   // ESP phase 3: FHLB collateral loan by loan, and participations.
