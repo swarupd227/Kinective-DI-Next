@@ -144,7 +144,7 @@ Question from ${input.user.name} (${input.user.title}): ${input.question}`;
 }
 
 const describeRequest = (svc: SemanticService, r: SemanticQueryRequest) => {
-  const labels = r.metrics.map((m) => svc.model.metrics[m]?.label ?? m).map((l) => (/^[A-Z][a-z]/.test(l) ? l.charAt(0).toLowerCase() + l.slice(1) : l)).join(' and ');
+  const labels = r.metrics.map((m) => svc.model.metrics[m]?.label ?? m).map((l) => (/^[A-Z][a-z]/.test(l) ? l.charAt(0).toLowerCase() + l.slice(1) : l)).reduce((s, l, i, all) => (i === 0 ? l : `${s}${all.length > 2 ? ',' : ''}${i === all.length - 1 ? ' and ' : ' '}${l}`), '');
   const by = r.dimensions.length ? ` by ${r.dimensions.map((d) => svc.model.dimensions[d]?.label.toLowerCase() ?? d).join(' and ')}` : '';
   const when = r.time ? `, ${r.time.last ? `last ${r.time.last} ${r.time.grain}${r.time.last > 1 ? 's' : ''}` : `${r.time.grain}ly`}` : '';
   return `${labels}${by}${when}`;
@@ -305,7 +305,9 @@ export async function runAnalytics(input: AnalyticsInput, deps: { model: ModelCl
             continue;
           }
           const scoped = scopeToBranches(parsed.data.request, input.branches ?? [], svc);
-          const label = `Looking up ${describeRequest(svc, parsed.data.request)}${scoped.pin.applied ? ` for ${input.branches!.join(' and ')}` : ''}`;
+          // The step names the branch however the query came to be filtered: the pin, or the model's own filter.
+          const forBranch = (scoped.request.filters ?? []).filter((f) => f.dimension === 'branch' && f.op === 'in').flatMap((f) => f.values);
+          const label = `Looking up ${describeRequest(svc, parsed.data.request)}${forBranch.length ? ` for ${forBranch.join(' and ')}` : ''}`;
           sink.step(plan, { id: stepId, label, agent: AGENT_NAME, state: 'running', operation: 'semantic.query' });
           try {
             const r = await svc.query(scoped.request, ctx);

@@ -454,5 +454,6 @@ export function noticeBlock(kind: NoticeBlock['data']['kind'], message: string, 
 
 /** Labels and values in results that may legitimately appear as bare numbers in text. */
 export function allowedNumberSources(results: SemanticResult[], question: string): string[] {
-  return [question, ...results.flatMap((r) => [...r.columns.map((c) => c.label), ...r.rows.flatMap((row) => r.columns.filter((c) => c.kind !== 'metric').map((c) => String(row[c.key])))])];
+  // The data's own dates may be said too ("As of 31 Oct 2026, …"): the build's as-of date and the periods shown.
+  return [question, ...results.flatMap((r) => [...r.columns.map((c) => c.label), ...r.rows.flatMap((row) => r.columns.filter((c) => c.kind !== 'metric').map((c) => String(row[c.key]))), r.build?.asOf ?? '', ...(r.periods ?? []).flatMap((p) => [p.label, p.start, p.end])])];
 }

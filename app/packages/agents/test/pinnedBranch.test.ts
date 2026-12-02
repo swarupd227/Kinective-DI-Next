@@ -3,7 +3,8 @@
 // Westport, not every branch. The filter is added in code, so it holds whatever the model plans.
 import { describe, expect, it } from 'vitest';
 import type { ContextRef } from '@dinext/block-schemas';
-import { SemanticService } from '@dinext/semantic';
+import { SemanticService, type SemanticResult } from '@dinext/semantic';
+import { allowedNumberSources, verifyNarrative, type Resolved } from '../src/answer.ts';
 import { tenantPool, warehouseAvailable } from '@dinext/tenant-db';
 import { notByBranch, pinnedBranches, scopeToBranches } from '../src/pinnedBranch.ts';
 import { runOffline, type RunSink } from '../src/index.ts';
@@ -36,6 +37,16 @@ describe('a branch picked with @', () => {
     expect(whole.request.filters).toBeUndefined();
     expect(notByBranch('Net income', ['Westport'])).toBe('Net income isn’t kept by branch, so this is for the whole institution, not Westport.');
     expect(scopeToBranches({ metrics: ['net_income'] }, [], svc).pin).toEqual({ applied: false, reason: 'none' });
+  });
+});
+
+describe('the figure check and the data’s own date', () => {
+  it('keeps a sentence that names the as-of date', () => {
+    const result = { columns: [{ key: 'm', label: 'Delinquency ratio (60+ days)', kind: 'metric' }], rows: [{ m: 0.0055 }], periods: null, build: { asOf: '2026-10-31' } } as unknown as SemanticResult;
+    const resolved = new Map([['r', { id: 'r', text: '0.55%' } as Resolved]]);
+    const v = verifyNarrative('As of 31 Oct 2026, Westport’s delinquency ratio (60+ days) is {{r}}. It was 12% last year.', resolved, allowedNumberSources([result], 'What is the delinquency ratio?'));
+    expect(v.text).toBe('As of 31 Oct 2026, Westport’s delinquency ratio (60+ days) is 0.55%.');
+    expect(v.removed).toEqual(['It was 12% last year.']);
   });
 });
 
