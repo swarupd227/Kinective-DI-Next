@@ -16,6 +16,7 @@
 // The draws are seeded, so the same data gives the same answer. Every assumption is shown; they are
 // DI's illustrative ones, not a forecast.
 import type { Pool } from '@dinext/tenant-db';
+import { DelinquencyService } from './delinquency.ts';
 import { IrrService, SHOCKS_BP } from './irr.ts';
 import { SCENARIOS, StressService, type Scenario } from './stress.ts';
 
@@ -346,7 +347,10 @@ export class MonteCarloService {
       return { ...x, share: c * c, direction: c >= 0 ? 'up' : 'down' };
     }).sort((a, b) => b.share - a.share);
     const year = targets[0]?.year ?? null;
+    // What was actually filed, to set beside the simulated net charge-offs.
+    const filed = await new DelinquencyService(this.pool).losses().catch(() => null);
     return {
+      filedNcoRatio: filed?.ncoRatio ?? null,
       paths,
       bank: start.bank,
       asOf: start.end,

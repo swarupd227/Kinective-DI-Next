@@ -83,8 +83,10 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
     { kind: 'table', label: 'Charge-offs and recoveries', ref: 'table:cdm_loan_chargeoff' },
     { kind: 'table', label: 'Loan history (month-end)', ref: 'table:hist_loan_month' },
   ];
+  const lossTable = { agent: 'Delinquency', sources: lossSources };
   /** The ratio at each quarter filed, with the plan and peer median drawn across it. */
   const quarterChart = (ctx: ModuleContext, trend: { quarterEnd: string; ratio: number }[], bench: { plan: { value: number } | null; peer: { value: number } | null }): Block => {
+    const lines = [...(bench.plan ? [{ key: 'plan', name: `Plan ${p2(bench.plan.value)}`, value: bench.plan.value }] : []), ...(bench.peer ? [{ key: 'peers', name: `Peers ${p2(bench.peer.value)}`, value: bench.peer.value }] : [])];
     const block: ChartBlock = {
       id: newBlockId('cht'),
       type: 'chart',
@@ -96,11 +98,10 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       a11y: { summary: `Line chart of the net charge-off ratio: ${trend.map((x) => `${quarterName(x.quarterEnd)} ${p2(x.ratio)}`).join(', ')}.` },
       data: {
         chartType: 'line',
-        dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'y', displayName: 'Net charge-off ratio' }], source: trend.map((x) => [quarterName(x.quarterEnd), Math.round(x.ratio * 100) / 100]) },
-        series: [{ name: 'Net charge-off ratio', encode: { x: 'x', y: 'y' } }],
+        dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'y', displayName: 'Ours' }, ...lines.map((l) => ({ name: l.key, displayName: l.name }))], source: trend.map((t) => [quarterName(t.quarterEnd), Math.round(t.ratio * 100) / 100, ...lines.map((l) => l.value)]) },
+        series: [{ name: 'Ours', encode: { x: 'x', y: 'y' } }, ...lines.map((l) => ({ name: l.name, encode: { x: 'x', y: l.key }, comparison: true }))],
         axes: { y: [{ unit: 'percent' }] },
-        legend: false,
-        markLines: [...(bench.plan ? [{ value: bench.plan.value, label: `Plan ${p2(bench.plan.value)}` }] : []), ...(bench.peer ? [{ value: bench.peer.value, label: `Peers ${p2(bench.peer.value)}` }] : [])],
+        legend: lines.length > 0,
       },
     };
     return block;
@@ -438,7 +439,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             text: `Net charge-offs are **${m(l.netChargeOffs)}** year to date, an annualized **${p2(l.ncoRatio)}** of average loans (${m(l.averageLoans)}, the mean of this quarter’s and last year-end’s).${versus}${npl} The allowance is ${m(l.allowance)}, ${p2(l.allowanceToLoans)} of loans${l.coverage !== null ? `, covering ${l.bank ? 'nonperforming loans' : '60+ delinquency'} **${l.coverage.toFixed(2)} times**` : ''}.${whole}`,
             blocks: [
               ...(compared.length
-                ? [moduleTable(spec, `Net charge-off ratio at ${quarterName(l.quarterEnd)}`, ctx.runId, 'dq.losses', [{ field: 'measure', headerName: 'Measure', type: 'text' }, { field: 'ratio', headerName: 'Ratio', type: 'text' }, { field: 'source', headerName: 'From', type: 'text' }], [
+                ? [moduleTable(lossTable, `Net charge-off ratio at ${quarterName(l.quarterEnd)}`, ctx.runId, 'dq.losses', [{ field: 'measure', headerName: 'Measure', type: 'text' }, { field: 'ratio', headerName: 'Ratio', type: 'text' }, { field: 'source', headerName: 'From', type: 'text' }], [
                     { measure: 'Actual, annualized', ratio: p2(l.ncoRatio), source: `${l.bank ? 'FFIEC Call Report' : '5300'}, year to date` },
                     ...(bench.plan ? [{ measure: 'Plan', ratio: p2(bench.plan.value), source: bench.plan.source }] : []),
                     ...(bench.peer ? [{ measure: 'Peer median', ratio: p2(bench.peer.value), source: bench.peer.source.replace(/^Peer median:\s*/, '') }] : []),
@@ -481,9 +482,9 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             text: `${moved}${range}${cause}`,
             blocks: [
               ...(trend.length > 1 ? [quarterChart(ctx, trend, bench)] : []),
-              moduleTable(spec, 'Net charge-offs by quarter', ctx.runId, 'dq.loss_trend', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'net', headerName: 'Net, year to date', type: 'currency' }, { field: 'loans', headerName: 'Average loans', type: 'currency' }, { field: 'ratio', headerName: 'Ratio, annualized', type: 'text' }], trend.map((x) => ({ quarter: quarterName(x.quarterEnd), net: Math.round(x.netYtd), loans: Math.round(x.averageLoans), ratio: p2(x.ratio) }))),
+              moduleTable(lossTable, 'Net charge-offs by quarter', ctx.runId, 'dq.loss_trend', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'net', headerName: 'Net, year to date', type: 'currency' }, { field: 'loans', headerName: 'Average loans', type: 'currency' }, { field: 'ratio', headerName: 'Ratio, annualized', type: 'text' }], trend.map((x) => ({ quarter: quarterName(x.quarterEnd), net: Math.round(x.netYtd), loans: Math.round(x.averageLoans), ratio: p2(x.ratio) }))),
               ...(by?.priorTo
-                ? [moduleTable(spec, `What moved it, ${quarterName(by.priorTo)} to ${quarterName(by.to)}`, ctx.runId, 'dq.loss_trend.category', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'before', headerName: `Net, ${quarterName(by.priorTo)} YTD`, type: 'currency' }, { field: 'now', headerName: `Net, ${quarterName(by.to)} YTD`, type: 'currency' }, { field: 'change', headerName: 'Effect on the ratio', type: 'text' }], [
+                ? [moduleTable(lossTable, `What moved it, ${quarterName(by.priorTo)} to ${quarterName(by.to)}`, ctx.runId, 'dq.loss_trend.category', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'before', headerName: `Net, ${quarterName(by.priorTo)} YTD`, type: 'currency' }, { field: 'now', headerName: `Net, ${quarterName(by.to)} YTD`, type: 'currency' }, { field: 'change', headerName: 'Effect on the ratio', type: 'text' }], [
                     ...[...by.categories].sort((x, y) => Math.abs(y.change ?? 0) - Math.abs(x.change ?? 0)).map((c) => ({ category: c.category, before: Math.round(c.priorNet ?? 0), now: Math.round(c.net), change: c.change === null ? '—' : bp(c.change) })),
                     { category: 'All loans', before: Math.round(by.total.priorNet ?? 0), now: Math.round(by.total.net), change: by.total.priorRatio === null ? '—' : bp(by.total.ratio - by.total.priorRatio) },
                   ])]
@@ -508,7 +509,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
           return {
             text: `${own ? `At ${own}, year` : 'Year'} to date at ${quarterName(by.to)}, **${inWords(highest.category)}** loans lose the most for their size, **${p2(highest.ratio)}** annualized, against ${p2(by.total.ratio)} for all loans.${largest.category !== highest.category ? ` The most dollars are in **${inWords(largest.category)}**, ${money(largest.net)} net, ${p2(largest.ratio)}.` : ` They are also the most dollars, ${money(largest.net)} net.`}`,
             blocks: [
-              moduleTable(spec, `Net charge-off ratio by loan type, ${quarterName(by.to)} year to date`, ctx.runId, 'dq.loss_types', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'ratio', headerName: 'Ratio, annualized', type: 'text' }, ...(by.priorTo ? [{ field: 'before', headerName: `Same, ${quarterName(by.priorTo)}`, type: 'text' as const }] : []), { field: 'net', headerName: 'Net charged off', type: 'currency' }, { field: 'average', headerName: 'Average balance', type: 'currency' }], [
+              moduleTable(lossTable, `Net charge-off ratio by loan type, ${quarterName(by.to)} year to date`, ctx.runId, 'dq.loss_types', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'ratio', headerName: 'Ratio, annualized', type: 'text' }, ...(by.priorTo ? [{ field: 'before', headerName: `Same, ${quarterName(by.priorTo)}`, type: 'text' as const }] : []), { field: 'net', headerName: 'Net charged off', type: 'currency' }, { field: 'average', headerName: 'Average balance', type: 'currency' }], [
                 ...[...by.categories].sort((x, y) => y.ratio - x.ratio).map((c) => ({ category: c.category, ratio: p2(c.ratio), before: c.priorRatio === null ? '—' : p2(c.priorRatio), net: Math.round(c.net), average: Math.round(c.average) })),
                 { category: 'All loans', ratio: p2(by.total.ratio), before: by.total.priorRatio === null ? '—' : p2(by.total.priorRatio), net: Math.round(by.total.net), average: Math.round(by.total.average) },
               ]),
@@ -551,7 +552,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             text: `${own ? `At ${own}: ` : ''}Over the ${months.length} months to ${months.at(-1)!.label}, 60+ delinquency averaged **${p2(avg(recent, 'ratio60'))}** in the last six months against ${p2(avg(first, 'ratio60'))} in the first six, and net charge-offs, annualized, **${p2(avg(recent, 'lossRatio'))}** against ${p2(avg(first, 'lossRatio'))}. Charge-offs usually trail delinquency by some months, but **DI doesn’t state a lag for this institution**: ${months.length} months is too short to measure one.`,
             blocks: [
               block,
-              moduleTable(spec, 'By month, latest first', ctx.runId, 'dq.loss_monthly', [{ field: 'month', headerName: 'Month', type: 'text' }, { field: 'dq', headerName: '60+ delinquency', type: 'text' }, { field: 'net', headerName: 'Net charged off', type: 'currency' }, { field: 'nco', headerName: 'Annualized', type: 'text' }], [...months].reverse().map((x) => ({ month: x.label, dq: p2(x.ratio60), net: Math.round(x.net), nco: p2(x.lossRatio) }))),
+              moduleTable(lossTable, 'By month, latest first', ctx.runId, 'dq.loss_monthly', [{ field: 'month', headerName: 'Month', type: 'text' }, { field: 'dq', headerName: '60+ delinquency', type: 'text' }, { field: 'net', headerName: 'Net charged off', type: 'currency' }, { field: 'nco', headerName: 'Annualized', type: 'text' }], [...months].reverse().map((x) => ({ month: x.label, dq: p2(x.ratio60), net: Math.round(x.net), nco: p2(x.lossRatio) }))),
             ],
             sources: lossSources,
             suggestions: ['What are our roll rates?', 'Why did our net charge-off ratio change?'],
