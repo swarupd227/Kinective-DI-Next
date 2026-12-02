@@ -156,23 +156,22 @@ function creditUnionView(topic: CuTopic, v: CuView, runId: string, askedBasel: b
         a11y: { summary: `Line chart of the risk-based capital ratio (${p2(first.ratio)} to ${p2(n.ratio)}) and the CCULR (${p2(first.netWorthRatio)} to ${p2(n.netWorthRatio)}), ${first.quarter} to ${n.quarter}.` },
         data: {
           chartType: 'line',
-          dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'rbc', displayName: 'Risk-based (estimate)' }, { name: 'cculr', displayName: 'CCULR' }], source: v.quarters.map((q) => [q.quarter, Math.round(q.ratio * 100) / 100, q.netWorthRatio]) },
-          series: [{ name: 'Risk-based (estimate)', encode: { x: 'x', y: 'rbc' } }, { name: 'CCULR', encode: { x: 'x', y: 'cculr' } }],
+          dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'rbc', displayName: 'Risk-based (estimate)' }, { name: 'cculr', displayName: 'CCULR' }, { name: 'rbcNeeds', displayName: 'Risk-based needs 10%' }, { name: 'cculrNeeds', displayName: 'CCULR needs 9%' }], source: v.quarters.map((q) => [q.quarter, Math.round(q.ratio * 100) / 100, q.netWorthRatio, 10, 9]) },
+          series: [{ name: 'Risk-based (estimate)', encode: { x: 'x', y: 'rbc' } }, { name: 'CCULR', encode: { x: 'x', y: 'cculr' } }, { name: 'Risk-based needs 10%', encode: { x: 'x', y: 'rbcNeeds' }, comparison: true }, { name: 'CCULR needs 9%', encode: { x: 'x', y: 'cculrNeeds' }, comparison: true }],
           axes: { y: [{ unit: 'percent' }] },
           legend: true,
-          markLines: [{ value: 10, label: 'Risk-based 10%' }, { value: 9, label: 'CCULR 9%' }],
         },
       };
       return {
         text: `From ${first.quarter} to ${n.quarter}, the estimated risk-based capital ratio went from ${p2(first.ratio)} to **${p2(n.ratio)}** and the CCULR from ${p2(first.netWorthRatio)} to **${p2(n.netWorthRatio)}**.`,
-        blocks: [chart, t('Capital ratios by quarter', 'capital.trend', [text('quarter', 'Quarter'), { field: 'rwa', headerName: 'Risk-weighted assets', type: 'currency' }, { field: 'rbc', headerName: 'Risk-based capital ratio', type: 'percent' }, { field: 'cculr', headerName: 'CCULR', type: 'percent' }], v.quarters.map((q) => ({ quarter: q.quarter, rwa: Math.round(q.rwa), rbc: Math.round(q.ratio * 100) / 100, cculr: q.netWorthRatio })), CU_NOTE)],
+        blocks: [chart, t('Ratios and risk-weighted assets', 'capital.trend', [text('quarter', 'Quarter'), { field: 'rwa', headerName: 'Risk-weighted assets', type: 'currency' }, { field: 'rbc', headerName: 'Risk-based capital ratio', type: 'percent' }, { field: 'cculr', headerName: 'CCULR', type: 'percent' }], v.quarters.map((q) => ({ quarter: q.quarter, rwa: Math.round(q.rwa), rbc: Math.round(q.ratio * 100) / 100, cculr: q.netWorthRatio })), CU_NOTE)],
         suggestions: ['Do we qualify for the CCULR?'],
       };
     }
     case 'cculr': {
       const failed = n.tests.filter((x) => !x.met);
       return {
-        text: `**${n.qualifies ? 'Yes, we qualify for the CCULR' : 'No, we don’t qualify for the CCULR'}** on the ${n.quarter} figures: ${failed.length ? `${failed.map(testPhrase).join(', ')} ${failed.length === 1 ? 'fails' : 'fail'}` : `the CCULR is ${p2(n.netWorthRatio)} against 9%, and all four tests are met`}. 9% needs ${m(n.netWorth - n.aboveCculr)} of net worth; ours is ${m(n.netWorth)}, ${m(Math.abs(shown(n.netWorth) - shown(n.netWorth - n.aboveCculr)))} ${n.aboveCculr >= 0 ? 'more' : 'less'}. ${n.elected ? 'We elected the CCULR; the board could switch back to the risk-based ratio' : 'We have not elected it; that is the board’s decision. Under the risk-based ratio'}${n.elected ? ', where' : ''} we’d be at an estimated ${p2(n.ratio)} against 10%, ${m(Math.abs(n.aboveWell))} ${n.aboveWell >= 0 ? 'above' : 'below'}.${size} The off-balance-sheet test is estimated from assumed unused commitments.`,
+        text: `**${n.qualifies ? 'Yes, we qualify for the CCULR' : 'No, we don’t qualify for the CCULR'}** on the ${n.quarter} figures: ${failed.length ? `${failed.map(testPhrase).join(', ')} ${failed.length === 1 ? 'fails' : 'fail'}` : `the CCULR is ${p2(n.netWorthRatio)} against 9%, and all four tests are met`}. At 9%, the CCULR needs ${m(n.netWorth - n.aboveCculr)} of net worth; ours is ${m(n.netWorth)}, ${m(Math.abs(shown(n.netWorth) - shown(n.netWorth - n.aboveCculr)))} ${n.aboveCculr >= 0 ? 'more' : 'less'}. ${n.elected ? 'We elected the CCULR; the board could switch back to the risk-based ratio' : 'We have not elected it; that is the board’s decision. Under the risk-based ratio'}${n.elected ? ', where' : ''} we’d be at an estimated ${p2(n.ratio)} against 10%, ${m(Math.abs(n.aboveWell))} ${n.aboveWell >= 0 ? 'above' : 'below'}.${size} The off-balance-sheet test is estimated from assumed unused commitments.`,
         blocks: [tests()],
         suggestions: ['What is our risk-based capital ratio?', 'How have our risk-based ratios moved by quarter?'],
       };

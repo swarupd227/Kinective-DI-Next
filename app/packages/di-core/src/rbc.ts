@@ -245,7 +245,7 @@ export class RbcService {
       ['Securities', `US government and guaranteed agency securities weighted 0%, other agency 20%. Municipal bonds: ${A.muniGeneralShare * 100}% assumed general obligation (weighted 20%), ${Math.round((1 - A.muniGeneralShare) * 100)}% revenue (weighted 50%). Held-to-maturity weighted 20%; available-for-sale at amortized cost.`],
       ['Loans not current', '90 days or more past due from Schedule A. Loans modified for financial difficulty (1001F) are taken as commercial real estate. DI has no nonaccrual figure for the 5300.'],
       ['Government guarantees', 'None assumed; guaranteed portions would weigh 20%.'],
-      ['Unused commitments', `Unused home equity lines are assumed to be ${A.helocUnused * 100}% of drawn balances; unused commercial lines ${A.commercialUnused * 100}%. Card lines can be cancelled at any time, so they count nothing. DI’s 5300 has no commitment lines.`],
+      ['Unused commitments', `Unused home equity lines are assumed to be ${A.helocUnused * 100}% of drawn balances; unused commercial lines ${A.commercialUnused * 100}%. Card lines can be canceled at any time, so they count nothing. DI’s 5300 has no commitment lines.`],
       ['Not included', 'Subordinated debt (none on file), derivatives, securitizations and loans sold with recourse.'],
       ['Rule text', 'Weights and limits from 12 CFR 702.102 to 702.104; confirm them against the current eCFR before relying on them.'],
     ];
