@@ -11,6 +11,7 @@
 // high-volatility commercial real estate, unused commitments), DI assumes, and shows every assumption.
 // The figures are DI's estimate, not a filed RC-R Part II.
 import type { Pool } from '@dinext/tenant-db';
+import { RbcService } from './rbc.ts';
 import { StressService, type ScenarioKey } from './stress.ts';
 
 const rows = async <T>(pool: Pool, sql: string, params: unknown[] = []) => (await pool.query(sql, params))[0] as T[];
@@ -181,6 +182,11 @@ export class BaselService {
         eligible: totalAssets < CBLR_ASSET_MAX && obsNotional <= totalAssets * CBLR_OBS_MAX && ratios[3]!.pct > CBLR_PCT,
       },
     };
+  }
+
+  /** A credit union's counterpart: NCUA's risk-based capital ratio and the CCULR, from the 5300. */
+  async creditUnion() {
+    return this.institutionType === 'credit_union' ? new RbcService(this.pool).analysis() : null;
   }
 
   /** The latest quarter, every quarter on file, and the risk-based ratios through the stress test. */

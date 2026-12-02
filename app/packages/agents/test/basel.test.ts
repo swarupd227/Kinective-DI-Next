@@ -35,12 +35,36 @@ for (const [schema, type] of [['dinext_t_test_bank', 'bank'], ['dinext_t_test_cu
     });
 
     if (type === 'credit_union') {
-      it('explains that Basel III is for banks, with the net worth ratio', async () => {
+      it('builds the risk-based capital ratio from the 5300, with every balance weighted once', async () => {
         expect(await new BaselService(pool, type).analysis()).toBeNull();
-        const r = await ask('What are our Basel III ratios?');
-        expect(r.out.outcome).toBe('answer');
-        expect(r.text).toMatch(/apply to banks/);
-        expect(r.text).toMatch(/net worth ratio\*\* under NCUA/);
+        const v = (await new BaselService(pool, type).creditUnion())!;
+        const n = v.now;
+        expect(n.complex).toBe(true);
+        expect(n.rwa).toBeCloseTo(n.lines.reduce((s, l) => s + l.rwa, 0), 0);
+        expect(n.ratio).toBeCloseTo((n.numerator / n.rwa) * 100, 6);
+        // Every loan dollar on the 5300, and loans held for sale, is in exactly one weight.
+        const [loans] = await pool.query("SELECT SUM(amount) AS a FROM cr_value WHERE code IN ('025B', '003') AND quarter_end = ?", [n.end]);
+        expect(n.lines.filter((l) => l.group === 'Loans').reduce((s, l) => s + l.exposure, 0)).toBeCloseTo(Number((loans as { a: number }[])[0]!.a), -2);
+        // On balance sheet: total assets, plus the allowance and the securities loss back, less what capital deducts.
+        const on = n.lines.filter((l) => l.group !== 'Off-balance-sheet').reduce((s, l) => s + l.exposure, 0);
+        expect(Math.abs(on / n.assets - 1)).toBeLessThan(0.03);
+        expect(n.tests.map((t) => t.limit)).toEqual([9, 25, 5, 2]);
+        expect(n.qualifies).toBe(true);
+        expect(v.quarters.length).toBeGreaterThan(1);
+      });
+
+      it('answers the ratio, the CCULR tests, capital, risk weights, the trend and the assumptions', async () => {
+        const o = await ask('What is our risk-based capital ratio?');
+        expect(o.out.outcome).toBe('answer');
+        expect(o.text).toMatch(/^On DI’s estimate our \*\*risk-based capital ratio\*\* is \*\*\d+\.\d\d%\*\*.*elected the CCULR.*not a filed Schedule I/);
+        expect((await ask('What are our Basel III ratios?')).text).toMatch(/^Basel III applies to banks/);
+        expect((await ask('Do we qualify for the CCULR?')).text).toMatch(/^\*\*Yes, we qualify for the CCULR\*\*/);
+        expect((await ask('What counts as our risk-based capital?')).text).toMatch(/numerator is \*\*\$/);
+        expect((await ask('What drives our risk-weighted assets?')).text).toMatch(/Risk-weighted assets are \*\*\$/);
+        expect((await ask('How have our risk-based ratios moved by quarter?')).text).toMatch(/^From Q\d \d{4} to Q\d \d{4}/);
+        expect((await ask('What does the risk-based capital estimate assume?')).blocks[0]!.type).toBe('table');
+        for (const q of ['What is our risk-based capital ratio?', 'Show our RBC ratio', 'Do we qualify for the CCULR?']) expect(spec.request.test(q), q).toBe(true);
+        expect(spec.request.test('Are we on the CCULR?')).toBe(false);
       });
       return;
     }

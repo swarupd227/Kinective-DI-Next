@@ -6,7 +6,7 @@
 // unions, so a credit union hears about its net worth ratio instead.
 import { z } from 'zod';
 import type { Block, DiTake, TableBlock } from '@dinext/block-schemas';
-import { BASEL_THRESHOLDS, BaselService, CBLR_PCT, CONSERVATION_BUFFER, CoreError, StressService, type RatioKey } from '@dinext/di-core';
+import { BASEL_THRESHOLDS, BaselService, CBLR_PCT, CONSERVATION_BUFFER, CoreError, type RatioKey } from '@dinext/di-core';
 import type { Pool } from '@dinext/tenant-db';
 import { moduleTable, type ModuleContext, type ModuleSpec, type ModuleView } from './moduleAgent.ts';
 import type { ReportAnalyses } from './report.ts';
@@ -100,15 +100,74 @@ const blocksFor = (who: Who, runId: string, v: View) => {
   };
 };
 
-/** A credit union's answer: Basel III is for banks; its capital is the net worth ratio. */
-async function creditUnionView(pool: Pool): Promise<ModuleView> {
-  const s = await new StressService(pool, 'credit_union').start();
-  const nw = s ? (s.capital / s.assets) * 100 : null;
-  return {
-    text: `Basel III’s capital rules apply to banks, not credit unions. A credit union’s capital is its **net worth ratio** under NCUA’s prompt corrective action rules, well capitalized at 7%${nw !== null ? `; ours is **${p2(nw)}**` : ''}. A complex credit union (over $500 million in assets) also meets NCUA’s risk-based capital ratio, or opts into the complex credit union leverage ratio (CCULR) instead.`,
-    suggestions: ['Run the stress test', 'Show our CAMELS view'],
-  };
+type CuView = NonNullable<Awaited<ReturnType<BaselService['creditUnion']>>>;
+type CuTopic = 'overview' | 'capital' | 'rwa' | 'trend' | 'cculr' | 'assumptions' | 'other';
+const CU_AGENT = 'Risk-based capital';
+const CU_NOTE = 'DI’s estimate from the 5300 and the assumptions shown, not a filed Schedule I.';
+const CU_SOURCES = [{ kind: 'table' as const, label: '5300 Call Report', ref: 'table:cr_value' }];
+const testPhrase = (t: CuView['now']['tests'][number]) => `${t.name.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())} ${p2(t.value)} (${t.rule} ${t.limit}%)`;
+
+/** A credit union's answer: NCUA's risk-based capital ratio beside the CCULR, never Basel III. */
+function creditUnionView(topic: CuTopic, v: CuView, runId: string, askedBasel: boolean): ModuleView {
+  const n = v.now;
+  const who = { agent: CU_AGENT, sources: CU_SOURCES };
+  const t = (title: string, op: string, cols: TableBlock['data']['columns'], rs: Record<string, string | number>[], subtitle?: string) => ({ ...moduleTable(who, title, runId, op, cols, rs, n.end), ...(subtitle ? { subtitle } : {}) }) as Block;
+  const stands = n.ratio >= 10 ? 'at or above the 10% needed to be well capitalized' : n.ratio >= 8 ? 'adequately capitalized (8%), short of the 10% for well capitalized' : 'below the 8% needed to be adequately capitalized';
+  const election = n.elected
+    ? `We have elected the CCULR, so this ratio isn’t filed: the CCULR is **${p2(n.netWorthRatio)}** against 9%, and we ${n.qualifies ? 'meet all four tests to use it' : 'don’t meet every test to use it'}.`
+    : `We have not elected the CCULR, so this is the measure that applies beside the net worth ratio of ${p2(n.netWorthRatio)}.`;
+  const size = n.complex ? '' : ` With assets of ${m(n.assets)} the credit union isn’t complex (over $500 million), so neither measure applies to it.`;
+  const tests = () => t(`CCULR qualifying tests, ${n.quarter}`, 'capital.cculr', [text('test', 'Test'), text('now', 'Now'), text('limit', 'Needs'), text('result', 'Result')], n.tests.map((x) => ({ test: x.name, now: p2(x.value), limit: `${x.rule} ${x.limit}%`, result: x.met ? 'Meets' : 'Does not meet' })), 'Goodwill, intangibles and trading assets are from the 5300; off-balance-sheet exposures are estimated.');
+  const overview = () => t(`Capital measures, ${n.quarter}`, 'capital.rbc', [text('measure', 'Measure'), text('now', 'Now'), text('well', 'Well capitalized'), text('status', 'How it applies')], [
+    { measure: 'Risk-based capital ratio (estimate)', now: p2(n.ratio), well: '10%', status: n.elected ? 'Not filed: CCULR elected' : 'Applies' },
+    { measure: 'CCULR', now: p2(n.netWorthRatio), well: '9%', status: n.elected ? 'Elected' : 'Not elected' },
+    { measure: 'Net worth ratio', now: p2(n.netWorthRatio), well: '7%', status: 'Applies to every credit union' },
+  ], CU_NOTE);
+  switch (topic) {
+    case 'capital':
+      return {
+        text: `The risk-based capital numerator is **${m(n.numerator)}** at ${n.quarter}: undivided earnings, reserves and the loan allowance, less the NCUSIF deposit, goodwill and other intangibles. Net worth, for comparison, is ${m(n.netWorth)}. ${CU_NOTE}`,
+        blocks: [t('Risk-based capital numerator', 'capital.numerator', [text('item', 'Item'), text('code', 'Account'), { field: 'amount', headerName: 'Amount', type: 'currency' }], [...n.elements.filter((e) => e.amount).map((e) => ({ item: e.name, code: e.code, amount: Math.round(e.amount) })), ...n.deductions.filter((e) => e.amount).map((e) => ({ item: `Less: ${e.name}`, code: e.code, amount: -Math.round(e.amount) })), { item: 'Risk-based capital', code: '', amount: Math.round(n.numerator) }])],
+        suggestions: ['What drives our risk-weighted assets?', 'What is our risk-based capital ratio?'],
+      };
+    case 'rwa': {
+      const top = [...n.lines].sort((a, b) => b.rwa - a.rwa).slice(0, 3);
+      return {
+        text: `Risk-weighted assets are **${m(n.rwa)}**, ${n.density.toFixed(0)}% of ${m(n.assets)} in total assets. The largest are ${top.map((l) => `${l.name.toLowerCase().replace(', current', '')} (${m(l.rwa)} weighted, at ${l.weightPct}%)`).join(', ')}. ${CU_NOTE}`,
+        blocks: [t('Risk-weighted assets', 'capital.rwa', [text('name', 'Item'), { field: 'exposure', headerName: 'Exposure', type: 'currency' }, text('weight', 'Weight'), { field: 'rwa', headerName: 'Risk-weighted', type: 'currency' }], [...[...n.lines].sort((a, b) => b.rwa - a.rwa || b.exposure - a.exposure).map((l) => ({ name: l.name, exposure: Math.round(l.exposure), weight: `${l.weightPct}%`, rwa: Math.round(l.rwa) })), { name: 'Total', exposure: Math.round(n.lines.reduce((s, l) => s + l.exposure, 0)), weight: '', rwa: Math.round(n.rwa) }], 'Largest first. Off-balance-sheet lines are unused commitments, before conversion.')],
+        suggestions: ['What counts as our risk-based capital?', 'What does the risk-based capital estimate assume?'],
+      };
+    }
+    case 'trend': {
+      const first = v.quarters[0]!;
+      return {
+        text: `From ${first.quarter} to ${n.quarter}, the risk-based capital ratio went from ${p2(first.ratio)} to **${p2(n.ratio)}** and the CCULR from ${p2(first.netWorthRatio)} to **${p2(n.netWorthRatio)}**. ${CU_NOTE}`,
+        blocks: [t('Capital ratios by quarter', 'capital.trend', [text('quarter', 'Quarter'), { field: 'rwa', headerName: 'Risk-weighted assets', type: 'currency' }, text('rbc', 'Risk-based capital'), text('cculr', 'CCULR')], v.quarters.map((q) => ({ quarter: q.quarter, rwa: Math.round(q.rwa), rbc: p2(q.ratio), cculr: p2(q.netWorthRatio) })))],
+        suggestions: ['Do we qualify for the CCULR?'],
+      };
+    }
+    case 'cculr': {
+      const failed = n.tests.filter((x) => !x.met);
+      return {
+        text: `**${n.qualifies ? 'Yes, we qualify for the CCULR' : 'No, we don’t qualify for the CCULR'}** on the ${n.quarter} figures: ${failed.length ? `${failed.map(testPhrase).join(', ')} ${failed.length === 1 ? 'fails' : 'fail'}` : `the CCULR is ${p2(n.netWorthRatio)} against 9%, and all four tests are met`}. It needs ${m(n.netWorth - n.aboveCculr)} of net worth at 9%; we have ${m(Math.abs(n.aboveCculr))} ${n.aboveCculr >= 0 ? 'more than that' : 'less than that'}. Under the risk-based ratio instead we’d be at ${p2(n.ratio)} against 10%, ${m(Math.abs(n.aboveWell))} ${n.aboveWell >= 0 ? 'above' : 'below'}. Which to use is the board’s decision.${size} The off-balance-sheet test rests on assumed unused commitments.`,
+        blocks: [tests()],
+        suggestions: ['What is our risk-based capital ratio?', 'How have our risk-based ratios moved by quarter?'],
+      };
+    }
+    case 'assumptions':
+      return { text: `The 5300 lines DI holds don’t give every risk weight, so DI assumes what’s listed below. Replace any with the credit union’s own capital worksheet. ${CU_NOTE}`, blocks: [t('Risk-based capital assumptions', 'capital.assumptions', [text('item', 'Assumption'), text('detail', 'Detail')], v.assumptions.map(([item, detail]) => ({ item, detail })))] };
+    default:
+      return {
+        text: `${topic === 'other' ? 'DI doesn’t run stress tests or what-ifs on the risk-based ratio yet. Here is where it stands. ' : ''}${askedBasel ? 'Basel III applies to banks; a credit union’s version is NCUA’s risk-based capital ratio. ' : ''}On DI’s estimate our **risk-based capital ratio** is **${p2(n.ratio)}** at ${n.quarter}, ${stands}: ${m(n.numerator)} of capital over ${m(n.rwa)} of risk-weighted assets. ${election}${size} ${CU_NOTE}`,
+        blocks: [overview()],
+        suggestions: ['Do we qualify for the CCULR?', 'What drives our risk-weighted assets?', 'What does the risk-based capital estimate assume?'],
+      };
+  }
 }
+
+const BANK_REQUEST = /^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bbasel\b|\brisk[- ]weighted\b|\brwa\b|\brisk[- ]weights?\b|\brisk[- ]based (?:capital|ratios?)\b|\bcet ?1\b|\bcommon equity tier 1\b|\btier 2\b|\btotal capital ratio\b|\btier 1 (?:risk[- ]based )?capital ratio\b|\bconservation buffer\b|\bwell[- ]capitali[sz]ed\b|\bprompt corrective\b|\b(?:stay|remain|leave|exit|drop|opt out of|get out of)\b[^.?!]*\b(?:cblr|community bank leverage)\b|\b(?:cblr|community bank leverage ratio)\b[^.?!]*\b(?:or|vs\.?|versus|compared?|instead|full rules|risk[- ]based)\b|\bcapital ratios?\b[^.?!]*\$\s?\d|\$\s?\d[^.?!]*\bcapital ratios?\b)/i;
+// A credit union also asks by NCUA's names.
+const CU_REQUEST = /^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bbasel\b|\brbc\b|\bcculr\b[^.?!]*\b(?:qualif|eligib|criteria|tests?|or|vs\.?|versus)\b|\b(?:qualif|eligib)\w*\b[^.?!]*\b(?:cculr|complex credit union leverage)\b|\bcomplex credit union\b|\brisk[- ]weighted\b|\brwa\b|\brisk[- ]weights?\b|\brisk[- ]based (?:capital|ratios?)\b|\bcet ?1\b|\bcommon equity tier 1\b|\btier 2\b|\btotal capital ratio\b|\btier 1 (?:risk[- ]based )?capital ratio\b|\bconservation buffer\b|\bwell[- ]capitali[sz]ed\b|\bprompt corrective\b|\b(?:stay|remain|leave|exit|drop|opt out of|get out of)\b[^.?!]*\b(?:cblr|community bank leverage)\b|\b(?:cblr|community bank leverage ratio)\b[^.?!]*\b(?:or|vs\.?|versus|compared?|instead|full rules|risk[- ]based)\b|\bcapital ratios?\b[^.?!]*\$\s?\d|\$\s?\d[^.?!]*\bcapital ratios?\b)/i;
 
 export function baselModule(deps: BaselDeps): ModuleSpec {
   const noAccess = 'Basel III capital is for finance and executives.';
@@ -122,15 +181,25 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
     return v;
   };
   const bank = deps.institutionType === 'bank';
+  const cu = async (topic: CuTopic, ctx: ModuleContext, askedBasel = false) => {
+    const v = await svc.creditUnion();
+    if (!v) throw new CoreError('NOT_FOUND', 'There’s no 5300 on file yet, so DI can’t work out the risk-based capital ratio.');
+    return creditUnionView(topic, v, ctx.runId, askedBasel);
+  };
   const spec: ModuleSpec = {
     id: 'basel',
     prefix: 'bas',
-    agent: AGENT,
+    agent: bank ? AGENT : CU_AGENT,
     // A chart of a ratio ("chart CET1 by quarter") goes to Analytics, which draws it from the catalog.
-    request: /^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bbasel\b|\brisk[- ]weighted\b|\brwa\b|\brisk[- ]weights?\b|\brisk[- ]based (?:capital|ratios?)\b|\bcet ?1\b|\bcommon equity tier 1\b|\btier 2\b|\btotal capital ratio\b|\btier 1 (?:risk[- ]based )?capital ratio\b|\bconservation buffer\b|\bwell[- ]capitali[sz]ed\b|\bprompt corrective\b|\b(?:stay|remain|leave|exit|drop|opt out of|get out of)\b[^.?!]*\b(?:cblr|community bank leverage)\b|\b(?:cblr|community bank leverage ratio)\b[^.?!]*\b(?:or|vs\.?|versus|compared?|instead|full rules|risk[- ]based)\b|\bcapital ratios?\b[^.?!]*\$\s?\d|\$\s?\d[^.?!]*\bcapital ratios?\b)/i,
+    request: bank ? BANK_REQUEST : CU_REQUEST,
     noAccess,
-    sources: [{ kind: 'table', label: 'FFIEC 051 Call Report values', ref: 'table:cr_value' }],
-    prompt: ({ tenant, user, title }) => `You are the Basel III capital agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reports capital to the board and examiners.
+    sources: bank ? [{ kind: 'table', label: 'FFIEC 051 Call Report values', ref: 'table:cr_value' }] : CU_SOURCES,
+    prompt: ({ tenant, user, title }) => !bank ? `You are the risk-based capital agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reports capital to the board and examiners.
+
+- "What is our risk-based capital ratio?", "are we well capitalized?": bas_overview.
+- "What counts as risk-based capital?": bas_capital. "What drives risk-weighted assets?": bas_rwa. "How has it moved?": bas_trend.
+- "Do we qualify for the CCULR?", "CCULR or risk-based capital?": bas_cblr. "What does it assume?": bas_assumptions.
+- Every figure is DI's estimate from the 5300, not a filed Schedule I. Basel III applies to banks, not credit unions.` : `You are the Basel III capital agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reports capital to the board and examiners.
 
 - "Show our Basel III capital", "what are our risk-based ratios?", "are we well capitalized?": bas_overview.
 - "What counts as our capital?", "show tier 2": bas_capital. "What drives our risk-weighted assets?": bas_rwa.
@@ -141,6 +210,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
 - Every figure is DI's estimate from the Call Report, not a filed RC-R Part II. Basel III applies to banks; for a credit union, explain the net worth ratio instead.`,
     plan: (t) => {
       if (/\bassum/i.test(t)) return { tool: 'bas_assumptions', args: {} };
+      if (!bank && /\bcculr\b|\bcomplex credit union leverage\b|\bqualif|\beligib/i.test(t)) return { tool: 'bas_cblr', args: {} };
       const kind = WHAT_IF.find(([re]) => re.test(t));
       if ((/\bwhat if\b|\bif we\b/i.test(t) || /\$\s?\d/.test(t)) && kind) {
         const amount = amountIn(t);
@@ -151,16 +221,16 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
       if (/\brisk[- ]weighted\b|\brwa\b|\brisk[- ]weights?\b|\bdensity\b/i.test(t)) return { tool: 'bas_rwa', args: {} };
       if (/\btrend\b|\bover time\b|\bby quarter\b|\bquarter by quarter\b|\bmoved?\b|\blast (?:year|five quarters)\b/i.test(t)) return { tool: 'bas_trend', args: {} };
       if (/\btier 2\b|\bcomponents?\b|\bwhat counts\b|\bdeduct|\bcapital stack\b|\bmake up\b|\bmade up\b/i.test(t)) return { tool: 'bas_capital', args: {} };
-      return { tool: 'bas_overview', args: {} };
+      return { tool: 'bas_overview', args: !bank && /\bbasel\b|\bcet ?1\b|\btier [12]\b/i.test(t) ? { basel: true } : {} };
     },
     tools: [
       {
         name: 'bas_overview',
         description: 'The four Basel III ratios (CET1, tier 1, total capital, leverage) against their minimums, the conservation buffer and well capitalized, with the tightest constraint and the CBLR beside them.',
-        input: z.object({}).strict(),
-        run: async (_: unknown, ctx): Promise<ModuleView> => {
+        input: z.object({ basel: z.boolean().optional().describe('Set for a credit union when Basel, CET1 or tier 1 was asked about.') }).strict(),
+        run: async (a: { basel?: boolean }, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('overview', ctx, a.basel);
           const v = await load();
           const b = blocksFor(spec, ctx.runId, v);
           return { text: `${baselHeadline(v)} ${NOTE}`, blocks: [b.ratios], suggestions: ['What drives our risk-weighted assets?', 'Should we stay in the CBLR?', 'What happens to our risk-based ratios in a severe recession?'] };
@@ -172,7 +242,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
         input: z.object({}).strict(),
         run: async (_: unknown, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('capital', ctx);
           const v = await load();
           const c = v.now.capital;
           return {
@@ -188,7 +258,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
         input: z.object({}).strict(),
         run: async (_: unknown, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('rwa', ctx);
           const v = await load();
           const n = v.now;
           const top = [...n.lines].sort((a, b) => b.rwa - a.rwa).slice(0, 3);
@@ -207,7 +277,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
         input: z.object({}).strict(),
         run: async (_: unknown, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('trend', ctx);
           const v = await load();
           const first = v.quarters[0]!;
           const last = v.now;
@@ -224,7 +294,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
         input: z.object({}).strict(),
         run: async (_: unknown, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('cculr', ctx);
           const v = await load();
           const n = v.now;
           const severe = v.stress?.find((s) => s.key === 'severe');
@@ -242,7 +312,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
         input: z.object({}).strict(),
         run: async (_: unknown, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('other', ctx);
           const v = await load();
           if (!v.stress) throw new CoreError('NOT_FOUND', 'The stress test needs the Call Report and loans, and one of them is missing.');
           const s = v.stress.find((x) => x.key === 'severe')!;
@@ -260,7 +330,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
         input: z.object({ category: z.string().min(3).max(60), amount: z.number().min(-5e9).max(5e9) }).strict(),
         run: async (a: { category: string; amount: number }, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('other', ctx);
           const kind = WHAT_IF.find(([re, name]) => re.test(a.category) || name === a.category.toLowerCase());
           if (!kind) throw new CoreError('INVALID', 'Which kind: commercial real estate, construction, multifamily, C&I, residential mortgages, home equity, auto, consumer, Treasuries, agency securities or municipal bonds?');
           const v = await load();
@@ -281,7 +351,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
         input: z.object({}).strict(),
         run: async (_: unknown, ctx): Promise<ModuleView> => {
           need(ctx);
-          if (!bank) return creditUnionView(deps.pool);
+          if (!bank) return cu('assumptions', ctx);
           const v = await load();
           return { text: `The Call Report gives balances but not every risk weight, so DI assumes the securities mix, which construction loans are high-volatility commercial real estate, and unused commitments (there’s no RC-L). Each assumption is below; replace any with the bank’s own capital worksheet and the ratios update. ${NOTE}`, blocks: [blocksFor(spec, ctx.runId, v).assumptions] };
         },

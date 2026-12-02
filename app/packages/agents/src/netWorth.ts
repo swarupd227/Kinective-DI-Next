@@ -683,7 +683,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
             ? [
               `**${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized).replace(/^./, (c) => c.toUpperCase())} NCUA’s 7% well-capitalized line**, at ${p2(now.ratio)} in ${now.label}.`,
               floor ? `**Board floor:** ${p2(floor.value)}; the ratio is ${gap(now.ratio, floor.value)} it${plan !== undefined ? `, and ${gap(now.ratio, plan)} the ${p2(plan)} plan` : ''}.` : `**Board floor:** no separate board floor on file${plan !== undefined ? `; against the ${p2(plan)} plan it is ${gap(now.ratio, plan)}` : ''}.`,
-              `**Risk-based capital:** ${elected ? `not filed, as the 5300 shows the CCULR elected; it is ${cculr}` : `DI doesn’t calculate it; it is ${cculr}`}.`,
+              `**Risk-based capital:** ${elected ? `not filed, as the 5300 shows the CCULR elected; it is ${cculr}` : `ask “What is our risk-based capital ratio?” for DI’s estimate; it is ${cculr}`}.`,
               `${bench.peer ? `It is ${gap(now.ratio, bench.peer.value)} the ${p2(bench.peer.value)} peer median.` : ''}${under}`.trim(),
             ].filter(Boolean).join('\n\n')
             : `**${p2(now.ratio)} at ${now.label}**: ${standing(now.ratio, plan, bench.peer?.value)}. It is ${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized)} NCUA’s 7% well-capitalized line and ${cculr}.${floor ? ` It is ${gap(now.ratio, floor.value)} the board’s ${p2(floor.value)} floor.` : ''}${under}`;
