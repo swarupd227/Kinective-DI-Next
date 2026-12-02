@@ -5,6 +5,7 @@
 // the bank files RC-R Part II itself only if it leaves the CBLR. Basel III does not apply to credit
 // unions, so a credit union hears about its net worth ratio instead.
 import { z } from 'zod';
+import { newBlockId } from './answer.ts';
 import type { Block, DiTake, TableBlock } from '@dinext/block-schemas';
 import { BASEL_THRESHOLDS, BaselService, CBLR_PCT, CONSERVATION_BUFFER, CoreError, type RatioKey } from '@dinext/di-core';
 import type { Pool } from '@dinext/tenant-db';
@@ -103,22 +104,27 @@ const blocksFor = (who: Who, runId: string, v: View) => {
 type CuView = NonNullable<Awaited<ReturnType<BaselService['creditUnion']>>>;
 type CuTopic = 'overview' | 'capital' | 'rwa' | 'trend' | 'cculr' | 'assumptions' | 'other';
 const CU_AGENT = 'Risk-based capital';
-const CU_NOTE = 'DI’s estimate from the 5300 and the assumptions shown, not a filed Schedule I.';
+// Said once an answer: on the card, or as one sentence where there's no card subtitle to carry it.
+const CU_NOTE = 'DI’s estimate from the 5300 and its stated assumptions, not a filed Schedule I.';
+/** Millions to one decimal, as shown, so a reader's addition agrees with the sentence. */
+const shown = (n: number) => Math.round(n / 1e5) * 1e5;
 const CU_SOURCES = [{ kind: 'table' as const, label: '5300 Call Report', ref: 'table:cr_value' }];
 const testPhrase = (t: CuView['now']['tests'][number]) => `${t.name.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())} ${p2(t.value)} (${t.rule} ${t.limit}%)`;
+
+const AFFECTS: Record<string, string> = { Basis: 'Everything', 'Unused commitments': 'Risk weights, CCULR test', 'Not included': 'Capital and risk weights', 'Rule text': 'Everything' };
 
 /** A credit union's answer: NCUA's risk-based capital ratio beside the CCULR, never Basel III. */
 function creditUnionView(topic: CuTopic, v: CuView, runId: string, askedBasel: boolean): ModuleView {
   const n = v.now;
   const who = { agent: CU_AGENT, sources: CU_SOURCES };
   const t = (title: string, op: string, cols: TableBlock['data']['columns'], rs: Record<string, string | number>[], subtitle?: string) => ({ ...moduleTable(who, title, runId, op, cols, rs, n.end), ...(subtitle ? { subtitle } : {}) }) as Block;
-  const stands = n.ratio >= 10 ? 'at or above the 10% needed to be well capitalized' : n.ratio >= 8 ? 'adequately capitalized (8%), short of the 10% for well capitalized' : 'below the 8% needed to be adequately capitalized';
+  const stands = n.ratio >= 10 ? `${(n.ratio - 10).toFixed(2)} points above the 10% needed to be well capitalized` : n.ratio >= 8 ? 'adequately capitalized (8%), short of the 10% for well capitalized' : 'below the 8% needed to be adequately capitalized';
   const election = n.elected
-    ? `We have elected the CCULR, so this ratio isn’t filed: the CCULR is **${p2(n.netWorthRatio)}** against 9%, and we ${n.qualifies ? 'meet all four tests to use it' : 'don’t meet every test to use it'}.`
+    ? `We elected the CCULR, so this ratio isn’t filed: the CCULR is **${p2(n.netWorthRatio)}** against 9%, and we ${n.qualifies ? 'meet all four tests to use it' : 'don’t meet every test to use it'}.`
     : `We have not elected the CCULR, so this is the measure that applies beside the net worth ratio of ${p2(n.netWorthRatio)}.`;
   const size = n.complex ? '' : ` With assets of ${m(n.assets)} the credit union isn’t complex (over $500 million), so neither measure applies to it.`;
-  const tests = () => t(`CCULR qualifying tests, ${n.quarter}`, 'capital.cculr', [text('test', 'Test'), text('now', 'Now'), text('limit', 'Needs'), text('result', 'Result')], n.tests.map((x) => ({ test: x.name, now: p2(x.value), limit: `${x.rule} ${x.limit}%`, result: x.met ? 'Meets' : 'Does not meet' })), 'Goodwill, intangibles and trading assets are from the 5300; off-balance-sheet exposures are estimated.');
-  const overview = () => t(`Capital measures, ${n.quarter}`, 'capital.rbc', [text('measure', 'Measure'), text('now', 'Now'), text('well', 'Well capitalized'), text('status', 'How it applies')], [
+  const tests = () => t(`CCULR qualifying tests, ${n.quarter}`, 'capital.cculr', [text('test', 'Test'), text('now', n.quarter), text('limit', 'Needs'), text('result', 'Result')], n.tests.map((x) => ({ test: x.name.startsWith('Off-balance') ? `${x.name} (estimated)` : x.name, now: p2(x.value), limit: `${x.rule} ${x.limit}%`, result: x.met ? 'Meets' : 'Does not meet' })), 'Goodwill, intangibles and trading assets are from the 5300; off-balance-sheet exposures are estimated.');
+  const overview = () => t(`Capital measures, ${n.quarter}`, 'capital.rbc', [text('measure', 'Measure'), text('now', n.quarter), text('well', 'Well capitalized'), text('status', 'How it applies')], [
     { measure: 'Risk-based capital ratio (estimate)', now: p2(n.ratio), well: '10%', status: n.elected ? 'Not filed: CCULR elected' : 'Applies' },
     { measure: 'CCULR', now: p2(n.netWorthRatio), well: '9%', status: n.elected ? 'Elected' : 'Not elected' },
     { measure: 'Net worth ratio', now: p2(n.netWorthRatio), well: '7%', status: 'Applies to every credit union' },
@@ -126,39 +132,56 @@ function creditUnionView(topic: CuTopic, v: CuView, runId: string, askedBasel: b
   switch (topic) {
     case 'capital':
       return {
-        text: `The risk-based capital numerator is **${m(n.numerator)}** at ${n.quarter}: undivided earnings, reserves and the loan allowance, less the NCUSIF deposit, goodwill and other intangibles. Net worth, for comparison, is ${m(n.netWorth)}. ${CU_NOTE}`,
-        blocks: [t('Risk-based capital numerator', 'capital.numerator', [text('item', 'Item'), text('code', 'Account'), { field: 'amount', headerName: 'Amount', type: 'currency' }], [...n.elements.filter((e) => e.amount).map((e) => ({ item: e.name, code: e.code, amount: Math.round(e.amount) })), ...n.deductions.filter((e) => e.amount).map((e) => ({ item: `Less: ${e.name}`, code: e.code, amount: -Math.round(e.amount) })), { item: 'Risk-based capital', code: '', amount: Math.round(n.numerator) }])],
+        text: `The risk-based capital numerator is **${m(n.numerator)}** at ${n.quarter}: undivided earnings, reserves and the loan allowance, less the NCUSIF deposit${n.deductions.slice(1, 3).some((d) => d.amount) ? ', goodwill and other intangibles' : ' (there’s no goodwill or other intangible to deduct)'}. Net worth, for comparison, is ${m(n.netWorth)}.`,
+        blocks: [t('Risk-based capital numerator', 'capital.numerator', [text('item', 'Item'), text('code', 'Account'), { field: 'amount', headerName: 'Amount', type: 'currency' }], [...n.elements.filter((e) => e.amount).map((e) => ({ item: e.name, code: e.code, amount: Math.round(e.amount) })), ...n.deductions.filter((e) => e.amount).map((e) => ({ item: `Less: ${e.name}`, code: e.code, amount: -Math.round(e.amount) })), { item: 'Total risk-based capital', code: '', amount: Math.round(n.numerator) }], CU_NOTE)],
         suggestions: ['What drives our risk-weighted assets?', 'What is our risk-based capital ratio?'],
       };
     case 'rwa': {
       const top = [...n.lines].sort((a, b) => b.rwa - a.rwa).slice(0, 3);
       return {
-        text: `Risk-weighted assets are **${m(n.rwa)}**, ${n.density.toFixed(0)}% of ${m(n.assets)} in total assets. The largest are ${top.map((l) => `${l.name.toLowerCase().replace(', current', '')} (${m(l.rwa)} weighted, at ${l.weightPct}%)`).join(', ')}. ${CU_NOTE}`,
-        blocks: [t('Risk-weighted assets', 'capital.rwa', [text('name', 'Item'), { field: 'exposure', headerName: 'Exposure', type: 'currency' }, text('weight', 'Weight'), { field: 'rwa', headerName: 'Risk-weighted', type: 'currency' }], [...[...n.lines].sort((a, b) => b.rwa - a.rwa || b.exposure - a.exposure).map((l) => ({ name: l.name, exposure: Math.round(l.exposure), weight: `${l.weightPct}%`, rwa: Math.round(l.rwa) })), { name: 'Total', exposure: Math.round(n.lines.reduce((s, l) => s + l.exposure, 0)), weight: '', rwa: Math.round(n.rwa) }], 'Largest first. Off-balance-sheet lines are unused commitments, before conversion.')],
+        text: `Risk-weighted assets are **${m(n.rwa)}**, ${n.density.toFixed(0)}% of ${m(n.assets)} in total assets. The largest are ${top.map((l) => `${l.name.toLowerCase().replace(', current', '')} (${m(l.rwa)} weighted, at ${l.weightPct}%)`).join(', ').replace(/, (?=[^,]*\([^()]*\)$)/, ' and ')}.`,
+        blocks: [t('Risk-weighted assets', 'capital.rwa', [text('name', 'Item'), { field: 'exposure', headerName: 'Exposure', type: 'currency' }, text('weight', 'Weight'), { field: 'rwa', headerName: 'Risk-weighted', type: 'currency' }], [...[...n.lines].sort((a, b) => b.rwa - a.rwa || b.exposure - a.exposure).map((l) => ({ name: l.name, exposure: Math.round(l.exposure), weight: `${l.weightPct}%`, rwa: Math.round(l.rwa) })), { name: 'Total', exposure: Math.round(n.lines.reduce((s, l) => s + l.exposure, 0)), weight: '', rwa: Math.round(n.rwa) }], `Largest first. Off-balance-sheet lines are unused commitments, before conversion. ${CU_NOTE}`)],
         suggestions: ['What counts as our risk-based capital?', 'What does the risk-based capital estimate assume?'],
       };
     }
     case 'trend': {
       const first = v.quarters[0]!;
+      const chart: Block = {
+        id: newBlockId('cht'),
+        type: 'chart',
+        version: '2.0.0',
+        title: 'Capital ratios by quarter',
+        provenance: { agent: CU_AGENT, runId, operations: ['capital.chart'], sources: [] },
+        freshness: { kind: 'workflow_event' },
+        a11y: { summary: `Line chart of the risk-based capital ratio (${p2(first.ratio)} to ${p2(n.ratio)}) and the CCULR (${p2(first.netWorthRatio)} to ${p2(n.netWorthRatio)}), ${first.quarter} to ${n.quarter}.` },
+        data: {
+          chartType: 'line',
+          dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'rbc', displayName: 'Risk-based (estimate)' }, { name: 'cculr', displayName: 'CCULR' }], source: v.quarters.map((q) => [q.quarter, Math.round(q.ratio * 100) / 100, q.netWorthRatio]) },
+          series: [{ name: 'Risk-based (estimate)', encode: { x: 'x', y: 'rbc' } }, { name: 'CCULR', encode: { x: 'x', y: 'cculr' } }],
+          axes: { y: [{ unit: 'percent' }] },
+          legend: true,
+          markLines: [{ value: 10, label: 'Risk-based 10%' }, { value: 9, label: 'CCULR 9%' }],
+        },
+      };
       return {
-        text: `From ${first.quarter} to ${n.quarter}, the risk-based capital ratio went from ${p2(first.ratio)} to **${p2(n.ratio)}** and the CCULR from ${p2(first.netWorthRatio)} to **${p2(n.netWorthRatio)}**. ${CU_NOTE}`,
-        blocks: [t('Capital ratios by quarter', 'capital.trend', [text('quarter', 'Quarter'), { field: 'rwa', headerName: 'Risk-weighted assets', type: 'currency' }, text('rbc', 'Risk-based capital'), text('cculr', 'CCULR')], v.quarters.map((q) => ({ quarter: q.quarter, rwa: Math.round(q.rwa), rbc: p2(q.ratio), cculr: p2(q.netWorthRatio) })))],
+        text: `From ${first.quarter} to ${n.quarter}, the estimated risk-based capital ratio went from ${p2(first.ratio)} to **${p2(n.ratio)}** and the CCULR from ${p2(first.netWorthRatio)} to **${p2(n.netWorthRatio)}**.`,
+        blocks: [chart, t('Capital ratios by quarter', 'capital.trend', [text('quarter', 'Quarter'), { field: 'rwa', headerName: 'Risk-weighted assets', type: 'currency' }, { field: 'rbc', headerName: 'Risk-based capital ratio', type: 'percent' }, { field: 'cculr', headerName: 'CCULR', type: 'percent' }], v.quarters.map((q) => ({ quarter: q.quarter, rwa: Math.round(q.rwa), rbc: Math.round(q.ratio * 100) / 100, cculr: q.netWorthRatio })), CU_NOTE)],
         suggestions: ['Do we qualify for the CCULR?'],
       };
     }
     case 'cculr': {
       const failed = n.tests.filter((x) => !x.met);
       return {
-        text: `**${n.qualifies ? 'Yes, we qualify for the CCULR' : 'No, we don’t qualify for the CCULR'}** on the ${n.quarter} figures: ${failed.length ? `${failed.map(testPhrase).join(', ')} ${failed.length === 1 ? 'fails' : 'fail'}` : `the CCULR is ${p2(n.netWorthRatio)} against 9%, and all four tests are met`}. It needs ${m(n.netWorth - n.aboveCculr)} of net worth at 9%; we have ${m(Math.abs(n.aboveCculr))} ${n.aboveCculr >= 0 ? 'more than that' : 'less than that'}. Under the risk-based ratio instead we’d be at ${p2(n.ratio)} against 10%, ${m(Math.abs(n.aboveWell))} ${n.aboveWell >= 0 ? 'above' : 'below'}. Which to use is the board’s decision.${size} The off-balance-sheet test rests on assumed unused commitments.`,
+        text: `**${n.qualifies ? 'Yes, we qualify for the CCULR' : 'No, we don’t qualify for the CCULR'}** on the ${n.quarter} figures: ${failed.length ? `${failed.map(testPhrase).join(', ')} ${failed.length === 1 ? 'fails' : 'fail'}` : `the CCULR is ${p2(n.netWorthRatio)} against 9%, and all four tests are met`}. 9% needs ${m(n.netWorth - n.aboveCculr)} of net worth; ours is ${m(n.netWorth)}, ${m(Math.abs(shown(n.netWorth) - shown(n.netWorth - n.aboveCculr)))} ${n.aboveCculr >= 0 ? 'more' : 'less'}. ${n.elected ? 'We elected the CCULR; the board could switch back to the risk-based ratio' : 'We have not elected it; that is the board’s decision. Under the risk-based ratio'}${n.elected ? ', where' : ''} we’d be at an estimated ${p2(n.ratio)} against 10%, ${m(Math.abs(n.aboveWell))} ${n.aboveWell >= 0 ? 'above' : 'below'}.${size} The off-balance-sheet test is estimated from assumed unused commitments.`,
         blocks: [tests()],
         suggestions: ['What is our risk-based capital ratio?', 'How have our risk-based ratios moved by quarter?'],
       };
     }
     case 'assumptions':
-      return { text: `The 5300 lines DI holds don’t give every risk weight, so DI assumes what’s listed below. Replace any with the credit union’s own capital worksheet. ${CU_NOTE}`, blocks: [t('Risk-based capital assumptions', 'capital.assumptions', [text('item', 'Assumption'), text('detail', 'Detail')], v.assumptions.map(([item, detail]) => ({ item, detail })))] };
+      return { text: `The 5300 doesn’t split every balance finely enough to give it a risk weight, so DI assumes what’s listed below. If our own capital worksheet differs, ours should win. This is DI’s estimate, not a filed Schedule I.`, blocks: [t('Risk-based capital assumptions', 'capital.assumptions', [text('item', 'Assumption'), text('affects', 'Affects'), text('detail', 'Detail')], v.assumptions.map(([item, detail]) => ({ item, affects: AFFECTS[item] ?? 'Risk weights', detail })))], suggestions: ['What is our risk-based capital ratio?', 'What drives our risk-weighted assets?'] };
     default:
       return {
-        text: `${topic === 'other' ? 'DI doesn’t run stress tests or what-ifs on the risk-based ratio yet. Here is where it stands. ' : ''}${askedBasel ? 'Basel III applies to banks; a credit union’s version is NCUA’s risk-based capital ratio. ' : ''}On DI’s estimate our **risk-based capital ratio** is **${p2(n.ratio)}** at ${n.quarter}, ${stands}: ${m(n.numerator)} of capital over ${m(n.rwa)} of risk-weighted assets. ${election}${size} ${CU_NOTE}`,
+        text: `${topic === 'other' ? 'DI doesn’t run stress tests or what-ifs on the risk-based ratio yet. Here is where it stands. ' : ''}${askedBasel ? 'Basel III applies to banks; a credit union’s version is NCUA’s risk-based capital ratio. ' : ''}Our **risk-based capital ratio** is an estimated **${p2(n.ratio)}** at ${n.quarter}, ${stands}: ${m(n.numerator)} of capital over ${m(n.rwa)} of risk-weighted assets. ${election}${size}`,
         blocks: [overview()],
         suggestions: ['Do we qualify for the CCULR?', 'What drives our risk-weighted assets?', 'What does the risk-based capital estimate assume?'],
       };

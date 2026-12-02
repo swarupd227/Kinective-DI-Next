@@ -56,12 +56,15 @@ for (const [schema, type] of [['dinext_t_test_bank', 'bank'], ['dinext_t_test_cu
       it('answers the ratio, the CCULR tests, capital, risk weights, the trend and the assumptions', async () => {
         const o = await ask('What is our risk-based capital ratio?');
         expect(o.out.outcome).toBe('answer');
-        expect(o.text).toMatch(/^On DI’s estimate our \*\*risk-based capital ratio\*\* is \*\*\d+\.\d\d%\*\*.*elected the CCULR.*not a filed Schedule I/);
+        expect(o.text).toMatch(/^Our \*\*risk-based capital ratio\*\* is an estimated \*\*\d+\.\d\d%\*\*.*points above.*elected the CCULR/);
         expect((await ask('What are our Basel III ratios?')).text).toMatch(/^Basel III applies to banks/);
         expect((await ask('Do we qualify for the CCULR?')).text).toMatch(/^\*\*Yes, we qualify for the CCULR\*\*/);
         expect((await ask('What counts as our risk-based capital?')).text).toMatch(/numerator is \*\*\$/);
         expect((await ask('What drives our risk-weighted assets?')).text).toMatch(/Risk-weighted assets are \*\*\$/);
         expect((await ask('How have our risk-based ratios moved by quarter?')).text).toMatch(/^From Q\d \d{4} to Q\d \d{4}/);
+        const trend = await ask('How have our risk-based ratios moved by quarter?');
+        expect(trend.blocks.map((b) => b.type)).toEqual(['chart', 'table']);
+        for (const b of trend.blocks) expect(blockSchema.safeParse(b).success).toBe(true);
         expect((await ask('What does the risk-based capital estimate assume?')).blocks[0]!.type).toBe('table');
         for (const q of ['What is our risk-based capital ratio?', 'Show our RBC ratio', 'Do we qualify for the CCULR?']) expect(spec.request.test(q), q).toBe(true);
         expect(spec.request.test('Are we on the CCULR?')).toBe(false);

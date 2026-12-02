@@ -228,6 +228,8 @@ export function buildOption(block: ChartBlock, theme: ChartTheme, reducedMotion:
       splitLine: { lineStyle: { color: theme.grid } },
       axisLabel: { color: theme.muted, fontFamily: theme.fontFamily, formatter: (v: number) => formatAxis(v, y.unit, y.unit === unit ? decimals : undefined) },
       scale: chartType === 'line' || chartType === 'area',
+      // A reference line below every point would fall off a scaled axis, so the axis reaches down to it.
+      ...(markLines?.length && (chartType === 'line' || chartType === 'area') ? { min: (e: { min: number }) => { const low = Math.min(...markLines.map((m) => m.value)); return low <= e.min ? Math.floor(low) - 1 : undefined; } } : {}),
     })),
     series: series.map((s, i) => {
       const color = colorOf(s);
