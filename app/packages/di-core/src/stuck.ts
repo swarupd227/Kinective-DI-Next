@@ -179,9 +179,9 @@ export interface PullThrough {
   days: number;
   categories: { category: string; approved: number; funded: number; late: number }[];
   /** Approved, still not funded and not recorded as lost, largest first. */
-  unfunded: { applicationId: number; name: string; amount: number; product: string; decided: string; scheduled: string | null }[];
+  unfunded: { applicationId: number; name: string; amount: number; product: string; decided: string; scheduled: string | null; category: string }[];
   /** Applications that ended without a loan in the period, newest record first. */
-  lost: { applicationId: number; name: string; outcome: StuckOutcome; lenderType: string | null }[];
+  lost: { applicationId: number; name: string; outcome: StuckOutcome; lenderType: string | null; category: string }[];
 }
 
 export interface StuckWho {
@@ -466,23 +466,23 @@ export class StuckService {
         GROUP BY a.loan_category ORDER BY approved DESC`,
       [...params, from, addDays(asOf, -UNFUNDED_AFTER)],
     );
-    const waiting = await rows<{ application_id: number; first_name: string; last_name: string; amount: unknown; product: string; decided_date: unknown; expected_close: unknown }>(
+    const waiting = await rows<{ application_id: number; first_name: string; last_name: string; amount: unknown; product: string; decided_date: unknown; expected_close: unknown; category: string }>(
       this.pool,
-      `SELECT a.application_id, p.first_name, p.last_name, a.amount, a.product, a.decided_date, a.expected_close FROM cdm_loan_application a JOIN cdm_location l ON l.int_id = a.branch_id JOIN cdm_party p ON p.party_id = a.party_id
+      `SELECT a.application_id, p.first_name, p.last_name, a.amount, a.product, a.decided_date, a.expected_close, a.loan_category AS category FROM cdm_loan_application a JOIN cdm_location l ON l.int_id = a.branch_id JOIN cdm_party p ON p.party_id = a.party_id
         WHERE ${where.join(' AND ')} AND a.status_code IN ('APPROVED', 'AUTO_APPROVED') AND a.funded_date IS NULL AND a.decided_date BETWEEN ? AND ?
           AND NOT EXISTS (SELECT 1 FROM lap_outcome o WHERE o.application_id = a.application_id AND o.outcome IN (?)) ORDER BY a.amount DESC`,
       [...params, from, addDays(asOf, -UNFUNDED_AFTER), CLOSING],
     );
     // Lost means closed without a loan. "Not reached" counts only once the application was withdrawn:
     // on an open one it is a call to try again.
-    const lost = await rows<{ application_id: number; first_name: string; last_name: string; outcome: StuckOutcome; lender_type: string | null }>(
+    const lost = await rows<{ application_id: number; first_name: string; last_name: string; outcome: StuckOutcome; lender_type: string | null; category: string }>(
       this.pool,
-      `SELECT a.application_id, p.first_name, p.last_name, o.outcome, o.lender_type FROM lap_outcome o JOIN cdm_loan_application a ON a.application_id = o.application_id JOIN cdm_location l ON l.int_id = a.branch_id JOIN cdm_party p ON p.party_id = a.party_id
+      `SELECT a.application_id, p.first_name, p.last_name, o.outcome, o.lender_type, a.loan_category AS category FROM lap_outcome o JOIN cdm_loan_application a ON a.application_id = o.application_id JOIN cdm_location l ON l.int_id = a.branch_id JOIN cdm_party p ON p.party_id = a.party_id
         WHERE ${where.join(' AND ')} AND a.funded_date IS NULL AND (o.outcome IN (?) OR (o.outcome = 'not_reached' AND a.status_code = 'WITHDRAWN')) AND o.recorded_on >= ? ORDER BY o.outcome_id DESC`,
       [...params, CLOSING, from],
     );
     const latest = [...new Map([...lost].reverse().map((x) => [x.application_id, x])).values()].reverse();
-    return { asOf, days, unfunded: waiting.map((w) => ({ applicationId: w.application_id, name: `${w.first_name} ${w.last_name}`, amount: Number(w.amount), product: w.product, decided: day(w.decided_date), scheduled: w.expected_close && day(w.expected_close) >= asOf ? day(w.expected_close) : null })), categories: categories.map((c) => ({ category: c.category, approved: Number(c.approved), funded: Number(c.funded), late: Number(c.late) })), lost: latest.map((x) => ({ applicationId: x.application_id, name: `${x.first_name} ${x.last_name}`, outcome: x.outcome, lenderType: x.lender_type })) };
+    return { asOf, days, unfunded: waiting.map((w) => ({ applicationId: w.application_id, name: `${w.first_name} ${w.last_name}`, amount: Number(w.amount), product: w.product, decided: day(w.decided_date), scheduled: w.expected_close && day(w.expected_close) >= asOf ? day(w.expected_close) : null, category: w.category })), categories: categories.map((c) => ({ category: c.category, approved: Number(c.approved), funded: Number(c.funded), late: Number(c.late) })), lost: latest.map((x) => ({ applicationId: x.application_id, name: `${x.first_name} ${x.last_name}`, outcome: x.outcome, lenderType: x.lender_type, category: x.category })) };
   }
 }
 

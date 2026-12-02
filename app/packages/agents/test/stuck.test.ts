@@ -149,22 +149,28 @@ describe('a follow-up on a stuck application', () => {
 describe('pull-through', () => {
   const base = { asOf: '2026-10-25', days: 120, categories: [{ category: 'Auto', approved: 29, funded: 28, late: 0 }, { category: 'HELOC', approved: 18, funded: 17, late: 0 }] };
   const waiting = [
-    { applicationId: 1301, name: 'Grace Green', amount: 138_500, product: 'HELOC', decided: '2026-10-12', scheduled: '2026-11-04' },
-    { applicationId: 78, name: 'Gary Powell', amount: 28_600, product: 'Auto loan', decided: '2026-10-09', scheduled: null },
+    { applicationId: 1301, name: 'Grace Green', amount: 138_500, product: 'HELOC', decided: '2026-10-12', scheduled: '2026-11-04', category: 'HELOC' },
+    { applicationId: 78, name: 'Gary Powell', amount: 28_600, product: 'Auto loan', decided: '2026-10-09', scheduled: null, category: 'Auto' },
   ];
 
   it('keeps what is still due to close apart from what was lost, and names both', () => {
-    const said = pullThroughSentence({ ...base, unfunded: waiting, lost: [{ applicationId: 5, name: 'Lee Park', outcome: 'withdrawn', lenderType: null }, { applicationId: 6, name: 'Sam Cole', outcome: 'not_reached', lenderType: null }] }, 'at Westport');
-    expect(said).toContain('**45 of 47 approved applications funded** at Westport in the last 120 days; none of them late');
-    expect(said).toContain('**2 approved but not funded yet**: Grace Green ($138,500 HELOC, closing Nov 4) and Gary Powell ($28,600 auto loan, no closing date since approval on Oct 9).');
+    const said = pullThroughSentence({ ...base, unfunded: waiting, lost: [{ applicationId: 5, name: 'Lee Park', outcome: 'withdrawn', lenderType: null, category: 'Auto' }, { applicationId: 6, name: 'Sam Cole', outcome: 'not_reached', lenderType: null, category: 'Auto' }] }, 'at Westport');
+    expect(said).toContain('**Pull-through is 95.7%** at Westport: 45 of 47 approved applications funded in the last 120 days, none of them more than 10 days after approval.');
+    expect(said).toContain('**2 approved more than 10 days ago are still not funded**: Grace Green ($138,500 HELOC, closing Nov 4) and Gary Powell ($28,600 auto loan, no closing date since approval on Oct 9).');
     expect(said).toContain('2 applications were lost in the same period: Lee Park withdrew, reason not given; we couldn’t reach Sam Cole.');
   });
 
   it('counts the losses by reason when there are too many to name', () => {
-    const lost = [1, 2, 3, 4].map((n) => ({ applicationId: n, name: `Member ${n}`, outcome: 'financed_elsewhere' as const, lenderType: n < 4 ? 'Dealer' : 'Another lender' }));
+    const lost = [1, 2, 3, 4].map((n) => ({ applicationId: n, name: `Member ${n}`, outcome: 'financed_elsewhere' as const, lenderType: n < 4 ? 'Dealer' : 'Another lender', category: 'Auto' }));
     const said = pullThroughSentence({ ...base, unfunded: [], lost }, 'across all branches');
     expect(said).toContain('4 applications were lost in the same period: 3 financed elsewhere (a dealer); 1 financed elsewhere (another lender).');
-    expect(said).not.toContain('not funded yet');
+    expect(said).not.toContain('still not funded');
+  });
+
+  it('answers about one kind of loan with its own rate', () => {
+    const said = pullThroughSentence({ ...base, unfunded: waiting, lost: [] }, 'across all branches', 'Auto');
+    expect(said).toContain('**Auto pull-through is 96.6%** across all branches: 28 of 29');
+    expect(said).toContain('**1 approved more than 10 days ago is still not funded**: Gary Powell');
   });
 });
 

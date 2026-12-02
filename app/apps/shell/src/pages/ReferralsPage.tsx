@@ -58,7 +58,7 @@ export function ReferralsPage() {
     <div className={page.page}>
       <header className={page.header}>
         <h1 className={page.title}>Referrals</h1>
-        <p className={page.lede}>{data ? (data.counts.overdue ? 'Overdue first, then oldest, so nothing waits too long.' : 'Oldest first, so nothing waits too long.') : `Work on your ${terms.person}s’ referrals, or ask DI what’s on your plate.`}</p>
+        <p className={page.lede}>{data ? (data.counts.overdue ? 'Overdue first, most urgent at the top: priority counts as well as days late.' : 'Oldest first, so nothing waits too long.') : `Work on your ${terms.person}s’ referrals, or ask DI what’s on your plate.`}</p>
         <SegmentedControl
           label="Referrals view"
           value={active}
@@ -174,7 +174,7 @@ function Row({ item, showAssignee, selected, onOpen, edit, compact }: { item: Re
             ))}
           </select>
           {/* Every row keeps the same three columns: with no one to pass it to, the holder shows as text. */}
-          {team.length === 0 && <span className={styles.inlineName}>{item.assignee?.name ?? 'Not claimed'}</span>}
+          {team.length === 0 && <span className={styles.inlineName}>{item.assignee ? `${item.assignee.name}, only holder` : 'Not claimed'}</span>}
           {team.length > 0 && (
             <select aria-label={`Assignee of ${label}`} value={item.assignee?.employeeId ?? ''} disabled={act.isPending} onChange={(e) => act.mutate({ kind: 'assign', employeeId: Number(e.target.value) })}>
               {!item.assignee && <option value="">Not claimed</option>}

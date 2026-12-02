@@ -158,7 +158,9 @@ export function NavRail() {
               {gi === 0 && expanded && (
                 <section className={styles.tasks} aria-label="Your tasks">
                   <h2 className={styles.groupTitle}>Recent tasks</h2>
-                  {tasks.length === 0 ? (
+                  {threads.isPending ? (
+                    <p className={styles.tasksEmpty}>Loading your tasks…</p>
+                  ) : tasks.length === 0 ? (
                     <p className={styles.tasksEmpty}>Tasks you start appear here, so you can leave and come back.</p>
                   ) : (
                     <ul className={styles.taskList}>

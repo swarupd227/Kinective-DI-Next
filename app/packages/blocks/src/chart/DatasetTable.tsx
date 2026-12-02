@@ -29,7 +29,7 @@ export function DatasetTable({ block }: { block: ChartBlock }) {
                   </th>
                 ) : (
                   <td key={c} className="dn-num">
-                    {typeof cell === 'number' ? formatValue(cell, unit) : String(cell ?? '—')}
+                    {typeof cell === 'number' ? formatValue(cell, unit, { decimals: unit === 'percent' ? 2 : undefined }) : String(cell ?? '—')}
                   </td>
                 ),
               )}

@@ -3,6 +3,7 @@
 // Routes other than Home load on demand to keep the initial bundle within budget (spec 11.1, 11.10).
 import { lazy, Suspense, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router';
+import { Skeleton } from '@dinext/ui';
 import { RouteError } from './shell/RouteError.tsx';
 import { Root } from './Root.tsx';
 import { AppShell } from './shell/AppShell.tsx';
@@ -34,7 +35,8 @@ const AuditLogPage = lazy(() => import('./pages/AuditLogPage.tsx').then((m) => (
 const RunTracePage = lazy(() => import('./pages/AuditLogPage.tsx').then((m) => ({ default: m.RunTracePage })));
 const ReportPage = lazy(() => import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportPage })));
 
-const page = (el: ReactNode) => <Suspense fallback={null}>{el}</Suspense>;
+// A page still loading shows its shape, never an empty main area.
+const page = (el: ReactNode) => <Suspense fallback={<Skeleton height="320px" radius="md" />}>{el}</Suspense>;
 const guarded = (app: AppId, el: ReactNode) => page(<RequireApp app={app}>{el}</RequireApp>);
 
 export const router = createBrowserRouter([

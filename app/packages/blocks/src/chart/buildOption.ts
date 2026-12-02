@@ -29,6 +29,9 @@ export function pointCount(block: ChartBlock): number {
   return block.data.dataset.source.length * (block.data.chartType === 'map' ? 1 : block.data.series.length);
 }
 
+/** Two dashes, for the legend mark of a dashed series. */
+const DASHES = 'path://M0 0h5v2H0zM7 0h5v2H7z';
+
 /** Room the y-axis labels and the grid's margins take from a chart's width, roughly. */
 const Y_AXIS_PX = 64;
 /** A category label this wide or wider wraps onto two lines, as on a desktop. */
@@ -210,8 +213,11 @@ export function buildOption(block: ChartBlock, theme: ChartTheme, reducedMotion:
   const xLabels = dataset.source.map((row) => String(row[Math.max(xAt, 0)] ?? ''));
   return {
     ...base,
+    // A dashed line's legend mark is dashed too, so the two can be matched without relying on colour.
+    ...(chartType === 'line' && legend !== false && comparisons.length ? { legend: { ...(base.legend as object), data: series.map((x) => (x.comparison ? { name: x.name, icon: DASHES } : { name: x.name })) } } : {}),
     // ECharts 6 keeps axis labels inside the grid by default (outerBounds), replacing containLabel.
-    grid: { left: 8, right: 16, top: legend === false ? 12 : 36, bottom: 8 },
+    // Four or more names wrap onto a second row on a phone, so they get room for it.
+    grid: { left: 8, right: 16, top: legend === false ? 12 : series.length >= 4 ? 56 : 36, bottom: 8 },
     xAxis: {
       type: chartType === 'scatter' ? 'value' : 'category',
       name: axes?.x?.title,
@@ -240,11 +246,11 @@ export function buildOption(block: ChartBlock, theme: ChartTheme, reducedMotion:
         yAxisIndex: s.yAxisIndex ?? 0,
         stack: stacked ? (s.stack ?? 'total') : s.stack,
         // The series colour also drives the legend swatch, so prior periods read lighter there too.
-        color: s.comparison ? withAlpha(color, isLine ? 0.6 : 0.4) : color,
+        color: s.comparison ? withAlpha(color, isLine ? 0.8 : 0.4) : color,
         barMaxWidth: 28,
         barGap: '12%',
         itemStyle: isLine ? undefined : { borderRadius: stacked ? 0 : [3, 3, 0, 0] },
-        lineStyle: isLine ? { width: s.comparison ? 1.5 : 2.25, type: s.comparison ? 'dashed' : 'solid', color: s.comparison ? withAlpha(color, 0.6) : color } : undefined,
+        lineStyle: isLine ? { width: s.comparison ? 1.5 : 2.25, type: s.comparison ? 'dashed' : 'solid', color: s.comparison ? withAlpha(color, 0.8) : color } : undefined,
         areaStyle: chartType === 'area' || type === 'area' ? { opacity: 0.12 } : undefined,
         showSymbol: false,
         symbolSize: 6,

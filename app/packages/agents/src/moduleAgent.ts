@@ -29,6 +29,8 @@ export interface ModuleContext {
 
 /** What a read shows. Code writes all of it; the model only chooses the tool. */
 export interface ModuleView {
+  /** This answer is whole, though others from the same agent may take a remark from the model. */
+  complete?: boolean;
   text: string;
   blocks?: Block[];
   suggestions?: string[];
@@ -274,7 +276,7 @@ const jsonSchema = (schema: z.ZodType) => {
 const contextOf = (t: ModuleTurn): ModuleContext => ({ user: t.user, purviewBranches: t.purviewBranches, employeeId: t.employeeId, modules: t.modules, leads: t.leads, runId: t.runId, threadId: t.threadId });
 
 async function show(spec: ModuleSpec, s: { view?: ModuleView; draft?: ModuleDraft }, message: string, input: ModuleTurn, sink: RunSink, base: Pick<ModuleOutcome, 'toolCalls' | 'usage'>): Promise<ModuleOutcome> {
-  const extra = message && !spec.complete ? ` ${message}` : '';
+  const extra = message && !spec.complete && !s.view?.complete ? ` ${message}` : '';
   if (s.draft) {
     const card = moduleCard(spec, s.draft, input);
     await sink.text(`${s.draft.payload.text} Nothing happens until you approve it.`, spec.agent);

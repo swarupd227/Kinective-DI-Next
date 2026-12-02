@@ -233,12 +233,14 @@ export function pipelineTake(f: PipelineFound, own: boolean): DiTake {
   return { headline, action: { label: `Create follow-ups for the ${n} most stalled`, ask: `Create follow-up tasks for applications ${ranked.slice(0, n).map((a) => `#${a.applicationId}`).join(', ')}` } };
 }
 
+/** The list beside DI's read: overdue first, most urgent at the top, so the one it names is row one. The rest stay oldest first. */
+export const referralOrder = (items: InboxItem[], now = Date.now()) => [...items].sort((a, b) => Number(b.overdue) - Number(a.overdue) || (a.overdue && b.overdue ? referralWeight(b, now) - referralWeight(a, now) : 0));
+
 export function referralTake(items: InboxItem[], own: boolean, now = Date.now()): DiTake {
   const late = items.filter((i) => i.overdue).sort((a, b) => referralWeight(b, now) - referralWeight(a, now));
   const top = late[0];
   if (!top) return { headline: items.length ? 'Nothing is overdue. Oldest work is first.' : 'Nothing is waiting.' };
-  // Say why it is first, since the list beside it runs oldest first: a raised priority outranks a few
-  // more days late. The count is on the page already, so it isn't repeated here.
+  // Say why it is first: a raised priority outranks a few more days late. The count is on the page already, so it isn't repeated here.
   const late1 = days(overdueDays(top, now));
   const why = top.priority === 'Urgent' || top.priority === 'High' ? `${top.priority} priority and overdue by ${late1}` : late.length > 1 ? `overdue by ${late1}, the longest` : `overdue by ${late1}`;
   const who = own || !top.assignee ? '' : ` ${top.assignee.name} has it.`;

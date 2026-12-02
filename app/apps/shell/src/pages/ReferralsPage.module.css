@@ -106,6 +106,17 @@
   }
 }
 
+/* On a phone three share a line too tightly to read: the holder takes a line of its own. */
+@media (width <= 480px) {
+  .inline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .inline > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}
+
 .rowSelected {
   border-color: var(--color-accent-default);
 }
