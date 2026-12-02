@@ -55,7 +55,7 @@ export const REPRICE = re(String.raw`\breprice\w*\b[^.?!]*\bloans?\b[^.?!]*\bdep
 export const GROWTH_TARGET = re(String.raw`\b(?:should|could) we (?:lower|adjust|change|cut|reduce) (?:the |our )?(?:asset|share|deposit) growth target\b`, String.raw`\badjust(?:ing)? (?:the |our )?asset growth target\b`, String.raw`\b(?:asset|share|deposit) growth target\b[^.?!]*\bnet[ -]worth\b`);
 export const FLOOR = re(String.raw`\b(?:set|record|change)\b[^.?!]*\b(?:board(?:['’]s)? (?:net[ -]worth )?|net[ -]worth )floor\b`);
 /** A what-if's own words on the way to ALCO, and a request to review a portfolio's underwriting. */
-export const AGENDA = /\bput the net worth what-if [“"]([^”"]{8,90})[”"] on the alco agenda\b/i;
+export const AGENDA = /\bput the net worth what-if [“"]([^”"]{8,90})[”"] on the (?:alco|management) agenda\b/i;
 export const REVIEW = /\bask for an underwriting review of ([a-z ,]{3,40}?) loans\b/i;
 
 /** The sizes a question names for a move. */

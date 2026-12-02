@@ -2,7 +2,7 @@
 import type { Block, TableBlock } from '@dinext/block-schemas';
 import type { CapitalQuarter, NetWorthService, Pace } from '@dinext/di-core';
 import type { ScorecardRow } from './scorecard.ts';
-import type { ModuleChange, ModuleContext, ModuleTool } from './moduleAgent.ts';
+import type { ModuleChange, ModuleContext, ModuleSpec, ModuleTool } from './moduleAgent.ts';
 
 export const money = (v: number) => {
   const a = Math.abs(v);
@@ -20,6 +20,16 @@ export const gap = (ratio: number, mark: number) => `${Math.round(Math.abs(ratio
 export type Column = TableBlock['data']['columns'][number];
 /** A column of text: figures come already worded. */
 export const col = (field: string, headerName: string): Column => ({ field, headerName, type: 'text' });
+
+/** Where a follow-up's figures come from; each answer names only its own. */
+export const FROM = {
+  report: { kind: 'table', label: '5300 Call Report', ref: 'table:cr_value' },
+  plan: { kind: 'table', label: 'Budget and plan', ref: 'table:fin_budget' },
+  accounts: { kind: 'table', label: 'Deposit accounts and history', ref: 'table:cdm_deposit_account' },
+  loans: { kind: 'table', label: 'Loan history and charge-offs', ref: 'table:cdm_loan_chargeoff' },
+  ledger: { kind: 'table', label: 'General ledger and its budget', ref: 'table:gl_balance_month' },
+  rates: { kind: 'table', label: 'Deposit rate history', ref: 'table:hist_deposit_month' },
+} satisfies Record<string, ModuleSpec['sources'][number]>;
 
 export interface Loaded {
   q: CapitalQuarter[];

@@ -113,14 +113,17 @@ export class NetWorthDrillService {
     }).sort((a, b) => b.lost - a.lost);
   }
 
-  /** A year's charge-offs in one portfolio by the borrower's credit score when the loan was made. */
+  /** What was lent in one portfolio by the borrower's credit score, and a year's charge-offs in each band. */
   async lossesByScore(portfolio: string, to: string) {
     const [category, channel] = portfolio.split(', ');
-    const found = await rows<Record<string, unknown>>(this.pool, `SELECT CASE WHEN l.credit_score IS NULL THEN 'Not on file' WHEN l.credit_score < 620 THEN 'Under 620' WHEN l.credit_score < 680 THEN '620 to 679' WHEN l.credit_score < 740 THEN '680 to 739' ELSE '740 and over' END AS band, COUNT(*) AS n, SUM(c.amount) AS amount FROM cdm_loan_chargeoff c JOIN cdm_loan l ON l.loan_id = c.loan_id WHERE c.loan_category = ? AND c.charge_off_date > ? AND c.charge_off_date <= ?${channel ? ' AND c.is_indirect = ?' : ''} GROUP BY band`, [category, quarterEndBefore(to, 4), to, ...(channel ? [channel === 'indirect' ? 1 : 0] : [])]);
+    const band = (alias: string) => `CASE WHEN ${alias}.credit_score IS NULL THEN 'Not on file' WHEN ${alias}.credit_score < 620 THEN 'Under 620' WHEN ${alias}.credit_score < 680 THEN '620 to 679' WHEN ${alias}.credit_score < 740 THEN '680 to 739' ELSE '740 and over' END`;
+    const lent = await rows<Record<string, unknown>>(this.pool, `SELECT ${band('l')} AS band, SUM(l.original_amount) AS lent FROM cdm_loan l WHERE l.loan_category = ? AND l.open_date <= ?${channel ? ' AND l.is_indirect = ?' : ''} GROUP BY band`, [category, to, ...(channel ? [channel === 'indirect' ? 1 : 0] : [])]);
+    const found = await rows<Record<string, unknown>>(this.pool, `SELECT ${band('l')} AS band, COUNT(*) AS n, SUM(c.amount) AS amount FROM cdm_loan_chargeoff c JOIN cdm_loan l ON l.loan_id = c.loan_id WHERE c.loan_category = ? AND c.charge_off_date > ? AND c.charge_off_date <= ?${channel ? ' AND c.is_indirect = ?' : ''} GROUP BY band`, [category, quarterEndBefore(to, 4), to, ...(channel ? [channel === 'indirect' ? 1 : 0] : [])]);
     const order = ['Under 620', '620 to 679', '680 to 739', '740 and over', 'Not on file'];
     return order.flatMap((band) => {
       const r = found.find((x) => x.band === band);
-      return r ? [{ band, loans: n(r.n), amount: n(r.amount) }] : [];
+      const l = lent.find((x) => x.band === band);
+      return r || l ? [{ band, loans: n(r?.n), amount: n(r?.amount), lent: n(l?.lent) }] : [];
     });
   }
 

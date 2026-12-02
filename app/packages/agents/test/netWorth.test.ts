@@ -286,9 +286,9 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
       ['nw_deposits', {}, /^\*\*Deposits grew \$[\d.]+M in Q3 2026: certificates \+\$[\d.]+M[\s\S]*more than \$250K[\s\S]*promotion or a public unit/],
       ['nw_deposits', { focus: 'concentration' }, /^\*\*[\d,]+ members hold more than \$250K each/],
       ['nw_stay', {}, /^\*\*Q3 2026’s \+\$[\d.]+M is (?:much like|more than|less than)[\s\S]*mature in Q4 2026/],
-      ['nw_parked', {}, /loans earned \d\.\d\d%, investments \d\.\d\d% and cash \d\.\d\d%/],
-      ['nw_plan', {}, /^\*\*Growth is not outrunning capital\.\*\*[\s\S]*share growth [\d.]+% against 4\.5% planned/],
-      ['nw_losses', {}, /^\*\*Credit loss expense was \$1\.72M in Q3 2026, up \$167K[\s\S]*lost the most: \$\d+K/],
+      ['nw_parked', {}, /^\*\*\$[\d.]+M of the \$[\d.]+M asset growth[\s\S]*\(\d+%\) went into investments and cash\*\*[\s\S]*cost of funds/],
+      ['nw_plan', {}, /^\*\*Loan growth is behind \([\d.]+% against 4\.0% planned\) and share growth is ahead[\s\S]*no line for total assets[\s\S]*isn’t outrunning capital/],
+      ['nw_losses', {}, /^\*\*Credit loss expense was \$1\.72M in Q3 2026, up \$167K[\s\S]*earlier quarters? on file[\s\S]*Net charge-offs were[\s\S]*lost the most, \$\d+K/],
       ['nw_losses', { focus: 'underwriting' }, /^\*\*Whether to tighten underwriting is for its policy owners/],
       ['nw_fees', {}, /^\*\*Non-interest income [\s\S]*budget[\s\S]*overdraft/],
       ['nw_spending', {}, /^\*\*Discretionary spending is \$[\d.]+M[\s\S]*management’s call/],
@@ -296,13 +296,15 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
       ['nw_whatif', { move: 'runoff' }, /^\*\*Letting \$25\.00M of certificates leave/],
       ['nw_whatif', { move: 'loan_sale' }, /^\*\*Selling \$50\.00M of loans at 100 moves the ratio \+\d+ bp[\s\S]*kept as cash/],
       ['nw_whatif', { move: 'loan_rates' }, /^\*\*Pricing new loans 25 bp higher/],
-      ['nw_reprice', {}, /^\*\*The largest repricing move/],
+      ['nw_reprice', {}, /^\*\*The net interest margin is \d\.\d\d%, \d+ bp (?:below|above) the 3\.25% plan\*\*[\s\S]*The largest move is to/],
       ['nw_growth', {}, /^\*\*Each point less asset growth adds about \d+ bp/],
     ];
     for (const [name, args, says] of asks) {
       const shown = await run(name, args);
       expect(shown.text, `${name} ${JSON.stringify(args)}`).toMatch(says);
       expect(shown.text, name).not.toMatch(/NaN|undefined|Infinity/);
+      // Each follow-up names its own sources, never just the module's.
+      expect((shown as { sources?: unknown[] }).sources?.length, name).toBeGreaterThan(0);
       for (const b of shown.blocks ?? []) {
         expect(blockSchema.safeParse(b).success, `${name} ${b.title}`).toBe(true);
         expect(JSON.stringify(b.data), `${name} ${b.title}`).not.toMatch(/NaN|undefined|Infinity/);
@@ -311,10 +313,11 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
   });
 
   it('prepares the follow-ups’ hand-offs for approval', async () => {
-    for (const args of [{ move: 'certificates', cut_bp: 25, leave_pct: 5 }, { move: 'runoff', amount: 25e6 }, { move: 'loan_sale', amount: 50e6, price: 98 }, { move: 'loan_rates', raise_bp: 25 }, { move: 'spending' }] as const) {
+    for (const args of [{ move: 'certificates', cut_bp: 25, leave_pct: 5 }, { move: 'runoff', amount: 25e6 }, { move: 'loan_sale', amount: 50e6, price: 98 }, { move: 'loan_rates', raise_bp: 25 }, { move: 'deposit_rate', category: 'share savings', cut_bp: 15 }, { move: 'spending' }] as const) {
       // The words on the card's button name the same move again.
-      expect(toolFor(`Put the net worth what-if “${moveName(args)}” on the ALCO agenda`)).toEqual({ tool: 'nw_agenda', args });
-      expect((await run('nw_agenda', args)).change?.summary).toMatch(/^Add to the ALCO agenda:/);
+      const to = args.move === 'spending' ? 'management' : 'ALCO';
+      expect(toolFor(`Put the net worth what-if “${moveName(args)}” on the ${to} agenda`)).toEqual({ tool: 'nw_agenda', args });
+      expect((await run('nw_agenda', args)).change?.summary).toMatch(new RegExp(`^Add to the ${to} agenda:`));
     }
     expect((await run('nw_review', { portfolio: 'auto, indirect' })).change?.summary).toBe('Ask lending leadership to review auto, indirect underwriting');
     expect((await run('nw_floor', { value: 9.5 })).change?.summary).toBe('Record the board’s net worth floor: 9.50%');

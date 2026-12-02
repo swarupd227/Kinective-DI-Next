@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { CoreError, holdingGrowthPct, LARGE_DEPOSITOR, moveEffect, quarterEndBefore, type NetWorthDrillService, type NetWorthService, type TaskService } from '@dinext/di-core';
 import { withTableActions, type ModuleTool } from './moduleAgent.ts';
-import { bp, col, money, p1, p2, signed, type NwKit, type Scorecard } from './netWorthKit.ts';
+import { bp, col, FROM, gap, money, p1, p2, signed, type NwKit, type Scorecard } from './netWorthKit.ts';
 
 export interface WhyDeps {
   capital: NetWorthService;
@@ -18,6 +18,7 @@ export const DISCRETIONARY = ['5050', '5020', '5070', '5110'];
 const INCOME = ['4040', '4070', '4080', '4050'];
 const label = (end: string) => `Q${Math.ceil(Number(end.slice(5, 7)) / 3)} ${end.slice(0, 4)}`;
 const pctOf = (part: number, whole: number) => (whole ? (part / whole) * 100 : 0);
+const listed = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 /** "up $1.2M", "down $300K". */
 const moved = (v: number) => `${v >= 0 ? 'up' : 'down'} ${money(Math.abs(v))}`;
 const against = (actual: number, budget: number) => `${money(Math.abs(actual - budget))} (${p1(Math.abs(pctOf(actual - budget, budget)))}) ${actual >= budget ? 'over' : 'under'}`;
@@ -61,6 +62,7 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
         return {
           text: [...(first ? [concentration, ...sources] : [...sources, concentration.replace(/\*\*/g, '')]), missing].join('\n\n'),
           blocks: first ? [big, products] : [products, big],
+          sources: [FROM.accounts],
           suggestions: ['Will the new deposits stay?', 'What would lowering certificate rates do to our net worth ratio?'],
         };
       },
@@ -86,6 +88,7 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
         return {
           text: [season, `The quarter’s new certificates (${money(fresh.balance)} at ${p2(fresh.ratePct)}) are the part bought on rate. ${money(next[0]?.balance ?? 0)} of certificates mature in ${label(next[0]!.end)} and ${money(next.reduce((s, m) => s + m.balance, 0))} within a year.`, 'DI can’t say who will renew, and doesn’t mark one-time money.'].join('\n\n'),
           blocks: [table, maturing],
+          sources: [FROM.accounts],
           suggestions: ['What would lowering certificate rates do to our net worth ratio?', `Where did our deposit growth come from this quarter?`],
         };
       },
@@ -108,15 +111,16 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
         const funds = now.flows ? yieldOf(now.flows.interestCost, now.shares + now.borrowings, before.shares + before.borrowings) : null;
         const grew = now.assets - first.assets;
         const parked = investments.now - investments.was + cash.now - cash.was;
-        const verdict = parked > loans.now - loans.was ? 'More of the growth sits in investments and cash than in loans' : parked > 0 ? 'Most of the growth went into loans' : 'Investments and cash shrank: the growth went into loans';
-        const table = kit.table(`Where the money is, ${first.label} to ${now.label}`, ctx.runId, 'networth.parked', [col('name', 'Asset'), col('now', now.label), col('change', 'Change'), col('rate', `Earned in ${now.label}`)], sides.map((s) => ({ name: s.name, now: money(s.now), change: signed(s.now - s.was), rate: p2(s.rate) })));
+        const share = (v: number) => `${money(v)}${grew > 0 && v >= 0 ? ` (${Math.round(pctOf(v, grew))}%)` : ''}`;
+        const lead = grew > 0 && parked > 0
+          ? `**${money(parked)} of the ${money(grew)} asset growth over the 12 months to ${now.label} (${Math.round(pctOf(parked, grew))}%) went into investments and cash**, earning ${p2(investments.rate)} and ${p2(cash.rate)}${funds !== null ? ` against a ${p2(funds)} cost of funds` : ''}. Loans took ${share(loans.now - loans.was)}, earning ${p2(loans.rate)}.`
+          : `**Over the 12 months to ${now.label} total assets ${grew >= 0 ? 'grew' : 'shrank'} ${money(Math.abs(grew))}: loans ${signed(loans.now - loans.was)}, investments and cash ${signed(parked)}.** In ${now.label} loans earned ${p2(loans.rate)}, investments ${p2(investments.rate)} and cash ${p2(cash.rate)}${funds !== null ? `, against a ${p2(funds)} cost of funds` : ''}.`;
+        const table = kit.table(`Where the money is, ${first.label} to ${now.label}`, ctx.runId, 'networth.parked', [col('name', 'Asset'), col('now', now.label), col('change', 'Change in 12 months'), col('rate', `Earned in ${now.label}`)], sides.map((s) => ({ name: s.name, now: money(s.now), change: signed(s.now - s.was), rate: p2(s.rate) })));
         return {
-          text: [
-            `**${verdict}.** Total assets ${grew >= 0 ? 'grew' : 'shrank'} ${money(Math.abs(grew))} since ${first.label}: loans ${signed(loans.now - loans.was)}, investments ${signed(investments.now - investments.was)}, cash ${signed(cash.now - cash.was)}.`,
-            `In ${now.label}, at an annual rate, loans earned ${p2(loans.rate)}, investments ${p2(investments.rate)} and cash ${p2(cash.rate)} (interest on Federal Reserve balances over all cash)${funds !== null ? `, against a ${p2(funds)} cost of funds` : ''}. Together, investments and cash hold ${money(investments.now + cash.now)}, ${p1(pctOf(investments.now + cash.now, now.assets))} of assets.`,
-          ].join('\n\n'),
+          text: [lead, `Rates are for ${now.label}, at an annual rate; the rate on cash is the interest on Federal Reserve balances over all cash. Investments and cash hold ${money(investments.now + cash.now)} in all, ${p1(pctOf(investments.now + cash.now, now.assets))} of assets.`].join('\n\n'),
           blocks: [table],
           suggestions: ['Is our growth ahead of the budget and the capital plan?', 'How can we improve our net worth ratio?'],
+          sources: [FROM.report, FROM.ledger],
         };
       },
     },
@@ -129,23 +133,23 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
         const rows = deps.scorecard ? await deps.scorecard() : [];
         const pick = (key: string) => rows.find((r) => r.key === key);
         const lines = [pick('loan_growth'), pick('deposit_growth')].filter((r) => r !== undefined && r.actual !== null && r.plan !== null) as { label: string; key: string; actual: number; plan: number }[];
-        const said = lines.map((r) => `${r.key === 'loan_growth' ? 'loan growth' : 'share growth'} ${p1(r.actual)} against ${p1(r.plan)} planned (${Math.abs(r.actual - r.plan) < 0.05 ? 'on plan' : r.actual > r.plan ? 'ahead' : 'behind'})`);
         const holds = holdingGrowthPct(now, pace.roaPct);
         const outruns = pace.growthPct > holds;
         const plan = bench.plan?.value;
-        const table = kit.table(`Growth against plan, ${now.label}`, ctx.runId, 'networth.plan', [col('measure', 'Measure'), col('actual', 'Actual'), col('plan', 'Plan or limit'), col('where', 'Where we are')], [
+        const table = kit.table(`Growth against plan, ${now.label}`, ctx.runId, 'networth.plan', [col('measure', 'Measure'), col('actual', 'Actual'), col('plan', 'Plan'), col('where', 'Where we are')], [
           ...lines.map((r) => ({ measure: r.label, actual: p1(r.actual), plan: p1(r.plan), where: `${Math.abs(r.actual - r.plan).toFixed(1)} pts ${r.actual >= r.plan ? 'ahead' : 'behind'}` })),
-          { measure: 'Total asset growth, 12 months', actual: p1(pace.growthPct), plan: `${p1(holds)} before the ratio falls`, where: outruns ? 'Outrunning earnings' : 'Within what earnings carry' },
           ...(plan !== undefined ? [{ measure: 'Net worth ratio', actual: p2(now.ratio), plan: p2(plan), where: bp(Math.round((now.ratio - plan) * 100)) }] : []),
         ]);
+        const stands = (r: { key: string; actual: number; plan: number }) => `${r.key === 'loan_growth' ? 'loan growth' : 'share growth'} is ${Math.abs(r.actual - r.plan) < 0.05 ? 'on plan' : r.actual > r.plan ? 'ahead' : 'behind'} (${p1(r.actual)} against ${p1(r.plan)} planned)`;
+        const first = lines.map(stands).join(' and ');
         return {
           text: [
-            `**Growth is ${outruns ? 'ahead of what earnings can carry' : 'not outrunning capital'}.** Total assets grew ${p1(pace.growthPct)} in the year; at the recent return the ratio would only start falling above ${p1(holds)}.`,
-            said.length ? `Against the budget: ${said.join('; ')}.` : 'DI has no growth targets on file to compare with.',
-            plan !== undefined ? `The ratio is ${p2(now.ratio)} against the ${p2(plan)} capital plan.` : '',
-          ].filter(Boolean).join('\n\n'),
+            first ? `**${first.charAt(0).toUpperCase()}${first.slice(1)}.**${plan !== undefined ? ` The net worth ratio is ${gap(now.ratio, plan)} the ${p2(plan)} capital plan.` : ''}` : '**DI has no growth targets on file to compare with.**',
+            `The budget has no line for total assets. They grew ${p1(pace.growthPct)} in the year; at the recent return the ratio would fall only if assets grew faster than ${p1(holds)} a year, so growth ${outruns ? 'is outrunning what earnings carry' : 'isn’t outrunning capital'}.`,
+          ].join('\n\n'),
           blocks: [table],
           suggestions: ['Should we lower the asset growth target in the budget?', 'Where is our net worth ratio heading?'],
+          sources: [FROM.plan, FROM.report],
         };
       },
     },
@@ -154,33 +158,43 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
       description: 'Where loan losses came from: credit loss expense, net charge-offs and late loans by portfolio, and for an underwriting question the losses by credit score. DI doesn’t judge underwriting policy.',
       input: z.object({ focus: z.enum(['provision', 'underwriting']).optional() }).strict(),
       run: async (a: { focus?: 'provision' | 'underwriting' }, ctx) => {
-        const { now, before, d } = await open(ctx);
+        const { q, now, before, d } = await open(ctx);
         const books = await d.portfolios(before.end, now.end);
         const top = books[0];
         if (!top) throw new CoreError('NOT_FOUND', 'DI has no loan history for this quarter.');
         const lost = books.reduce((s, p) => s + p.lost, 0);
         const lostBefore = books.reduce((s, p) => s + p.lostBefore, 0);
         const rose = [...books].sort((x, y) => y.lost - y.lostBefore - (x.lost - x.lostBefore))[0]!;
-        const expense = now.flows && before.flows ? `**Credit loss expense was ${money(now.flows.creditLoss)} in ${now.label}, ${moved(now.flows.creditLoss - before.flows.creditLoss)} (${p1(Math.abs(pctOf(now.flows.creditLoss - before.flows.creditLoss, before.flows.creditLoss)))}) on ${before.label}.** The ledger holds one figure for it, so DI can’t split it by portfolio; net charge-offs show where losses came from.` : '';
-        const late = (p: typeof top) => `${p2(p.late)} of it is 60 days or more late, ${p.late > p.lateBefore + 0.005 ? 'up' : p.late < p.lateBefore - 0.005 ? 'down' : 'unchanged'} from ${p2(p.lateBefore)}`;
-        const where = `${top.name} lost the most: ${money(top.lost)} of ${money(lost)} net charge-offs in ${now.label}, ${top.lost >= top.lostBefore ? 'up' : 'down'} from ${money(top.lostBefore)} in ${before.label} (all loans ${money(lostBefore)} then). ${late(top)}.${rose !== top && rose.lost > rose.lostBefore ? ` The largest rise was in ${rose.name.toLowerCase()}, ${moved(rose.lost - rose.lostBefore)}; ${late(rose)}.` : ''}`;
+        let expense = '';
+        if (now.flows && before.flows) {
+          const earlier = q.slice(0, -1).flatMap((x) => (x.flows ? [x.flows.creditLoss] : []));
+          const [low, high] = [Math.min(...earlier), Math.max(...earlier)];
+          const range = earlier.length < 2 ? '' : now.flows.creditLoss > high ? ` That is above every earlier quarter on file (${money(low)} to ${money(high)}).` : now.flows.creditLoss < low ? ` That is below every earlier quarter on file (${money(low)} to ${money(high)}).` : ` That is within the range of earlier quarters on file (${money(low)} to ${money(high)}).`;
+          expense = `**Credit loss expense was ${money(now.flows.creditLoss)} in ${now.label}, ${moved(now.flows.creditLoss - before.flows.creditLoss)} (${p1(Math.abs(pctOf(now.flows.creditLoss - before.flows.creditLoss, before.flows.creditLoss)))}) on ${before.label}.**${range}`;
+        }
+        const late = (p: typeof top) => `its share 60 days or more late ${p.late > p.lateBefore + 0.005 ? 'rose' : p.late < p.lateBefore - 0.005 ? 'fell' : 'held'} from ${p2(p.lateBefore)} to ${p2(p.late)}`;
+        const losses = (p: typeof top) => `${money(p.lost)}, ${p.lost >= p.lostBefore ? 'up' : 'down'} from ${money(p.lostBefore)}`;
+        const where = `Net charge-offs were ${money(lost)} in ${now.label}, ${lost >= lostBefore ? 'up' : 'down'} from ${money(lostBefore)}. ${top.name} lost the most, ${losses(top)}, while ${late(top)}.${rose !== top && rose.lost > rose.lostBefore ? ` The largest rise was in ${rose.name.toLowerCase()}, to ${losses(rose)}.` : ''}`;
         const table = kit.table(`Losses by portfolio, ${now.label}`, ctx.runId, 'networth.losses', [col('name', 'Portfolio'), col('lost', `Net losses ${now.label}`), col('was', before.label), col('late', '60+ late'), col('lateWas', `60+ in ${before.label}`)], books.map((p) => ({ name: p.name, lost: money(p.lost), was: money(p.lostBefore), late: p2(p.late), lateWas: p2(p.lateBefore) })));
         const collect = ctx.modules.includes('collections') ? [{ label: 'Prepare collections outreach', ask: 'Prepare outreach tasks for the early-warning watch list' }] : [];
         if (a.focus === 'underwriting') {
           const bands = await d.lossesByScore(top.name, now.end);
-          const all = bands.reduce((s, b) => s + b.amount, 0);
-          const low = bands.filter((b) => b.band === 'Under 620' || b.band === '620 to 679').reduce((s, b) => s + b.amount, 0);
-          const byScore = kit.table(`${top.name}: a year’s charge-offs by credit score at origination`, ctx.runId, 'networth.scores', [col('band', 'Score'), col('loans', 'Loans'), col('amount', 'Charged off')], bands.map((b) => ({ band: b.band, loans: b.loans.toLocaleString('en-US'), amount: money(b.amount) })));
+          const total = (k: 'amount' | 'lent') => bands.reduce((s, b) => s + b[k], 0);
+          const low = (k: 'amount' | 'lent') => bands.filter((b) => b.band === 'Under 620' || b.band === '620 to 679').reduce((s, b) => s + b[k], 0);
+          const byScore = kit.table(`${top.name} by credit score at origination`, ctx.runId, 'networth.scores', [col('band', 'Score'), col('lent', 'Share of lending'), col('share', 'Share of charge-offs'), col('amount', 'Charged off in a year')], bands.map((b) => ({ band: b.band, lent: p1(pctOf(b.lent, total('lent'))), share: p1(pctOf(b.amount, total('amount'))), amount: money(b.amount) })));
+          const base = total('amount') && total('lent') ? `Borrowers who scored under 680 took ${p1(pctOf(low('lent'), total('lent')))} of the money lent in ${top.name.toLowerCase()}, and account for ${p1(pctOf(low('amount'), total('amount')))} of what was charged off there in the last year.` : '';
           return {
-            text: [`**Whether to tighten underwriting is for its policy owners: DI doesn’t judge it.** Here is what the losses show.`, where, all ? `Over the last year, ${p1(pctOf(low, all))} of what was charged off in ${top.name.toLowerCase()} was to borrowers who scored under 680 when the loan was made.` : ''].filter(Boolean).join('\n\n'),
-            blocks: [withTableActions(byScore, [{ label: 'Ask for a review', ask: `Ask for an underwriting review of ${top.name.toLowerCase()} loans` }, ...collect]), table],
-            suggestions: [`Ask for an underwriting review of ${top.name.toLowerCase()} loans`],
+            text: [`**Whether to tighten underwriting is for its policy owners: DI doesn’t judge it.** Here is what the losses show.`, base, `${top.name} lost the most in ${now.label}, ${losses(top)}, while ${late(top)}.`].filter(Boolean).join('\n\n'),
+            blocks: [withTableActions(byScore, [{ label: 'Ask for a review', ask: `Ask for an underwriting review of ${top.name.toLowerCase()} loans` }, ...collect])],
+            suggestions: ['Did the provision for credit losses jump, and which loan portfolio caused it?'],
+            sources: [FROM.loans],
           };
         }
         return {
           text: [expense, where].filter(Boolean).join('\n\n'),
           blocks: [withTableActions(table, collect)],
           suggestions: ['Should we tighten underwriting on the portfolio causing the losses?', 'Show delinquency 60+ by branch'],
+          sources: [FROM.loans, FROM.report],
         };
       },
     },
@@ -203,6 +217,7 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
           ].join('\n\n'),
           blocks: [table],
           suggestions: ['Where can we defer or cut discretionary spending?', 'How can we improve our net worth ratio?'],
+          sources: [FROM.ledger],
         };
       },
     },
@@ -223,12 +238,13 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
         const table = kit.table(`Discretionary spending, year to ${now.label}`, ctx.runId, 'networth.spending', [col('line', 'Line'), col('ytd', 'Spent'), col('budget', 'Budget'), col('gap', 'Against budget')], lines.map((l) => ({ line: l.name, ytd: money(l.ytd), budget: money(l.budget), gap: signed(l.ytd - l.budget) })));
         return {
           text: [
-            `**Discretionary spending is ${money(ytd)} for the year to ${now.label}, ${against(ytd, budget)} budget.** DI counts ${lines.map((l) => l.name.toLowerCase()).join(', ')}; which spending can wait is management’s call.`,
+            `**Discretionary spending is ${money(ytd)} for the year to ${now.label}, ${against(ytd, budget)} budget.** DI counts ${listed(lines.map((l) => l.name.toLowerCase()))}; which spending can wait is management’s call.`,
             over.length ? `Over budget: ${over.map((l) => `${l.name.toLowerCase()} by ${money(l.ytd - l.budget)}`).join(', ')}. Bringing ${over.length === 1 ? 'it' : 'them'} back to budget is worth about ${worth(back)}.` : 'No discretionary line is over budget.',
             `Cutting all of these 5% would be worth about ${worth(five)}.`,
           ].join('\n\n'),
-          blocks: [over.length ? withTableActions(table, [{ label: 'Add to ALCO', ask: 'Put the net worth what-if “bring discretionary spending back to budget” on the ALCO agenda' }]) : table],
+          blocks: [over.length ? withTableActions(table, [{ label: 'Take to management', ask: 'Put the net worth what-if “bring discretionary spending back to budget” on the management agenda' }]) : table],
           suggestions: ['Are operating expenses over budget, and which expense lines caused it?', 'How can we improve our net worth ratio?'],
+          sources: [FROM.ledger, FROM.report],
         };
       },
     },

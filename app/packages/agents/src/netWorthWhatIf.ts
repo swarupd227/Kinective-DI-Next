@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { certificateMove, CoreError, loanRepricing, loanSale, moveEffect, projectNetWorth, type NetWorthDrillService, type NetWorthService, type RateCut } from '@dinext/di-core';
 import { askLink, withRowActions, withTableActions, type ModuleContext, type ModuleTool, type ModuleView } from './moduleAgent.ts';
-import { bp, col, money, p1, p2, signed, type NwKit } from './netWorthKit.ts';
+import { bp, col, FROM, gap, money, p1, p2, signed, type NwKit, type Scorecard } from './netWorthKit.ts';
 import { DISCRETIONARY } from './netWorthWhy.ts';
 
 /** The sizes a what-if starts from when the question gives none. */
@@ -14,7 +14,8 @@ const TARGETS = [2, 6];
 const NEXT_YEAR = 2027;
 
 export const Move = z.object({
-  move: z.enum(['certificates', 'runoff', 'loan_sale', 'loan_rates', 'spending']),
+  move: z.enum(['certificates', 'runoff', 'loan_sale', 'loan_rates', 'deposit_rate', 'spending']),
+  category: z.string().min(3).max(30).optional(),
   cut_bp: z.number().int().min(1).max(300).optional(),
   leave_pct: z.number().min(0).max(100).optional(),
   amount: z.number().positive().max(1e10).optional(),
@@ -30,6 +31,8 @@ export interface WhatIfDeps {
   depositMoves?: () => Promise<RateCut[]>;
   /** A budget year's targets, as drafted or approved. */
   budgetLines?: (year: number) => Promise<{ metric: string; value: number; status: string }[]>;
+  /** The scorecard, for the margin against its plan and trend. */
+  scorecard?: Scorecard;
 }
 
 const millions = (v: number) => `$${(v / 1e6).toFixed(1)}M`;
@@ -47,6 +50,8 @@ export function moveName(m: Move) {
       return `sell ${millions(m.amount ?? WHAT_IF.amount)} of loans at ${m.price ?? WHAT_IF.pricePct}`;
     case 'loan_rates':
       return `price new loans ${m.raise_bp ?? WHAT_IF.raiseBp} bp higher`;
+    case 'deposit_rate':
+      return `lower ${(m.category ?? '').toLowerCase()} rates ${m.cut_bp ?? WHAT_IF.cutBp} bp`;
     case 'spending':
       return 'bring discretionary spending back to budget';
   }
@@ -62,10 +67,14 @@ export function moveFrom(name: string): Move | null {
   if (m) return { move: 'loan_sale', amount: Number(m[1]) * 1e6, price: Number(m[2]) };
   m = /^price new loans (\d+) bp higher$/i.exec(name);
   if (m) return { move: 'loan_rates', raise_bp: Number(m[1]) };
+  m = /^lower ([a-z ]{3,30}) rates (\d+) bp$/i.exec(name);
+  if (m) return { move: 'deposit_rate', category: m[1]!.toLowerCase(), cut_bp: Number(m[2]) };
   return /^bring discretionary spending back to budget$/i.test(name) ? { move: 'spending' } : null;
 }
 
-const onAgenda = (m: Move) => `Put the net worth what-if “${moveName(m)}” on the ALCO agenda`;
+/** Spending is management's; the rest go to ALCO. */
+const agendaOf = (m: Move) => (m.move === 'spending' ? 'management' : 'ALCO');
+const onAgenda = (m: Move) => `Put the net worth what-if “${moveName(m)}” on the ${agendaOf(m)} agenda`;
 
 export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
   const open = async (ctx: ModuleContext) => {
@@ -107,8 +116,8 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
         const slower = (main.gone / now.shares) * 100;
         return {
           effect: `${bp(main.e.bp)} ${by}`,
-          text: `**Lowering certificate rates ${cut} bp as they renew, with ${asked}% of the maturing money leaving, moves the ratio ${bp(main.e.bp)} ${by}:** about ${money(main.income)} more income in the year, and deposits ${money(main.gone)} lower (${p1(slower)} less share growth). ${money(year)} of certificates mature in the four quarters. DI assumes money that leaves is paid from cash earning ${p2(r.cash)} against the ${p2(r.certificates)} certificates cost; how many would leave is your assumption, not DI’s forecast.${short(main.gone, now.cash)}`,
-          table: kit.table(`Certificate rates ${cut} bp lower, ${by}`, ctx.runId, 'networth.certificates', [col('leave', 'Share leaving'), col('income', 'Income in the year'), col('off', 'Deposits lower'), col('effect', 'Ratio effect')], cases.map((c) => ({ leave: `${c.leave}%`, income: signed(c.income), off: c.gone ? money(c.gone) : 'None', effect: bp(c.e.bp) }))),
+          text: `**Lowering certificate rates ${cut} bp as they renew, with ${asked}% of the maturing money leaving, moves the ratio ${bp(main.e.bp)} ${by}:** about ${money(main.income)} more income in the year, and deposits ${money(main.gone)} lower (${p1(slower)} less share growth).\n\n${money(year)} of certificates mature in the four quarters. DI assumes money that leaves is paid from cash earning ${p2(r.cash)} against the ${p2(r.certificates)} certificates cost; how many would leave is your assumption, not DI’s forecast.${short(main.gone, now.cash)}`,
+          table: kit.table(`Certificate rates ${cut} bp lower, ${by}`, ctx.runId, 'networth.certificates', [col('leave', 'Share leaving'), col('income', 'Income in the year'), col('off', 'Deposits lower'), col('effect', 'Ratio effect')], cases.map((c) => ({ leave: `${c.leave}% leave`, income: signed(c.income), off: c.gone ? money(c.gone) : 'No change', effect: bp(c.e.bp) }))),
         };
       }
       const amount = Math.min(m.amount ?? WHAT_IF.runoff, due.reduce((s, v) => s + v, 0));
@@ -120,10 +129,10 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
       const e = size(amount);
       return {
         effect: `${bp(e.bp)} ${by}`,
-        text: `**Letting ${money(amount)} of certificates leave as they mature moves the ratio ${bp(e.bp)} ${by}**, mostly by shrinking assets; repaying the ${money(repay)} of borrowings from cash moves it ${bp(repaid.bp)}. DI assumes the money leaves evenly through the year and is paid from cash (${p2(r.cash)} earned against ${p2(r.certificates)} paid), and that borrowings cost what certificates do. Both use cash: check liquidity first.${short(amount, now.cash)}`,
-        table: kit.table(`Letting costly money run off, ${by}`, ctx.runId, 'networth.runoff', [col('what', 'What leaves'), col('off', 'Off the balance sheet'), col('cost', 'It costs now'), col('effect', 'Ratio effect')], [
-          { what: 'Certificates, as they mature', off: money(amount), cost: p2(r.certificates), effect: bp(e.bp) },
-          { what: 'Borrowings, repaid from cash', off: money(repay), cost: p2(r.borrowing), effect: bp(repaid.bp) },
+        text: `**Letting ${money(amount)} of certificates leave as they mature moves the ratio ${bp(e.bp)} ${by}**, mostly by shrinking assets; repaying the ${money(repay)} of borrowings from cash moves it ${bp(repaid.bp)}.\n\n${m.amount === undefined ? `${money(amount)} is DI’s example: say another amount to size it. ` : ''}Borrowings are the wholesale funding DI sees; it doesn’t mark brokered or other high-cost deposits apart from certificates. DI assumes the money leaves evenly through the year and is paid from cash (${p2(r.cash)} earned against ${p2(r.certificates)} paid on certificates), and that borrowings cost the same as certificates. Both use cash: check liquidity first.${short(amount, now.cash)}`,
+        table: kit.table(`Letting costly money run off, ${by}`, ctx.runId, 'networth.runoff', [col('what', 'What leaves'), col('off', 'Off the balance sheet'), col('cost', 'Rate'), col('effect', 'Ratio effect')], [
+          { what: 'Certificates, as they mature', off: money(amount), cost: `${p2(r.certificates)} average paid`, effect: bp(e.bp) },
+          { what: 'Borrowings, repaid from cash', off: money(repay), cost: `${p2(r.borrowing)} assumed`, effect: bp(repaid.bp) },
         ]),
       };
     }
@@ -138,11 +147,24 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
       const point = moveEffect(q, pace, sell(price - 1).paidOut.income, sell(price - 1).paidOut.assetsOff).bp - paid.bp;
       return {
         effect: `${bp(paid.bp)} ${by} if the cash pays off funding, ${bp(kept.bp)} if kept`,
-        text: `**Selling ${money(amount)} of loans at ${price} moves the ratio ${bp(paid.bp)} ${by} if the cash repays borrowings and lets certificates go, and ${bp(kept.bp)} if it is kept as cash.** Paying it out repays ${money(s.repaid)} of borrowings and lets ${money(s.rest)} of certificates go. The loans earned ${p2(r.loans)} and DI takes borrowings to cost what certificates do (${p2(r.certificates)}); each point below ${price} costs about ${Math.abs(point)} bp. ${s.gain === 0 ? 'At 100 there is no gain or loss on the sale' : `The sale books a ${s.gain > 0 ? 'gain' : 'loss'} of ${money(Math.abs(s.gain))}`}.${m.price === undefined ? ' DI has no buyer’s price: say one, as in “sell $50M of loans at 98”.' : ' The price is yours: DI has no buyer’s price.'}`,
+        text: `**Selling ${money(amount)} of loans at ${price} moves the ratio ${bp(paid.bp)} ${by} if the cash repays borrowings and lets certificates go, and ${bp(kept.bp)} if it is kept as cash.**\n\nPaying it out repays ${money(s.repaid)} of borrowings and lets ${money(s.rest)} of certificates go. The loans earned ${p2(r.loans)} and DI takes borrowings to cost what certificates do (${p2(r.certificates)}); each point below ${price} costs about ${Math.abs(point)} bp. ${s.gain === 0 ? 'At 100 there is no gain or loss on the sale' : `The sale books a ${s.gain > 0 ? 'gain' : 'loss'} of ${money(Math.abs(s.gain))}`}.${m.price === undefined ? ' DI has no buyer’s price: say one, as in “sell $50M of loans at 98”.' : ' The price is yours: DI has no buyer’s price.'}`,
         table: kit.table(`Selling ${money(amount)} of loans at ${price}, ${by}`, ctx.runId, 'networth.loansale', [col('use', 'The cash'), col('income', 'Income in the year'), col('off', 'Assets lower'), col('effect', 'Ratio effect')], [
           { use: 'Repays borrowings, then certificates go', income: signed(s.paidOut.income), off: money(s.paidOut.assetsOff), effect: bp(paid.bp) },
-          { use: 'Kept as cash', income: signed(s.kept.income), off: s.kept.assetsOff ? money(s.kept.assetsOff) : 'None', effect: bp(kept.bp) },
+          { use: 'Kept as cash', income: signed(s.kept.income), off: s.kept.assetsOff ? money(s.kept.assetsOff) : 'No change', effect: bp(kept.bp) },
         ]),
+      };
+    }
+    if (m.move === 'deposit_rate') {
+      const offered = deps.depositMoves ? await deps.depositMoves().catch(() => []) : [];
+      const c = offered.find((x) => x.category.toLowerCase() === m.category?.toLowerCase());
+      if (!c) throw new CoreError('NOT_FOUND', `DI’s deposit analysis offers no rate change for ${m.category ?? 'that product'}.`);
+      const cut = m.cut_bp ?? c.cutBp;
+      const income = (c.niiGain * cut) / c.cutBp;
+      const e = moveEffect(q, pace, income, 0);
+      return {
+        effect: `${bp(e.bp)} ${by}`,
+        text: `**Lowering ${c.category.toLowerCase()} rates ${cut} bp is worth about ${money(income)} a year, ${bp(e.bp)} on the ratio ${by}.** It stops paying if more than ${c.breakEvenPct}% of those balances leave.`,
+        table: kit.table(`Lower ${c.category.toLowerCase()} rates ${cut} bp, ${by}`, ctx.runId, 'networth.depositrate', [col('name', 'Change'), col('income', 'Income a year'), col('effect', 'Ratio effect')], [{ name: `${c.category} ${cut} bp lower`, income: signed(income), effect: bp(e.bp) }]),
       };
     }
     if (m.move === 'loan_rates') {
@@ -167,10 +189,20 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
     };
   };
 
+  /** Where each move's figures come from. */
+  const behind: Record<Move['move'], ModuleView['sources']> = {
+    certificates: [FROM.accounts, FROM.ledger, FROM.report],
+    runoff: [FROM.accounts, FROM.ledger, FROM.report],
+    loan_sale: [FROM.ledger, FROM.accounts, FROM.report],
+    loan_rates: [FROM.loans, FROM.report],
+    deposit_rate: [FROM.rates, FROM.report],
+    spending: [FROM.ledger, FROM.report],
+  };
+
   const view = async (m: Move, ctx: ModuleContext): Promise<ModuleView> => {
     const o = await open(ctx);
     const w = await work(m, ctx, o);
-    return { text: `${w.text} DI’s estimate; ALCO and the board decide.`, blocks: [withTableActions(w.table, [{ label: 'Add to ALCO', ask: onAgenda(m) }])], suggestions: [onAgenda(m), 'How can we improve our net worth ratio?'] };
+    return { text: `${w.text}\n\nDI’s estimate; ALCO and the board decide.`, blocks: [withTableActions(w.table, [{ label: m.move === 'spending' ? 'Take to management' : 'Add to ALCO', ask: onAgenda(m) }])], suggestions: ['How can we improve our net worth ratio?', 'Where is our net worth ratio heading?'], sources: behind[m.move] };
   };
 
   return [
@@ -188,8 +220,10 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
         const o = await open(ctx);
         const w = await work(m, ctx, o);
         const name = moveName(m);
-        const notes = `For ALCO, from ${ctx.user.name}. ${name}: ${w.effect}. Ratio ${p2(o.now.ratio)} at ${o.now.label}. DI’s estimate on stated assumptions; ALCO decides.`;
-        return { change: kit.task({ owner: { userId: 'team:alco', name: 'ALCO' }, title: `Net worth: ${name}`, notes, dueInDays: 14 }, { summary: `Add to the ALCO agenda: ${name}`, label: 'ALCO agenda', after: `${name}, ${w.effect}`, text: `I’ve prepared the item for **ALCO**: ${name}, ${w.effect}. The decision stays with ALCO.`, done: `On the ALCO agenda: ${name}.`, risk: 'medium' }) };
+        const to = agendaOf(m);
+        const who = to === 'ALCO' ? 'ALCO' : 'Management';
+        const notes = `For ${to}, from ${ctx.user.name}. ${name}: ${w.effect}. Ratio ${p2(o.now.ratio)} at ${o.now.label}. DI’s estimate on stated assumptions; ${to} decides.`;
+        return { change: kit.task({ owner: { userId: `team:${to.toLowerCase()}`, name: who }, title: `Net worth: ${name}`, notes, dueInDays: 14 }, { summary: `Add to the ${to} agenda: ${name}`, label: `${who} agenda`, after: `${name}, ${w.effect}`, text: `I’ve prepared the item for **${to}**: ${name}, ${w.effect}. The decision stays with ${to}.`, done: `On the ${to} agenda: ${name}.`, risk: 'medium' }) };
       },
       apply: kit.apply,
     },
@@ -204,16 +238,27 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
         const raise = loanRepricing(lending, WHAT_IF.raiseBp);
         const loanMove: Move = { move: 'loan_rates', raise_bp: WHAT_IF.raiseBp };
         const found = [
-          ...cuts.map((c) => ({ side: 'Deposits', name: `Lower ${c.category.toLowerCase()} rates ${c.cutBp} bp`, income: c.niiGain, risk: `Stops paying if more than ${c.breakEvenPct}% leaves`, ask: 'Which deposit rates should we change?', label: 'Detail' })),
-          { side: 'Loans', name: `Price new loans ${WHAT_IF.raiseBp} bp higher`, income: raise, risk: 'May win fewer loans', ask: onAgenda(loanMove), label: 'Add to ALCO' },
+          ...cuts.map((c) => ({ side: 'Deposits', name: `Lower ${c.category.toLowerCase()} rates ${c.cutBp} bp`, income: c.niiGain, risk: `Stops paying if more than ${c.breakEvenPct}% leaves`, move: { move: 'deposit_rate', category: c.category.toLowerCase(), cut_bp: c.cutBp } as Move })),
+          { side: 'Loans', name: `Price new loans ${WHAT_IF.raiseBp} bp higher`, income: raise, risk: 'May win fewer loans', move: loanMove },
         ].map((x) => ({ ...x, e: moveEffect(q, pace, x.income, 0) })).sort((a, b) => b.income - a.income);
-        const margin = now.flows ? `Net interest income was ${money(now.flows.netInterest)} in ${now.label}, after ${money(now.flows.interestCost)} of dividends and interest. ` : '';
+        const nim = deps.scorecard ? (await deps.scorecard().catch(() => [])).find((r) => r.key === 'net_interest_margin') : undefined;
+        let margin = '';
+        if (nim && nim.actual !== null) {
+          const [yearAgo, last] = [nim.trend[0], nim.trend.at(-2)];
+          const since = (then: number | null | undefined, when: string) => (then === null || then === undefined ? '' : `${Math.abs(nim.actual! - then) < 0.005 ? 'unchanged' : `${nim.actual! > then ? 'up' : 'down'} ${Math.round(Math.abs(nim.actual! - then) * 100)} bp`} ${when}`);
+          margin = `**The net interest margin is ${p2(nim.actual)}${nim.plan !== null ? `, ${gap(nim.actual, nim.plan)} the ${p2(nim.plan)} plan` : ''}**${[since(last, 'on the quarter'), since(yearAgo, 'on a year ago')].filter(Boolean).length ? `: ${[since(last, 'on the quarter'), since(yearAgo, 'on a year ago')].filter(Boolean).join(' and ')}` : ''}.`;
+        }
         const table = kit.table('Repricing, a year ahead', ctx.runId, 'networth.reprice', [col('name', 'Change'), col('side', 'Side'), col('income', 'Income a year'), col('effect', 'Ratio effect'), col('risk', 'Watch')], found.map((x) => ({ name: x.name, side: x.side, income: signed(x.income), effect: bp(x.e.bp), risk: x.risk })));
         const best = found[0]!;
         return {
-          text: `**The largest repricing move is to ${best.name.toLowerCase()}: about ${money(best.income)} a year, ${bp(best.e.bp)} on the ratio.** ${margin}Deposit sizes come from our deposit betas; the loan figure assumes last year’s ${money(lending)} of new lending. Variable-rate loans move with the market and aren’t a choice here. DI’s estimate; ALCO decides.`,
-          blocks: [withRowActions(table, found.map((x) => ({ actions: [{ label: x.label, link: askLink(x.ask) }] })))],
+          text: [
+            margin,
+            `${margin ? 'The' : '**The'} largest move is to ${best.name.toLowerCase()}: about ${money(best.income)} a year, ${bp(best.e.bp)} on the ratio.${margin ? '' : '**'}`,
+            `The deposit figures compare what each product pays now with what it has tended to pay as market rates moved. The loan figure assumes last year’s ${money(lending)} of new lending; variable-rate loans move with the market and aren’t a choice here. DI’s estimate; ALCO decides.`,
+          ].filter(Boolean).join('\n\n'),
+          blocks: [withRowActions(table, found.map((x) => ({ actions: [{ label: 'Add to ALCO', link: askLink(onAgenda(x.move)) }] })))],
           suggestions: ['What would lowering certificate rates do to our net worth ratio?', 'How can we improve our net worth ratio?'],
+          sources: [FROM.rates, FROM.loans, FROM.report],
         };
       },
     },
@@ -236,7 +281,7 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
         const base = at(pace.growthPct);
         const point = Math.round((at(pace.growthPct - 1).ratio - base.ratio) * 100);
         const plan = bench.plan?.value;
-        const lower = Math.max(0, Math.floor(pace.growthPct) - 1);
+        const lower = Math.max(0, Math.floor(pace.growthPct));
         const ask = `In the ${NEXT_YEAR} budget, set the share growth target to ${lower}%`;
         const table = kit.table(`The ratio at ${base.label} by asset growth`, ctx.runId, 'networth.growth', [col('growth', 'Asset growth'), col('ratio', 'Ratio'), col('plan', 'Against plan')], cases.map((c) => ({ growth: c.name, ratio: p2(at(c.g).ratio), plan: plan !== undefined ? bp(Math.round((at(c.g).ratio - plan) * 100)) : '—' })));
         return {
@@ -244,8 +289,10 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
             `**Each point less asset growth adds about ${Math.abs(point)} bp to the ratio a year ahead.** At the recent ${p1(pace.growthPct)} it reaches ${p2(base.ratio)} by ${base.label}${plan !== undefined && base.ratio >= plan ? `, already above the ${p2(plan)} plan, so the ratio alone doesn’t call for a lower target` : ''}.`,
             `The budget targets share growth, not total assets; DI assumes assets grow with shares. ${draft ? `The ${NEXT_YEAR} ${draft.status.toLowerCase()} has ${p1(draft.value)}.` : `The ${NEXT_YEAR} target isn’t drafted yet.`} A lower target means paying less to bring money in. The target is the budget’s to set.`,
           ].join('\n\n'),
-          blocks: [ctx.modules.includes('budget') ? withTableActions(table, [{ label: `Target ${lower}% in ${NEXT_YEAR}`, ask }]) : table],
+          // Offered only when the ratio is under plan: otherwise the button would argue with the answer.
+          blocks: [ctx.modules.includes('budget') && plan !== undefined && base.ratio < plan ? withTableActions(table, [{ label: `Target ${lower}% in ${NEXT_YEAR}`, ask }]) : table],
           suggestions: ['What would lowering certificate rates do to our net worth ratio?', 'Where is our net worth ratio heading?'],
+          sources: [FROM.report, FROM.plan],
         };
       },
     },
@@ -257,7 +304,7 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
         kit.guard(ctx);
         const [{ now }, floor] = await Promise.all([kit.load(), deps.capital.boardFloor()]);
         const value = Math.round(a.value * 100) / 100;
-        return { change: { summary: `Record the board’s net worth floor: ${p2(value)}`, changes: [{ label: 'Board net worth floor', before: floor ? p2(floor.value) : 'None on file', after: p2(value) }], text: `I’ve prepared recording **${p2(value)}** as the board’s net worth floor. At ${now.label} the ratio is ${p2(now.ratio)}. Record only a floor the board has adopted.`, done: `Recorded the board’s net worth floor, ${p2(value)}. DI now measures the ratio against it.`, risk: 'medium' as const, apply: { value } } };
+        return { change: { summary: `Record the board’s net worth floor: ${p2(value)}`, changes: [{ label: 'Board net worth floor', before: floor ? p2(floor.value) : 'Not recorded', after: p2(value) }], text: `I’ve prepared a record of the board’s **${p2(value)}** net worth floor. At ${now.label} the ratio is ${p2(now.ratio)}. Record only a floor the board has adopted.`, done: `Recorded the board’s net worth floor, ${p2(value)}. DI now measures the ratio against it.`, risk: 'medium' as const, apply: { value } } };
       },
       apply: async (p: { value: number }, meta, ctx) => deps.capital.setBoardFloor(p.value, { approvalId: meta.approvalId, by: ctx.user.name }),
     },
