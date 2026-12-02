@@ -55,6 +55,8 @@ export const freshness = z.object({
   kind: z.enum(['nightly_build', 'workflow_event', 'static', 'none']),
   asOf: z.iso.datetime({ offset: true }).optional(),
   buildId: z.string().optional(),
+  /** The day the build's data runs to (YYYY-MM-DD), when it differs from the day the build ran. */
+  dataDate: z.iso.date().optional(),
   /** Set when last night's build has not completed and this block shows an older build (spec 10.5). */
   stale: z.boolean().optional(),
 });

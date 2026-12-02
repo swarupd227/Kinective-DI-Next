@@ -180,7 +180,7 @@ function Footer({ block, status }: { block: Block; status: FrameStatus }) {
       {showFreshness && (
         <span className={styles.freshness} data-build-id={block.freshness.buildId}>
           <Database size={12} aria-hidden />
-          {formatAsOf(block.freshness.asOf)}
+          {formatAsOf(block.freshness.asOf, block.freshness.dataDate)}
         </span>
       )}
       {block.dqStatus && block.dqStatus !== 'ok' && block.dqStatus !== 'unknown' && (

@@ -82,8 +82,19 @@ export function formatDay(d: Date, utc = true): string {
   return utc ? `${d.getUTCDate()} ${month} ${d.getUTCFullYear()}` : `${d.getDate()} ${month} ${d.getFullYear()}`;
 }
 
-/** "Data as of nightly build 26 Oct 2026 04:10" (spec Part B freshness wording; never "live"). */
-export function formatAsOf(iso: string | undefined): string {
+/**
+ * "Data as of nightly build 26 Oct 2026 04:10" (spec Part B freshness wording; never "live").
+ * With the data's own day: "Data as of 25 Oct 2026 · nightly build 26 Oct 2026 04:10", so the
+ * footer gives the same date as the answer above it.
+ */
+export function formatAsOf(iso: string | undefined, dataDate?: string): string {
+  const built = buildLabel(iso);
+  if (!dataDate || !iso || iso.endsWith('T00:00:00Z')) return built;
+  const day = formatDay(new Date(`${dataDate}T12:00:00Z`));
+  return built.startsWith(`Data as of nightly build ${day} `) ? built : `Data as of ${day} · ${built.replace(/^Data as of /, '')}`;
+}
+
+function buildLabel(iso: string | undefined): string {
   if (!iso) return 'Data as of nightly build';
   const d = new Date(iso);
   // A feed that only knows its date has no time to show; a converted midnight would be made up.

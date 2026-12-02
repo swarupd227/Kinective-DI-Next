@@ -277,7 +277,7 @@ function provenance(results: SemanticResult[], agent: string, runId: string, def
 
 /** Build completion is recorded in the tenant's local time (Eastern for both synthetic tenants). */
 export const TENANT_UTC_OFFSET = '-04:00';
-const freshness = (r: SemanticResult): Block['freshness'] => ({ kind: 'nightly_build', asOf: `${r.build.completedAt}${TENANT_UTC_OFFSET}`, buildId: r.build.buildId });
+const freshness = (r: SemanticResult): Block['freshness'] => ({ kind: 'nightly_build', asOf: `${r.build.completedAt}${TENANT_UTC_OFFSET}`, dataDate: r.build.asOf, buildId: r.build.buildId });
 
 const unitOf = (f: MetricFormat) => (f === 'currency' ? 'currency' : f === 'count' ? 'count' : f === 'decimal' ? 'number' : 'percent');
 
