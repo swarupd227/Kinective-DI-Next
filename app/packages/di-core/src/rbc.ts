@@ -240,14 +240,15 @@ export class RbcService {
   assumptions(): [string, string][] {
     const A = RBC_ASSUMPTIONS;
     return [
-      ['Basis', 'NCUA’s risk-based capital ratio (12 CFR 702.104(a) to (c)) and CCULR (702.104(d)), from the 5300 on file.'],
-      ['Balances elsewhere', 'Assumed uninsured, so 20%; insured balances would be 0%.'],
+      ['Basis', 'NCUA’s risk-based capital ratio (12 CFR 702.104(a) to (c)) and CCULR (702.104(d)), from the 5300 on file. Well capitalized also needs a net worth ratio of at least 7%.'],
+      ['Balances elsewhere', 'Assumed uninsured, so 20%; insured balances would be 0%. Federal Reserve balances are read as an obligation of the central bank, so 0%; the rule does not name them.'],
       ['Securities', `US government and guaranteed agency securities weighted 0%, other agency 20%. Municipal bonds: ${A.muniGeneralShare * 100}% assumed general obligation (weighted 20%), ${Math.round((1 - A.muniGeneralShare) * 100)}% revenue (weighted 50%). Held-to-maturity weighted 20%; available-for-sale at amortized cost.`],
       ['Loans not current', '90 days or more past due from Schedule A. Loans modified for financial difficulty (1001F) are taken as commercial real estate. DI has no nonaccrual figure for the 5300.'],
       ['Government guarantees', 'None assumed; guaranteed portions would weigh 20%.'],
-      ['Unused commitments', `Unused home equity lines are assumed to be ${A.helocUnused * 100}% of drawn balances; unused commercial lines ${A.commercialUnused * 100}%. Card lines can be canceled at any time, so they count nothing. DI’s 5300 has no commitment lines.`],
-      ['Not included', 'Subordinated debt (none on file), derivatives, securitizations and loans sold with recourse.'],
-      ['Rule text', 'Weights and limits from 12 CFR 702.102 to 702.104; confirm them against the current eCFR before relying on them.'],
+      ['Unused commitments', `Unused home equity lines are assumed to be ${A.helocUnused * 100}% of drawn balances; unused commercial lines ${A.commercialUnused * 100}%. Card and other consumer lines are assumed cancelable at any time, so they count nothing. DI’s 5300 has no commitment lines.`],
+      ['Share-secured loans', 'DI cannot tell them apart, so they are weighted with other loans, not at 0%.'],
+      ['Not included', 'Subordinated debt, Section 208 assistance and identified losses (none on file), derivatives, securitizations and loans sold with recourse.'],
+      ['Rule text', 'Weights and limits checked against 12 CFR 702.102 to 702.104 in the eCFR as of September 30, 2026.'],
     ];
   }
 }
