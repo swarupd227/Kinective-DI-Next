@@ -13,6 +13,8 @@ const guard = (ctx: ModuleContext) => {
 const m = (n: number) => (Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : `$${Math.round(n / 1e3).toLocaleString('en-US')}K`);
 const p2 = (n: number) => `${n.toFixed(2)}%`;
 const p1 = (n: number) => `${n.toFixed(1)}%`;
+/** A category inside a sentence: lower case, but HELOC stays an acronym. */
+const inWords = (category: string) => category.toLowerCase().replace('heloc', 'HELOC');
 const CATEGORY = /\b(auto|mortgage|heloc|home equity|credit cards?|personal|business|consumer|commercial real estate|commercial)\b/i;
 const toCategory = (t: string) => {
   const c = CATEGORY.exec(t)?.[1]?.toLowerCase();
@@ -48,6 +50,14 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
     ...(acts.memberLink && ctx.modules.includes('records-members') ? { link: acts.memberLink(l.partyId) } : {}),
     ...(canCollect(ctx) ? { actions: [{ label: 'Assign to collections', link: askLink(`Assign loan ${l.loanId} to collections`) }] } : {}),
   });
+  /** A segment row (a category, or a branch and category): it opens the loans behind it, and sends them to collections. */
+  const segmentRow = (ctx: ModuleContext, category: string, ratio60: number, branch?: string) => {
+    const of = `${category} loans${branch ? ` at ${branch}` : ''}`;
+    return {
+      link: askLink(`Show the largest delinquent ${of}`),
+      ...(canCollect(ctx) && ratio60 > 0 ? { actions: [{ label: 'Assign to collections', link: askLink(`Assign the 60+ ${of} to collections`) }] } : {}),
+    };
+  };
   /** The branch's manager, to ask for a plan. */
   const managerOf = async (branch: string) => (acts.people ? (await acts.people.users(`Manager ${branch}`)).find((u) => u.userClass === 'Manager' && u.branch === branch && u.status === 'Active') ?? null : null);
   const spec: ModuleSpec = {
@@ -115,7 +125,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             text: `${lead}${!cat && worst ? ` **${worst.category}** has the highest 60+ ratio, ${p2(worst.ratio60)}.` : ''}`,
             blocks: [
               moduleTable(spec, `Aging at ${g.label}`, ctx.runId, 'dq.aging', [{ field: 'bucket', headerName: 'Days past due', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'count', headerName: 'Loans', type: 'number' }, { field: 'pct', headerName: 'Share of loans', type: 'text' }], (cat ? DQ_BUCKETS.map((b) => ({ bucket: b, balance: Math.round(cat.by[b] ?? 0), count: 0, pct: p2(((cat.by[b] ?? 0) / (cat.balance || 1)) * 100) })) : g.buckets.map((b) => ({ bucket: b.bucket, balance: Math.round(b.balance), count: b.count, pct: p2(b.pct) })))),
-              ...(cat ? [] : [moduleTable(spec, 'Loan categories by days past due', ctx.runId, 'dq.aging.category', [{ field: 'category', headerName: 'Category', type: 'text' }, ...DQ_BUCKETS.slice(1).map((b) => ({ field: b, headerName: b, type: 'currency' as const })), { field: 'r30', headerName: '30+', type: 'text' }, { field: 'r60', headerName: '60+', type: 'text' }], g.categories.map((c) => ({ category: c.category, ...Object.fromEntries(DQ_BUCKETS.slice(1).map((b) => [b, Math.round(c.by[b] ?? 0)])), r30: p2(c.ratio30), r60: p2(c.ratio60) })))]),
+              ...(cat ? [] : [withRowActions(moduleTable(spec, 'Loan categories by days past due', ctx.runId, 'dq.aging.category', [{ field: 'category', headerName: 'Category', type: 'text' }, ...DQ_BUCKETS.slice(1).map((b) => ({ field: b, headerName: b, type: 'currency' as const })), { field: 'r30', headerName: '30+', type: 'text' }, { field: 'r60', headerName: '60+', type: 'text' }], g.categories.map((c) => ({ category: c.category, ...Object.fromEntries(DQ_BUCKETS.slice(1).map((b) => [b, Math.round(c.by[b] ?? 0)])), r30: p2(c.ratio30), r60: p2(c.ratio60) }))), g.categories.map((c) => segmentRow(ctx, c.category, c.ratio60)))]),
             ],
             suggestions: ['What are our roll rates?', 'Show the largest delinquent loans'],
           };
@@ -171,8 +181,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
           if (!s.length) return { text: 'No branch and product pair has enough balance to compare.' };
           const rising = s.filter((x) => x.changeBp > 0).sort((a, b) => b.changeBp - a.changeBp)[0];
           return {
-            text: `The highest 60+ ratio is **${s[0]!.category} at ${s[0]!.branch}**, ${p2(s[0]!.ratio60)} of ${m(s[0]!.balance)}.${rising ? ` The fastest rise over three months is ${rising.category} at ${rising.branch}, up ${rising.changeBp} bp.` : ''}`,
-            blocks: [moduleTable(spec, 'Highest 60+ by branch and product', ctx.runId, 'dq.segments', [{ field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'r60', headerName: '60+', type: 'text' }, { field: 'change', headerName: 'Change, 3 months', type: 'text' }], s.map((x) => ({ branch: x.branch, category: x.category, balance: Math.round(x.balance), r60: p2(x.ratio60), change: `${x.changeBp > 0 ? '+' : x.changeBp < 0 ? '−' : ''}${Math.abs(x.changeBp)} bp` })))],
+            text: `The highest 60+ ratio is **${s[0]!.category} at ${s[0]!.branch}**, ${p2(s[0]!.ratio60)} of ${m(s[0]!.balance)}.${rising ? ` The fastest rise over three months is ${rising.category} at ${rising.branch}, up ${rising.changeBp} bp.` : ''} Select a row to see the loans behind it.`,
+            blocks: [withRowActions(moduleTable(spec, 'Highest 60+ by branch and product', ctx.runId, 'dq.segments', [{ field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'r60', headerName: '60+', type: 'text' }, { field: 'change', headerName: 'Change, 3 months', type: 'text' }], s.map((x) => ({ branch: x.branch, category: x.category, balance: Math.round(x.balance), r60: p2(x.ratio60), change: `${x.changeBp > 0 ? '+' : x.changeBp < 0 ? '−' : ''}${Math.abs(x.changeBp)} bp` }))), s.map((x) => segmentRow(ctx, x.category, x.ratio60, x.branch)))],
             suggestions: [`Show the largest delinquent ${s[0]!.category.toLowerCase()} loans`, `Is the 60+ delinquency at ${s[0]!.branch} new loans or older ones?`],
           };
         },
@@ -187,9 +197,12 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
           const at = `${a.branch ? ` at ${a.branch}` : ''}${a.officer ? ` made by ${a.officer}` : ''}`;
           if (!list.length) return { text: `No ${a.category ? `${a.category} ` : ''}loans${at} are ${a.min_days}+ days past due in your view.` };
           const total = list.reduce((s, l) => s + l.balance, 0);
+          // The ratios by branch and category are month-end figures; these loans are as the file stands now. Say so, or the totals look wrong.
+          const [monthEnd] = await dq.months(1);
+          const asOf = monthEnd ? ` This is the loan file as it stands now; delinquency ratios are as of ${new Date(`${monthEnd}T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })}, so totals can differ.` : '';
           const kind = a.category ? `${a.category} ` : '';
           return {
-            text: `The ${list.length} largest ${kind.toLowerCase()}loans${at} ${a.min_days}+ days past due total **${m(total)}**. The largest is ${list[0]!.name}’s ${list[0]!.category.toLowerCase()} at ${list[0]!.branch}, ${m(list[0]!.balance)}, ${list[0]!.days} days past due.${canCollect(ctx) ? ' Open a loan to see the member’s record, or send them to the collections team; DI contacts nobody.' : ''}`,
+            text: `The ${list.length} largest ${inWords(kind)}loans${at} ${a.min_days}+ days past due total **${m(total)}**. The largest is ${list[0]!.name}’s ${inWords(list[0]!.category)} at ${list[0]!.branch}, ${m(list[0]!.balance)}, ${list[0]!.days} days past due.${asOf}${canCollect(ctx) ? ' Open a loan to see the member’s record, or send them to the collections team; DI contacts nobody.' : ''}`,
             blocks: [withTableActions(withRowActions(moduleTable(spec, `Largest ${kind.toLowerCase()}loans${at} ${a.min_days}+ days past due`, ctx.runId, 'dq.loans', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'member', headerName: 'Member', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }, { field: 'bucket', headerName: 'Bucket', type: 'text' }, { field: 'channel', headerName: 'Channel', type: 'text' }], list.map((l) => ({ name: l.name, member: `…${l.last4}`, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days, bucket: l.bucket, channel: l.channel }))), list.map((l) => loanRow(ctx, l))), canCollect(ctx) ? [{ label: 'Assign them all to collections', ask: `Assign the ${a.min_days}+ ${kind.toLowerCase()}loans${at} to collections` }] : [])],
             suggestions: canCollect(ctx) ? [`Assign the ${a.min_days}+ ${kind.toLowerCase()}loans${at} to collections`] : [],
           };

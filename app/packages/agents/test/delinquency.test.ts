@@ -103,6 +103,31 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     await expect(tool('dq_assign').run({ min_days: 60, branch: 'Eastgate' } as never, { ...ctx, modules: ['delinquency'] } as never)).rejects.toThrow(/collections team isn’t part of your DI access/);
   });
 
+  it('drills from a branch and product row, or a category row, to the loans behind it', async () => {
+    const spec = delinquencyModule(new DelinquencyService(pool), { collections: new CollectionsService(pool) });
+    const ctx = { user: { id: 'u_dana', name: 'Dana Lee' }, modules: ['delinquency', 'collections'], runId: 'R-drill', threadId: 't' };
+    const run = async (n: string, a: object) => (await spec.tools.find((t) => t.name === n)!.run(a as never, ctx as never)) as { text: string; blocks: TableBlock[] };
+    const asked = (link: string) => decodeURIComponent(link.split('?q=')[1]!);
+    const route = (link: string) => spec.plan!(asked(link), ctx as never) as { tool: string; args: object };
+    const segments = (await run('dq_segments', {})).blocks[0]!;
+    const categories = (await run('dq_aging', {})).blocks[1]!;
+    for (const table of [segments, categories]) {
+      expect(table.data.rowActions?.length).toBe(table.data.rows!.length);
+      for (const [i, row] of table.data.rows!.entries()) {
+        const ask = asked(table.data.rowActions![i]!.link!);
+        // Each link is a question this agent answers with that row's own category and branch.
+        expect(spec.request.test(ask)).toBe(true);
+        const planned = route(table.data.rowActions![i]!.link!);
+        expect(planned.tool).toBe('dq_loans');
+        expect(planned.args).toMatchObject({ min_days: 60, category: row.category, ...(row.branch ? { branch: row.branch } : {}) });
+      }
+    }
+    const planned = route(segments.data.rowActions![0]!.link!);
+    const drilled = await run('dq_loans', { ...planned.args, limit: 20 });
+    expect(drilled.text).toContain(String(segments.data.rows![0]!.branch));
+    expect(drilled.text).toContain('delinquency ratios are as of September 30');
+  });
+
   it('splits 60+ into loans newly late and those already late, by who made them (D2)', async () => {
     const svc = new DelinquencyService(pool);
     const r = (await svc.newVsOlder({ branch: 'Eastgate' }))!;
