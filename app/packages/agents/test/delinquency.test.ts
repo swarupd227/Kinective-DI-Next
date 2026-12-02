@@ -89,8 +89,12 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     const table = shown.blocks[0]!;
     expect(table.data.rowActions?.length).toBe(table.data.rows!.length);
     expect(table.data.rowActions![0]!.link).toMatch(/^\/members\/tok\d+$/);
-    expect(table.data.rowActions![0]!.actions![0]).toMatchObject({ label: 'Assign to collections', link: expect.stringMatching(/^\/c\/new\?q=Assign%20loan%20\d+%20to%20collections$/) });
-    expect(shown.suggestions).toEqual(['Assign the 60+ loans at Eastgate to collections']);
+    expect(table.data.rowActions![0]!.actions![0]).toMatchObject({ label: 'Assign to collections', link: expect.stringMatching(/^\/c\/new\?q=Assign%20.+loan%20\d+%20to%20collections$/) });
+    expect(shown.suggestions).toEqual([]);
+    expect(table.data.tableActions).toHaveLength(1);
+    expect(table.data.columns.map((c) => c.field)).not.toContain('branch');
+    const oneRow = decodeURIComponent(table.data.rowActions![0]!.actions![0]!.link.split('?q=')[1]!);
+    expect(spec.plan!(oneRow, ctx as never)).toMatchObject({ tool: 'dq_assign', args: { loan_ids: [expect.any(Number)] } });
     // Without collections access the rows still open the member, but offer no assignment.
     const reader = (await tool('dq_loans').run({ min_days: 60, branch: 'Eastgate', limit: 5 } as never, { ...ctx, modules: ['delinquency', 'records-members'] } as never)) as { blocks: TableBlock[]; suggestions: string[] };
     expect(reader.blocks[0]!.data.rowActions![0]!.actions).toBeUndefined();
@@ -125,6 +129,13 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     const planned = route(segments.data.rowActions![0]!.link!);
     const drilled = await run('dq_loans', { ...planned.args, limit: 20 });
     expect(drilled.text).toContain(String(segments.data.rows![0]!.branch));
+    expect(segments.data.columns[0]!.field).toBe('segment');
+    // Someone who sees one branch is told which, and gets the product as the link.
+    const own = { ...ctx, purviewBranches: ['Westport'] };
+    const as = async (n: string, a: object) => (await spec.tools.find((t) => t.name === n)!.run(a as never, own as never)) as { text: string; blocks: TableBlock[] };
+    expect((await as('dq_aging', {})).text).toMatch(/^At Westport in /);
+    expect((await as('dq_segments', {})).blocks[0]!.data.columns[0]!.headerName).toBe('Product');
+    expect((await as('dq_loans', { min_days: 60, limit: 50 })).text).toMatch(/loans? at Westport (is|are) 60\+|largest loans at Westport/);
     expect(drilled.text).toContain('delinquency ratios are as of September 30');
   });
 
