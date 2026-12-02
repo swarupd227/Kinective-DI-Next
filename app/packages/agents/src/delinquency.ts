@@ -50,7 +50,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
   /** A loan row: it opens the member's record, and goes to collections in one step. */
   const loanRow = (ctx: ModuleContext, l: { loanId: number; partyId: number; name: string }) => ({
     ...(acts.memberLink && ctx.modules.includes('records-members') ? { link: acts.memberLink(l.partyId) } : {}),
-    ...(canCollect(ctx) ? { actions: [{ label: 'Assign to collections', link: askLink(`Assign ${l.name.replace(/[.?!]/g, '')}’s loan ${l.loanId} to collections`) }] } : {}),
+    ...(canCollect(ctx) ? { actions: [{ label: 'To collections', link: askLink(`Assign ${l.name.replace(/[.?!]/g, '')}’s loan ${l.loanId} to collections`) }] } : {}),
   });
   /** A segment row (a category, or a branch and category): it opens the loans behind it. */
   const segmentLink = (category: string, branch?: string) => askLink(`Show the largest delinquent ${category} loans${branch ? ` at ${branch}` : ''}`);
@@ -222,8 +222,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             ...(a.category ? [] : [{ field: 'category', headerName: 'Category', type: 'text' as const }]),
             ...(branch ? [] : [{ field: 'branch', headerName: 'Branch', type: 'text' as const }]),
             { field: 'balance', headerName: 'Balance', type: 'currency' as const },
-            { field: 'days', headerName: 'Days past due', type: 'number' as const },
-            ...(a.category && branch ? [{ field: 'channel', headerName: 'Channel', type: 'text' as const }] : []),
+            { field: 'days', headerName: 'Days late', type: 'number' as const },
+
           ];
           const title = `${cut ? 'Largest ' : ''}${cut ? inWords(kind) : `${inWords(kind).charAt(0).toUpperCase()}${inWords(kind).slice(1)}`}${!cut && !kind ? 'Loans' : 'loans'}${at} ${a.min_days}+ days past due`;
           const assign = `Assign the ${a.min_days}+ ${inWords(kind)}loans${at} to collections`;

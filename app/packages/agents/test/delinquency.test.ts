@@ -89,7 +89,7 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     const table = shown.blocks[0]!;
     expect(table.data.rowActions?.length).toBe(table.data.rows!.length);
     expect(table.data.rowActions![0]!.link).toMatch(/^\/members\/tok\d+$/);
-    expect(table.data.rowActions![0]!.actions![0]).toMatchObject({ label: 'Assign to collections', link: expect.stringMatching(/^\/c\/new\?q=Assign%20.+loan%20\d+%20to%20collections$/) });
+    expect(table.data.rowActions![0]!.actions![0]).toMatchObject({ label: 'To collections', link: expect.stringMatching(/^\/c\/new\?q=Assign%20.+loan%20\d+%20to%20collections$/) });
     expect(shown.suggestions).toEqual([]);
     expect(table.data.tableActions).toHaveLength(1);
     expect(table.data.columns.map((c) => c.field)).not.toContain('branch');
