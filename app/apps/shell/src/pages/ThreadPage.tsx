@@ -183,11 +183,15 @@ export function ThreadPage() {
           )}
         </header>
       )}
-      {!thread?.turns.length && (
-        <EmptyConversation title={summary.isPending ? 'Opening conversation…' : 'Ask DI anything'}>
-          <p className={page.lede}>Type below, or press Ctrl+K to find a report, table or {terms.person}.</p>
-        </EmptyConversation>
-      )}
+      {/* A task that has turns is still replaying them: it is opening, not empty. */}
+      {!thread?.turns.length &&
+        (summary.isPending || (summary.data?.turns ?? 0) > 0 ? (
+          <EmptyConversation title="Opening conversation…">{null}</EmptyConversation>
+        ) : (
+          <EmptyConversation title="Ask DI anything">
+            <p className={page.lede}>Type below, or press Ctrl+K to find a report, table or {terms.person}.</p>
+          </EmptyConversation>
+        ))}
       <BlockHostProvider value={host}>
         {thread?.turns.map((t) =>
           t.kind === 'user' ? (
