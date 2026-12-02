@@ -174,7 +174,7 @@ function Row({ item, showAssignee, selected, onOpen, edit, compact }: { item: Re
             ))}
           </select>
           {/* Every row keeps the same three columns: with no one to pass it to, the holder shows as text. */}
-          {team.length === 0 && <span className={styles.inlineName}>{item.assignee ? `${item.assignee.name}, only holder` : 'Not claimed'}</span>}
+          {team.length === 0 && <span className={styles.inlineName}>{item.assignee ? `${item.assignee.name} (no one to pass it to)` : 'Not claimed'}</span>}
           {team.length > 0 && (
             <select aria-label={`Assignee of ${label}`} value={item.assignee?.employeeId ?? ''} disabled={act.isPending} onChange={(e) => act.mutate({ kind: 'assign', employeeId: Number(e.target.value) })}>
               {!item.assignee && <option value="">Not claimed</option>}

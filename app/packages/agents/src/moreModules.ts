@@ -392,7 +392,7 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
       if (/\b(can|could|are|will) (you|di)\b|\babilit|\bable to\b|\bdo you\b|\bis it possible\b/i.test(t) && /\b(create|prepare|produce|build|generate|make|fill out|fill in)\b/i.test(t)) return { tool: 'cr_overview', args: {} };
       if (/\b(submit|file it)\b/i.test(t) && !/\bready\b|\bdue\b/i.test(t)) return { say: READ_ONLY };
       if (/\buncategori[sz]ed\b|\bunmapped\b|\bgl accounts?\b/i.test(t)) return { tool: 'cr_uncategorized', args: {} };
-      if (/net worth|capital|\bpca\b|cculr|leverage/i.test(t)) return { tool: 'cr_capital', args: {} };
+      if (/net worth|capital|\bpca\b|cculr|leverage/i.test(t)) return { tool: 'cr_capital', args: /\b(down|falling|fell|dropp\w*|declin\w*)\b/i.test(t) ? { asked_down: true } : {} };
       if (/\bready\b|\bdue\b|\bblock|\bfiling\b/i.test(t)) return { tool: 'cr_readiness', args: {} };
       const line = code.exec(text)?.[1];
       if (line && line !== '5300') return { tool: 'cr_line_explain', args: { code: line } };
@@ -743,8 +743,8 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
       {
         name: 'cr_capital',
         description: 'Net worth (997), total assets for the ratio (NW0010), the net worth ratio (998) for the quarter being filed and for every earlier quarter on file, its PCA classification (700), and whether the credit union is complex and on the CCULR.',
-        input: z.object({}).strict(),
-        run: async (_: unknown, ctx) => {
+        input: z.object({ asked_down: z.boolean().optional().describe('Set when the question takes the ratio to be down, falling or dropping.') }).strict(),
+        run: async (a: { asked_down?: boolean }, ctx) => {
           need(ctx);
           const q = await cr.quarters();
           const c = await cr.capital();
@@ -753,8 +753,9 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
           return {
             // The answer is whole: a remark from the model would only say the figures again.
             complete: true,
-            text: `Our net worth ratio is **${c.ratio.toFixed(2)}%** at ${q.label}${moved !== null ? `, ${moved >= 0 ? 'up' : 'down'} ${Math.abs(moved)} bp from ${q.priorLabel}` : ''}: net worth of ${balance(c.netWorth)} on ${balance(c.assets)} of total assets. That is **${c.classification.toLowerCase()}** (7% or more under 12 CFR 702.102).${c.complex ? ` With assets over $500 million we are complex, and ${c.cculr ? `we have elected the CCULR: the ratio is ${c.ratio >= 9 ? 'above' : 'below'} its 9% minimum, one of four tests to use it (ask “Do we qualify for the CCULR?”)` : 'we file the risk-based capital ratio'}.` : ''}${overQuarters(history)}`,
-            ...(ctx.modules.includes('networth') ? { suggestions: ['What moved our net worth ratio?', 'How can we improve our net worth ratio?'] } : {}),
+            // A question that takes it to be down is corrected before anything else.
+            text: `${a.asked_down && moved !== null && moved >= 0 ? `**It isn’t down.** ` : ''}Our net worth ratio is **${c.ratio.toFixed(2)}%** at ${q.label}${moved !== null ? `, ${moved >= 0 ? 'up' : 'down'} ${Math.abs(moved)} bp from ${q.priorLabel}` : ''}: net worth of ${balance(c.netWorth)} on ${balance(c.assets)} of total assets. That is **${c.classification.toLowerCase()}** (7% or more under 12 CFR 702.102).${c.complex ? ` With assets over $500 million we are complex, and ${c.cculr ? `we have elected the CCULR: the ratio is ${c.ratio >= 9 ? 'above' : 'below'} its 9% minimum, one of four tests to use it` : 'we file the risk-based capital ratio'}.` : ''}${overQuarters(history)}`,
+            ...(ctx.modules.includes('networth') ? { suggestions: ['What moved our net worth ratio?', c.complex && c.cculr ? 'Do we qualify for the CCULR?' : 'How can we improve our net worth ratio?'] } : {}),
             ...(history.length > 2 ? { blocks: [moduleTable(spec, `Net worth ratio, last ${history.length} quarters`, ctx.runId, 'callreport.capital_history', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ratio', headerName: 'Net worth ratio', type: 'percent' }, { field: 'netWorth', headerName: 'Net worth', type: 'currency' }, { field: 'assets', headerName: 'Total assets', type: 'text' }], history.map((h) => ({ quarter: h.label, ratio: h.ratio, netWorth: h.netWorth, assets: millions(h.assets) })))] } : {}),
           };
         },

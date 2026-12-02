@@ -415,7 +415,8 @@ export function buildBlock(spec: BlockSpec, results: Map<string, SemanticResult>
     type: 'chart',
     version: '2.0.0',
     title: spec.title,
-    subtitle: spec.subtitle,
+    // Dates read as they do in the card's footer, whatever form the model wrote them in.
+    subtitle: spec.subtitle?.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_, y: string, mm: string, d: string) => `${Number(d)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(mm) - 1]} ${y}`),
     provenance: prov,
     freshness: freshness(result),
     actions: blockActions(prov.sources, recordsAction(result, metric, col.label)),

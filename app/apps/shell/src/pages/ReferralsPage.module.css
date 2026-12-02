@@ -74,12 +74,9 @@
 }
 
 .inlineName {
-  overflow: hidden;
   padding: 0 var(--space-2);
   color: var(--color-text-secondary);
   font-size: var(--type-caption-size);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .inline select {

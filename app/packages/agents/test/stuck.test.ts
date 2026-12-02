@@ -155,7 +155,7 @@ describe('pull-through', () => {
 
   it('keeps what is still due to close apart from what was lost, and names both', () => {
     const said = pullThroughSentence({ ...base, unfunded: waiting, lost: [{ applicationId: 5, name: 'Lee Park', outcome: 'withdrawn', lenderType: null, category: 'Auto' }, { applicationId: 6, name: 'Sam Cole', outcome: 'not_reached', lenderType: null, category: 'Auto' }] }, 'at Westport');
-    expect(said).toContain('**Pull-through is 95.7%** at Westport: 45 of 47 approved applications funded in the last 120 days, none of them more than 10 days after approval.');
+    expect(said).toContain('**Pull-through is 95.7%** at Westport: 45 of 47 approved applications funded in the last 120 days, all within 10 days of approval.');
     expect(said).toContain('**2 approved more than 10 days ago are still not funded**: Grace Green ($138,500 HELOC, closing Nov 4) and Gary Powell ($28,600 auto loan, no closing date since approval on Oct 9).');
     expect(said).toContain('2 applications were lost in the same period: Lee Park withdrew, reason not given; we couldn’t reach Sam Cole.');
   });

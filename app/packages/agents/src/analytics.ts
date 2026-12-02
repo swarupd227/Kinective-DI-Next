@@ -408,7 +408,10 @@ async function compose(
   // Definitions requested as blocks are loaded by code if the model skipped the tool call.
   for (const spec of a.blocks) if (spec.type === 'definition' && !definitions.has(spec.metric)) definitions.set(spec.metric, svc.definition(spec.metric));
   const blocks: Block[] = [];
-  for (const spec of a.blocks) {
+  // A chart of one figure already has its table behind the toggle: a second card would only repeat it.
+  const charted = new Set(a.blocks.flatMap((b) => (b.type === 'chart' && !b.series_by && results.get(b.result)?.lineage.length === 1 ? [b.result] : [])));
+  const wanted = /\btable\b/i.test(input.question) ? a.blocks : a.blocks.filter((b) => !(b.type === 'table' && charted.has(b.result)));
+  for (const spec of wanted) {
     try {
       blocks.push(buildBlock(spec, results, definitions, AGENT_NAME, input.runId));
     } catch (e) {

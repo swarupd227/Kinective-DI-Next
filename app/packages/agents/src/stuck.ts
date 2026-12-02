@@ -234,11 +234,15 @@ export function pullThroughSentence(all: PullThrough, where: string, category?: 
   const open = r.unfunded.slice(0, NAMED).map((u) => `${u.name} (${usd(u.amount)} ${product(u.product)}, ${u.scheduled ? `closing ${shortDay(u.scheduled)}` : `no closing date since approval on ${shortDay(u.decided)}`})`);
   if (r.unfunded.length > NAMED) open.push(`${r.unfunded.length - NAMED} more`);
   const how = (l: PullThrough['lost'][number]) => (l.outcome === 'financed_elsewhere' ? `financed elsewhere${l.lenderType ? ` (${l.lenderType === 'Dealer' ? 'a dealer' : 'another lender'})` : ''}` : l.outcome === 'not_reached' ? 'not reached' : l.outcome === 'incomplete' ? 'closed as incomplete' : 'withdrew, reason not given');
-  const lost = r.lost.length <= NAMED
+  // Several lost the same way are said once, then named.
+  const elsewhere = r.lost.length > 1 && r.lost.length <= NAMED && r.lost.every((l) => l.outcome === 'financed_elsewhere' && l.lenderType !== 'Dealer');
+  const lost = elsewhere
+    ? [`${r.lost.length} went to other lenders, ${listed(r.lost.map((l) => l.name))}`]
+    : r.lost.length <= NAMED
     ? r.lost.map((l) => (l.outcome === 'not_reached' ? `we couldn’t reach ${l.name}` : `${l.name} ${how(l)}`))
     : [...new Set(r.lost.map(how))].map((h) => `${r.lost.filter((l) => how(l) === h).length} ${h}`);
   return [
-    `**${category ? `${category.replace(' Card', ' card')} pull-through` : 'Pull-through'} is ${rate(total.funded, total.approved)}** ${where}: ${total.funded.toLocaleString('en-US')} of ${total.approved.toLocaleString('en-US')} approved applications funded in the last ${r.days} days, ${total.late ? `${total.late} of them` : 'none of them'} more than 10 days after approval.`,
+    `**${category ? `${category.replace(' Card', ' card')} pull-through` : 'Pull-through'} is ${rate(total.funded, total.approved)}** ${where}: ${total.funded.toLocaleString('en-US')} of ${total.approved.toLocaleString('en-US')} approved applications funded in the last ${r.days} days, ${total.late ? `${total.late} of them more than 10 days after approval` : 'all within 10 days of approval'}.`,
     // These were all approved over 10 days ago, so they are late too, only not funded.
     r.unfunded.length ? `**${r.unfunded.length} approved more than 10 days ago ${r.unfunded.length === 1 ? 'is' : 'are'} still not funded**: ${listed(open)}.` : '',
     r.lost.length ? `${one(r.lost.length, 'application was', 'applications were')} lost in the same period: ${lost.join('; ')}.` : '',
