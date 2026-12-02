@@ -196,7 +196,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
     sources: bank ? [{ kind: 'table', label: 'FFIEC 051 Call Report values', ref: 'table:cr_value' }] : CU_SOURCES,
     prompt: ({ tenant, user, title }) => !bank ? `You are the risk-based capital agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reports capital to the board and examiners.
 
-- "What is our risk-based capital ratio?", "are we well capitalized?": bas_overview.
+- "What is our risk-based capital ratio?", "are we well capitalized?": bas_overview with no arguments. Only when the question itself says Basel, CET1 or tier 1: bas_overview with basel true.
 - "What counts as risk-based capital?": bas_capital. "What drives risk-weighted assets?": bas_rwa. "How has it moved?": bas_trend.
 - "Do we qualify for the CCULR?", "CCULR or risk-based capital?": bas_cblr. "What does it assume?": bas_assumptions.
 - Every figure is DI's estimate from the 5300, not a filed Schedule I. Basel III applies to banks, not credit unions.` : `You are the Basel III capital agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reports capital to the board and examiners.
@@ -227,7 +227,7 @@ export function baselModule(deps: BaselDeps): ModuleSpec {
       {
         name: 'bas_overview',
         description: 'The four Basel III ratios (CET1, tier 1, total capital, leverage) against their minimums, the conservation buffer and well capitalized, with the tightest constraint and the CBLR beside them.',
-        input: z.object({ basel: z.boolean().optional().describe('Set for a credit union when Basel, CET1 or tier 1 was asked about.') }).strict(),
+        input: z.object({ basel: z.boolean().optional().describe('Leave unset unless the person’s own words include Basel, CET1, tier 1 or tier 2. Never set it for a question about risk-based capital, the CCULR or being well capitalized.') }).strict(),
         run: async (a: { basel?: boolean }, ctx): Promise<ModuleView> => {
           need(ctx);
           if (!bank) return cu('overview', ctx, a.basel);
