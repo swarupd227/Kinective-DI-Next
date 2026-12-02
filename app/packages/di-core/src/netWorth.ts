@@ -37,6 +37,8 @@ export interface CapitalQuarter {
   shares: number;
   borrowings: number;
   flows: QuarterFlows | null;
+  /** False for a quarter from the history table, before the first 5300 on file. */
+  filed?: boolean;
 }
 
 const FLOW_LINES: Record<Exclude<keyof QuarterFlows, 'chargeOffs'>, string> = { interestIncome: '115', interestCost: '350', netInterest: 'IS0010', creditLoss: 'IS0017', otherIncome: '117', expense: '671', netIncome: '661A' };
@@ -235,8 +237,19 @@ export class NetWorthService {
     return rows<{ n: number }>(this.pool, "SELECT COUNT(*) AS n FROM cr_value WHERE code = '997'").then((r) => Number(r[0]?.n) > 1, () => false);
   }
 
-  /** Every quarter on file, oldest first. */
+  /** Quarters before the first 5300 on file, where history has been loaded. */
+  private async earlier(): Promise<CapitalQuarter[]> {
+    const found = await rows<Record<string, unknown>>(this.pool, "SELECT h.*, DATE_FORMAT(h.quarter_end, '%Y-%m-%d') AS q FROM fin_nw_history h ORDER BY h.quarter_end").catch(() => []);
+    return found.map((r) => {
+      const v = (k: string) => Number(r[k]);
+      const end = String(r.q);
+      return { end, label: label(end), netWorth: v('net_worth'), assets: v('assets'), ratio: v('ratio'), loans: v('loans'), investments: v('investments'), cash: v('cash'), shares: v('shares'), borrowings: v('borrowings'), filed: false, flows: { interestIncome: v('interest_income'), interestCost: v('interest_cost'), netInterest: v('net_interest'), creditLoss: v('credit_loss'), otherIncome: v('other_income'), expense: v('expense'), netIncome: v('net_income'), chargeOffs: v('charge_offs') } };
+    });
+  }
+
+  /** Every quarter on file, oldest first: any history, then the 5300s. */
   async quarters(): Promise<CapitalQuarter[]> {
+    const history = await this.earlier();
     // The date comes as text, so no time zone moves it.
     const found = await rows<{ q: string; code: string; amount: unknown }>(this.pool, "SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, code, amount FROM cr_value WHERE code IN (?) ORDER BY quarter_end", [CODES]);
     const by = new Map<string, Map<string, number>>();
@@ -245,7 +258,7 @@ export class NetWorthService {
       if (r.amount !== null) by.get(r.q)!.set(r.code, Number(r.amount));
     }
     const ends = [...by.keys()];
-    return ends.flatMap((end, i) => {
+    const filed = ends.flatMap((end, i): CapitalQuarter[] => {
       const v = by.get(end)!;
       const get = (code: string) => v.get(code) ?? 0;
       if (!v.has('997') || !v.has('NW0010') || !v.has('998')) return [];
@@ -254,9 +267,35 @@ export class NetWorthService {
       const before = sameYear ? by.get(ends[i - 1]!)! : null;
       const starts = end.slice(5, 7) === '03';
       const own = (code: string) => get(code) - (before?.get(code) ?? 0);
-      const flows = before || starts ? { ...(Object.fromEntries(Object.entries(FLOW_LINES).map(([k, code]) => [k, own(code)])) as Omit<QuarterFlows, 'chargeOffs'>), chargeOffs: own('550') - own('551') } : null;
-      return [{ end, label: label(end), netWorth: get('997'), assets: get('NW0010'), ratio: get('998'), loans: get('025B'), investments: get('AS0013'), cash: get('AS0009'), shares: get('018'), borrowings: get('860C'), flows }];
+      let flows: QuarterFlows | null = before || starts ? { ...(Object.fromEntries(Object.entries(FLOW_LINES).map(([k, code]) => [k, own(code)])) as Omit<QuarterFlows, 'chargeOffs'>), chargeOffs: own('550') - own('551') } : null;
+      // The first filing of a year's later quarter: its year to date less the history of that year.
+      const sameYearBefore = history.filter((h) => h.end.slice(0, 4) === end.slice(0, 4) && h.end < end);
+      if (!flows && i === 0 && sameYearBefore.length === Number(end.slice(5, 7)) / 3 - 1) {
+        const less = (k: keyof QuarterFlows) => sameYearBefore.reduce((s, h) => s + h.flows![k], 0);
+        flows = { ...(Object.fromEntries(Object.entries(FLOW_LINES).map(([k, code]) => [k, get(code) - less(k as keyof QuarterFlows)])) as Omit<QuarterFlows, 'chargeOffs'>), chargeOffs: get('550') - get('551') - less('chargeOffs') };
+      }
+      return [{ end, label: label(end), netWorth: get('997'), assets: get('NW0010'), ratio: get('998'), loans: get('025B'), investments: get('AS0013'), cash: get('AS0009'), shares: get('018'), borrowings: get('860C'), flows, filed: true }];
     });
+    return [...history.filter((h) => !filed.length || h.end < filed[0]!.end), ...filed];
+  }
+
+  /** The peer median ratio quarter by quarter, oldest first, where loaded. */
+  async peerHistory() {
+    const found = await rows<{ q: string; ratio: unknown; source: string }>(this.pool, "SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, net_worth_ratio AS ratio, source FROM fin_peer_quarter ORDER BY quarter_end").catch(() => []);
+    return found.map((r) => ({ end: r.q, label: label(r.q), ratio: Number(r.ratio), source: r.source }));
+  }
+
+  /** Items marked as not recurring, with their effect on net income, oldest first. Null when none are tracked. */
+  async oneTimes() {
+    const found = await rows<{ q: string; item: string; line: string; effect: unknown }>(this.pool, "SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, item, line, effect FROM fin_one_time ORDER BY quarter_end").catch(() => null);
+    return found ? found.map((r) => ({ end: r.q, label: label(r.q), item: r.item, line: r.line, effect: Number(r.effect) })) : null;
+  }
+
+  /** Whether the credit union is low-income designated, as its profile says; null when it doesn't. */
+  async lowIncomeDesignated(): Promise<boolean | null> {
+    const found = await rows<{ value: string }>(this.pool, "SELECT value FROM fin_cu_profile WHERE setting = 'low_income_designation'").catch(() => []);
+    const v = found[0]?.value.trim().toLowerCase();
+    return v === 'yes' ? true : v === 'no' ? false : null;
   }
 
   /** The board's own floor for the ratio, when one has been recorded. */

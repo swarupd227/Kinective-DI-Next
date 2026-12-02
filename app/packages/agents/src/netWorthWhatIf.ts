@@ -86,14 +86,15 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
   type Open = Awaited<ReturnType<typeof open>>;
   /** What the book's balances earned or cost in the latest quarter, at an annual rate, in percent. */
   const rates = async ({ now, before, d }: Open) => {
-    const lines = await d.ledger(['4010', '4060'], now.end);
+    const lines = await d.ledger(['4010', '4060', '5100'], now.end);
     const of = (gl: string, a: number, b: number) => {
       const earned = lines.find((l) => l.gl === gl)?.now ?? 0;
       return a + b ? ((earned * 4) / ((a + b) / 2)) * 100 : 0;
     };
     const book = await d.certificateBook();
-    // Borrowings are taken to cost what certificates do: the ledger's figure for them isn't usable.
-    return { loans: of('4010', now.loans, before.loans), cash: of('4060', now.cash, before.cash), borrowing: book.ratePct, certificates: book.ratePct };
+    // Where the ledger's figure for borrowings isn't usable, they are taken to cost what certificates do.
+    const owed = of('5100', now.borrowings, before.borrowings);
+    return { loans: of('4010', now.loans, before.loans), cash: of('4060', now.cash, before.cash), borrowing: owed > 0 ? owed : book.ratePct, assumed: !(owed > 0), certificates: book.ratePct };
   };
 
   /** One move, worked: its headline, a table of the cases around it and what DI assumed. */
@@ -129,10 +130,10 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
       const e = size(amount);
       return {
         effect: `${bp(e.bp)} ${by}`,
-        text: `**Letting ${money(amount)} of certificates leave as they mature moves the ratio ${bp(e.bp)} ${by}**, mostly by shrinking assets; repaying the ${money(repay)} of borrowings from cash moves it ${bp(repaid.bp)}.\n\n${m.amount === undefined ? `${money(amount)} is DI’s example: say another amount to size it. ` : ''}Borrowings are the wholesale funding DI sees; it doesn’t mark brokered or other high-cost deposits apart from certificates. DI assumes the money leaves evenly through the year and is paid from cash (${p2(r.cash)} earned against ${p2(r.certificates)} paid on certificates), and that borrowings cost the same as certificates. Both use cash: check liquidity first.${short(amount, now.cash)}`,
+        text: `**Letting ${money(amount)} of certificates leave as they mature moves the ratio ${bp(e.bp)} ${by}**, mostly by shrinking assets; repaying the ${money(repay)} of borrowings from cash moves it ${bp(repaid.bp)}.\n\n${m.amount === undefined ? `${money(amount)} is DI’s example: say another amount to size it. ` : ''}Borrowings are the wholesale funding DI sees; it doesn’t mark brokered or other high-cost deposits apart from certificates. DI assumes the money leaves evenly through the year and is paid from cash (${p2(r.cash)} earned against ${p2(r.certificates)} paid on certificates), and that borrowings cost ${p2(r.borrowing)}${r.assumed ? ', the same as certificates' : ''}. Both use cash: check liquidity first.${short(amount, now.cash)}`,
         table: kit.table(`Letting costly money run off, ${by}`, ctx.runId, 'networth.runoff', [col('what', 'What leaves'), col('off', 'Off the balance sheet'), col('cost', 'Rate'), col('effect', 'Ratio effect')], [
           { what: 'Certificates, as they mature', off: money(amount), cost: `${p2(r.certificates)} average paid`, effect: bp(e.bp) },
-          { what: 'Borrowings, repaid from cash', off: money(repay), cost: `${p2(r.borrowing)} assumed`, effect: bp(repaid.bp) },
+          { what: 'Borrowings, repaid from cash', off: money(repay), cost: `${p2(r.borrowing)} ${r.assumed ? 'assumed' : 'per the ledger'}`, effect: bp(repaid.bp) },
         ]),
       };
     }
@@ -147,7 +148,7 @@ export function whatIfTools(deps: WhatIfDeps, kit: NwKit): ModuleTool[] {
       const point = moveEffect(q, pace, sell(price - 1).paidOut.income, sell(price - 1).paidOut.assetsOff).bp - paid.bp;
       return {
         effect: `${bp(paid.bp)} ${by} if the cash pays off funding, ${bp(kept.bp)} if kept`,
-        text: `**Selling ${money(amount)} of loans at ${price} moves the ratio ${bp(paid.bp)} ${by} if the cash repays borrowings and lets certificates go, and ${bp(kept.bp)} if it is kept as cash.**\n\nPaying it out repays ${money(s.repaid)} of borrowings and lets ${money(s.rest)} of certificates go. The loans earned ${p2(r.loans)} and DI takes borrowings to cost what certificates do (${p2(r.certificates)}); each point below ${price} costs about ${Math.abs(point)} bp. ${s.gain === 0 ? 'At 100 there is no gain or loss on the sale' : `The sale books a ${s.gain > 0 ? 'gain' : 'loss'} of ${money(Math.abs(s.gain))}`}.${m.price === undefined ? ' DI has no buyer’s price: say one, as in “sell $50M of loans at 98”.' : ' The price is yours: DI has no buyer’s price.'}`,
+        text: `**Selling ${money(amount)} of loans at ${price} moves the ratio ${bp(paid.bp)} ${by} if the cash repays borrowings and lets certificates go, and ${bp(kept.bp)} if it is kept as cash.**\n\nPaying it out repays ${money(s.repaid)} of borrowings and lets ${money(s.rest)} of certificates go. The loans earned ${p2(r.loans)} and borrowings cost ${p2(r.borrowing)}; each point below ${price} costs about ${Math.abs(point)} bp. ${s.gain === 0 ? 'At 100 there is no gain or loss on the sale' : `The sale books a ${s.gain > 0 ? 'gain' : 'loss'} of ${money(Math.abs(s.gain))}`}.${m.price === undefined ? ' DI has no buyer’s price: say one, as in “sell $50M of loans at 98”.' : ' The price is yours: DI has no buyer’s price.'}`,
         table: kit.table(`Selling ${money(amount)} of loans at ${price}, ${by}`, ctx.runId, 'networth.loansale', [col('use', 'The cash'), col('income', 'Income in the year'), col('off', 'Assets lower'), col('effect', 'Ratio effect')], [
           { use: 'Repays borrowings, then certificates go', income: signed(s.paidOut.income), off: money(s.paidOut.assetsOff), effect: bp(paid.bp) },
           { use: 'Kept as cash', income: signed(s.kept.income), off: s.kept.assetsOff ? money(s.kept.assetsOff) : 'No change', effect: bp(kept.bp) },

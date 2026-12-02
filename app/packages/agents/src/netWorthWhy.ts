@@ -52,7 +52,11 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
           `New certificates opened in the quarter and still open hold ${money(fresh.balance)} (${fresh.count.toLocaleString('en-US')} accounts) at ${p2(fresh.ratePct)} on average.`,
         ];
         const concentration = `**${large.count.toLocaleString('en-US')} members hold more than ${money(LARGE_DEPOSITOR)} each, ${money(large.balance)} in all (${p1(pctOf(large.balance, large.total))} of deposits), ${moved(large.balance - large.was)} among the same people in the quarter.** The twenty largest hold ${money(large.top20)} (${p1(pctOf(large.top20, large.total))}); the largest, ${money(large.largest)}.`;
-        const missing = 'DI can’t yet say whether money came from a promotion or a public unit: neither is marked.';
+        const marked = await d.marked(before.end, now.end);
+        const special = marked?.specials.map((x) => `${money(x.balance)} of the quarter’s new certificates came through the ${x.name.toLowerCase()} (${x.count.toLocaleString('en-US')} accounts at ${p2(x.ratePct)})`).join('; ');
+        const missing = marked
+          ? `${special || 'None of the quarter’s new certificates is marked as a rate special'}${marked.publicUnits.count ? `; public-unit accounts hold ${money(marked.publicUnits.balance)}` : '; no account is marked as public-unit money'}. The special is marked in illustrative data.`.replace(/^./, (c) => c.toUpperCase())
+          : 'DI can’t yet say whether money came from a promotion or a public unit: neither is marked.';
         const products = kit.table(`Deposits by product, ${before.label} to ${now.label}`, ctx.runId, 'networth.deposits', [col('name', 'Product'), col('now', now.label), col('change', 'Change')], growth.products.map((p) => ({ name: p.name, now: money(p.now), change: signed(p.now - p.was) })));
         const big = kit.table(`Large depositors at ${now.label}`, ctx.runId, 'networth.large', [col('group', 'Group'), col('now', 'Holds'), col('share', 'Of deposits'), col('change', 'Change in quarter')], [
           { group: `Over ${money(LARGE_DEPOSITOR)} each (${large.count.toLocaleString('en-US')} members)`, now: money(large.balance), share: p1(pctOf(large.balance, large.total)), change: signed(large.balance - large.was) },
@@ -209,15 +213,22 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
         const short = [...lines].sort((a, b) => a.ytd - a.budget - (b.ytd - b.budget))[0];
         const table = kit.table(`Non-interest income to ${now.label}`, ctx.runId, 'networth.fees', [col('line', 'Line'), col('now', now.label), col('was', before.label), col('ytd', 'Year to date'), col('budget', 'Budget'), col('gap', 'Against budget')], lines.map((l) => ({ line: l.name, now: money(l.now), was: money(l.was), ytd: money(l.ytd), budget: money(l.budget), gap: signed(l.ytd - l.budget) })));
         const drop = sum('now') < sum('was');
+        const kinds = await d.feeKinds(now.end);
+        const ends = [...new Set(kinds.map((k) => k.end))];
+        const at = (end: string | undefined, kind: string) => kinds.find((k) => k.end === end && k.kind === kind)?.amount ?? 0;
+        const od = 'Overdraft and NSF';
+        const [last, prior, oldest] = [ends.at(-1), ends.at(-2), ends[0]];
+        const overdraft = last && prior ? `Overdraft and NSF fees were ${money(at(last, od))} in ${label(last)}, ${moved(at(last, od) - at(prior, od))} on ${label(prior)}${oldest && oldest !== prior ? ` and ${moved(at(last, od) - at(oldest, od))} on ${label(oldest)}` : ''}.` : 'DI doesn’t separate overdraft fees from other fee income.';
+        const byKind = last && prior ? kit.table(`Fee income by kind, ${label(last)}`, ctx.runId, 'networth.feekinds', [col('kind', 'Kind'), col('now', label(last)), col('was', label(prior)), col('change', 'Change')], [...new Set(kinds.map((k) => k.kind))].map((k) => ({ kind: k, now: money(at(last, k)), was: money(at(prior, k)), change: signed(at(last, k) - at(prior, k)) }))) : null;
         return {
           text: [
             `**Non-interest income ${drop ? 'fell' : 'didn’t drop'}: ${money(sum('now'))} in ${now.label}, ${moved(sum('now') - sum('was'))} on ${before.label}.** For the year to date it is ${money(sum('ytd'))} against a ${money(sum('budget'))} budget, ${against(sum('ytd'), sum('budget'))}.`,
             short && short.ytd < short.budget ? `The line furthest behind is ${short.name.toLowerCase()}: ${against(short.ytd, short.budget)} budget.` : 'No line is behind budget.',
-            'DI doesn’t separate overdraft fees from other fee income.',
+            overdraft,
           ].join('\n\n'),
-          blocks: [table],
+          blocks: byKind ? [table, byKind] : [table],
           suggestions: ['Where can we defer or cut discretionary spending?', 'How can we improve our net worth ratio?'],
-          sources: [FROM.ledger],
+          sources: byKind ? [FROM.ledger, FROM.feeKinds] : [FROM.ledger],
         };
       },
     },
@@ -245,6 +256,36 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
           blocks: [over.length ? withTableActions(table, [{ label: 'Take to management', ask: 'Put the net worth what-if “bring discretionary spending back to budget” on the management agenda' }]) : table],
           suggestions: ['Are operating expenses over budget, and which expense lines caused it?', 'How can we improve our net worth ratio?'],
           sources: [FROM.ledger, FROM.report],
+        };
+      },
+    },
+    {
+      name: 'nw_one_time',
+      description: 'Items in earnings that won’t recur (securities losses, settlements, merger costs, special dividends and the like), and net income without them.',
+      input: z.object({}).strict(),
+      run: async (_: unknown, ctx) => {
+        kit.guard(ctx);
+        const { q, now } = await kit.load();
+        const marked = await deps.capital.oneTimes();
+        if (marked === null) return { text: '**DI doesn’t have one-time items marked yet,** so it can’t separate them from the run rate.', suggestions: [`What earned our net worth in ${now.label}?`], sources: [] };
+        const year = q.slice(-4);
+        const found = marked.filter((x) => year.some((y) => y.end === x.end));
+        const effect = (end: string) => found.filter((x) => x.end === end).reduce((s, x) => s + x.effect, 0);
+        const income = year.reduce((s, x) => s + (x.flows?.netIncome ?? 0), 0);
+        const total = found.reduce((s, x) => s + x.effect, 0);
+        const flows = now.flows;
+        const table = kit.table('One-time items, last four quarters', ctx.runId, 'networth.onetime', [col('quarter', 'Quarter'), col('item', 'Item'), col('effect', 'Effect on net income')], found.map((x) => ({ quarter: x.label, item: x.item, effect: signed(x.effect) })));
+        const run = kit.table('Net income with and without them', ctx.runId, 'networth.runrate', [col('quarter', 'Quarter'), col('reported', 'Reported'), col('run', 'Without one-time items')], year.flatMap((x) => (x.flows ? [{ quarter: x.label, reported: money(x.flows.netIncome), run: money(x.flows.netIncome - effect(x.end)) }] : [])));
+        return {
+          text: [
+            !found.length
+              ? '**No one-time item is marked in the last four quarters.**'
+              : `**${flows && effect(now.end) ? `Without one-time items, ${now.label} earned ${money(flows.netIncome - effect(now.end))}, not ${money(flows.netIncome)}.` : `${now.label} has no one-time item.`}** Over four quarters they ${total >= 0 ? 'added' : 'took'} ${money(Math.abs(total))} of ${money(income)} net income: ${found.map((x) => `${x.item.charAt(0).toLowerCase()}${x.item.slice(1)} (${x.label}, ${signed(x.effect)})`).join('; ')}.`,
+            'Nothing else is marked: no securities losses or legal settlements. The marks are illustrative.',
+          ].join('\n\n'),
+          blocks: found.length ? [table, run] : [run],
+          suggestions: [`What earned our net worth in ${now.label}?`, 'How can we improve our net worth ratio?'],
+          sources: [FROM.oneTime, FROM.report],
         };
       },
     },

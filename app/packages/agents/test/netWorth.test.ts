@@ -57,7 +57,7 @@ describe('asking about the net worth ratio', () => {
       ['How much of the change in our net worth ratio came from growth and how much from earnings?', 'nw_drivers', {}],
       ['Where did our deposit growth come from this quarter: core shares or certificates, a promotion, large depositors or public units?', 'nw_deposits', {}],
       ['Will the new deposits stay, or is some of it seasonal or one-time money?', 'nw_stay', {}],
-      ['Were there any one-time items in our earnings, like securities losses, a legal settlement, merger costs or a special dividend?', 'nw_limits', { topic: 'one_time' }],
+      ['Were there any one-time items in our earnings, like securities losses, a legal settlement, merger costs or a special dividend?', 'nw_one_time', {}],
       ['Show our net worth ratio for the last 12 quarters on one chart', 'nw_trend', { asked_quarters: 12 }],
       ['How far is our net worth ratio from 7%, the board floor and the risk-based capital requirement?', 'nw_target', { lines: true }],
       ['What happens to our net worth ratio under a stress case with higher loan losses and rates up 200 basis points?', 'nw_outlook', { losses_up_pct: 100, rates_bp: 200 }],
@@ -231,7 +231,7 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     expect(drivers.text).toContain(`Net worth growth added ${parts[0]} bp and asset growth took back ${Math.abs(parts[1]!)} bp`);
     // A question that assumes a fall is put right before anything else.
     expect(toolFor('Why is our net worth ratio trending lower?').args).toEqual({ expects: 'lower' });
-    expect((await run('nw_drivers', { expects: 'lower' })).text).toMatch(/^\*\*It isn’t trending lower on the filed 5300s\*\*.*faster than \d+\.\d% a year/);
+    expect((await run('nw_drivers', { expects: 'lower' })).text).toMatch(/^\*\*It isn’t trending lower\*\* \(it last dipped in Q3 2024\).*faster than \d+\.\d% a year/);
     const shares = await run('nw_outlook', { asset_growth_pct: 15, of: 'shares' });
     expect(shares.text).toMatch(/^If shares grow \*\*15\.0% a year\*\* and total assets grow with them/);
     expect(JSON.stringify(shares.blocks![1]!.data.columns)).toContain('Shares +15%');
@@ -245,12 +245,13 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     const brief = await run('nw_brief', { expects: 'lower' });
     expect(brief.text).toMatch(/^\*\*It didn’t drop\. The ratio is 10\.58%, up \d+ bp since Q3 2025:\*\*/);
     expect(brief.text).toContain('**Earnings:** Q3 2026 earned');
-    expect(brief.text).toContain('not yet two years');
+    expect(brief.text).toContain('**Trend:** 12 quarters, Q4 2023 to Q3 2026. It dipped in Q2 2024 and Q3 2024: asset growth took');
+    expect(brief.text).toContain('Without one-time items (core system conversion costs, −$180K), net income was $4.40M.');
+    expect(brief.text).toContain('illustrative history');
     expect(brief.text).toMatch(/Under stress \(loan losses double and rates rise 200 bp\) it still rises, more slowly: \d+\.\d\d% and \d+\.\d\d%/);
     expect(brief.text).toContain('**DI’s recommendation:**');
-    expect(brief.text).toContain('**Not covered:**');
     expect(brief.text).not.toMatch(/NaN|undefined|Infinity/);
-    expect(brief.blocks!.map((b) => b.title)).toEqual(['Net worth ratio: filed, and ahead', 'What moved the ratio, quarter by quarter', 'What earned it: Q3 2026 against Q2 2026', 'Options, sized for Q3 2027']);
+    expect(brief.blocks!.map((b) => b.title)).toEqual(['Net worth ratio: to date, and ahead', 'What moved the ratio, quarter by quarter', 'What earned it: Q3 2026 against Q2 2026', 'Options, sized for Q3 2027']);
     for (const b of brief.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
 
     const stress = await run('nw_outlook', { losses_up_pct: 100, rates_bp: 200 });
@@ -264,15 +265,17 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     for (const b of stress.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
     expect((await run('nw_outlook', { rates_bp: 400 })).text).toContain('Rates are left out');
 
-    expect((await run('nw_trend', { asked_quarters: 12 })).text).toMatch(/^\*\*DI has 5 quarters on file, not the 12 asked\.\*\*/);
-    expect((await run('nw_target', { peer_trend: true })).text).toMatch(/^\*\*10\.58% against the 10\.90% peer median, 32 bp below\.\*\* .*Q2 2026.*ours is Q3 2026.*can’t say whether peers/);
+    expect((await run('nw_trend', { asked_quarters: 12 })).text).toMatch(/^\*\*The ratio went from 10\.05% in Q4 2023 to 10\.58% in Q3 2026, 12 quarters\.\*\* It dipped in Q2 2024 and Q3 2024/);
+    expect((await run('nw_trend', { asked_quarters: 20 })).text).toMatch(/^\*\*DI has 12 quarters on file, not the 20 asked\.\*\*/);
+    const peers = await run('nw_target', { peer_trend: true });
+    expect(peers.text).toMatch(/^\*\*Peers fell when we did, but less: the dip was partly market-wide and partly ours\.\*\*[\s\S]*the peer median down \d+ bp[\s\S]*Q2 2026[\s\S]*illustrative/);
+    for (const b of peers.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
     expect((await run('nw_target', { lines: true })).text).toMatch(/^\*\*358 bp above NCUA’s 7%[\s\S]*no separate board floor[\s\S]*CCULR elected/);
 
-    for (const topic of ['below_7', 'sub_debt', 'one_time']) {
-      const said = await run('nw_limits', { topic });
-      expect(said.text, topic).toMatch(/^\*\*DI (?:doesn’t|can’t)/);
-      expect(said.text, topic).not.toMatch(/NaN|undefined|Infinity/);
-    }
+    const pca = await run('nw_limits', { topic: 'below_7' });
+    expect(pca.text).toMatch(/^\*\*None of this applies today: at 10\.58% we are 358 bp above[\s\S]*compliance or counsel confirms/);
+    expect(JSON.stringify(pca.blocks![0]!.data.rows)).toMatch(/0\.1% of total assets[\s\S]*within 45 days/);
+    expect((await run('nw_limits', { topic: 'sub_debt' })).text).toMatch(/^\*\*As the rule reads, it would not raise our ratio today\.\*\*[\s\S]*702\.2[\s\S]*CCULR[\s\S]*Counsel should confirm/);
     const note = (await run('nw_note', { committee: true })) as unknown as { change: { summary: string; apply: { notes: string } } };
     expect(note.change.summary).toContain('board and supervisory committee');
     expect(note.change.apply.notes).toContain('DI’s recommendation');
@@ -283,14 +286,16 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
 
   it('answers each follow-up from the accounts, loans and ledger', async () => {
     const asks: [string, Record<string, unknown>, RegExp][] = [
-      ['nw_deposits', {}, /^\*\*Deposits grew \$[\d.]+M in Q3 2026: certificates \+\$[\d.]+M[\s\S]*more than \$250K[\s\S]*promotion or a public unit/],
+      ['nw_one_time', {}, /^\*\*Without one-time items, Q3 2026 earned \$4\.40M, not \$4\.22M\.\*\*[\s\S]*special dividend[\s\S]*illustrative/],
+      ['nw_fees', {}, /Overdraft and NSF fees were \$\d+K in Q3 2026, down \$\d+K on Q2 2026/],
+      ['nw_deposits', {}, /^\*\*Deposits grew \$[\d.]+M in Q3 2026: certificates \+\$[\d.]+M[\s\S]*more than \$250K[\s\S]*certificate special[\s\S]*no account is marked as public-unit money/],
       ['nw_deposits', { focus: 'concentration' }, /^\*\*[\d,]+ members hold more than \$250K each/],
       ['nw_stay', {}, /^\*\*Q3 2026’s \+\$[\d.]+M is (?:much like|more than|less than)[\s\S]*mature in Q4 2026/],
       ['nw_parked', {}, /^\*\*\$[\d.]+M of the \$[\d.]+M asset growth[\s\S]*\(\d+%\) went into investments and cash\*\*[\s\S]*cost of funds/],
       ['nw_plan', {}, /^\*\*Loan growth is behind \([\d.]+% against 4\.0% planned\) and share growth is ahead[\s\S]*no line for total assets[\s\S]*isn’t outrunning capital/],
       ['nw_losses', {}, /^\*\*Credit loss expense was \$1\.72M in Q3 2026, up \$167K[\s\S]*earlier quarters? on file[\s\S]*Net charge-offs were[\s\S]*lost the most, \$\d+K/],
       ['nw_losses', { focus: 'underwriting' }, /^\*\*Whether to tighten underwriting is for its policy owners/],
-      ['nw_fees', {}, /^\*\*Non-interest income [\s\S]*budget[\s\S]*overdraft/],
+      ['nw_fees', {}, /^\*\*Non-interest income [\s\S]*budget[\s\S]*Overdraft/],
       ['nw_spending', {}, /^\*\*Discretionary spending is \$[\d.]+M[\s\S]*management’s call/],
       ['nw_whatif', { move: 'certificates' }, /^\*\*Lowering certificate rates 25 bp[\s\S]*moves the ratio [+−]\d+ bp by Q3 2027/],
       ['nw_whatif', { move: 'runoff' }, /^\*\*Letting \$25\.00M of certificates leave/],

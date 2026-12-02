@@ -45,6 +45,19 @@ const course = (now: number, hard: Projected[], base: Projected[]) => {
   if (year >= now && end >= now) return { words: end < base[7]!.ratio ? 'it still rises, more slowly' : 'it still rises', why: 'Earnings, even after the stress, still grow net worth faster than assets.' };
   return { words: 'it changes direction', why: '' };
 };
+/** The quarters the ratio fell in, and what took it down then: mostly asset growth, or mostly earnings. */
+const dips = (q: CapitalQuarter[]) => {
+  const fell = q.slice(1).flatMap((x, i) => (x.ratio < q[i]!.ratio ? [{ label: x.label, ...ratioBridge(q[i]!, x) }] : []));
+  if (!fell.length) return { labels: [] as string[], words: 'It rose or held in every one.' };
+  const assets = fell.reduce((s, f) => s + f.fromAssets, 0);
+  const worth = fell.reduce((s, f) => s + f.fromNetWorth, 0);
+  return { labels: fell.map((f) => f.label), words: `It dipped in ${fell.map((f) => f.label).join(' and ')}: asset growth took ${Math.abs(assets)} bp while net worth added ${worth} bp.` };
+};
+/** What history is made up, said wherever it is shown. */
+const illustrative = (q: CapitalQuarter[]) => {
+  const first = q.find((x) => x.filed !== false);
+  return q.some((x) => x.filed === false) && first ? `Quarters before ${first.label} are DI’s illustrative history, not filed 5300s.` : '';
+};
 const quarters = (n: number) => `${n} ${n === 1 ? 'quarter' : 'quarters'}`;
 
 /** The pace a question asks about, over the recent one. */
@@ -164,26 +177,27 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
   };
 
   /** The filed ratio, and where each path takes it from the latest quarter. */
-  const chart = (runId: string, q: CapitalQuarter[], paths: { name: string; path: Projected[] }[], plan: number | undefined, peer?: number): Block => {
+  const chart = (runId: string, q: CapitalQuarter[], paths: { name: string; path: Projected[] }[], plan: number | undefined, peer?: number, peers: { label: string; ratio: number }[] = []): Block => {
     const lines = [...(plan !== undefined ? [{ value: plan, label: `Plan ${p2(plan)}` }] : []), ...(peer !== undefined ? [{ value: peer, label: `Peer median ${p2(peer)}` }] : [])];
     const now = q.at(-1)!;
     const keys = paths.map((_, i) => `p${i}`);
-    const filed = q.map((x, i) => [x.label, x.ratio, ...paths.map(() => (i === q.length - 1 && paths.length ? now.ratio : null))]);
-    const ahead = (paths[0]?.path ?? []).map((x, n) => [x.label, null, ...paths.map((p) => p.path[n]!.ratio)]);
+    const peerAt = (label: string) => peers.find((x) => x.label === label)?.ratio ?? null;
+    const filed = q.map((x, i) => [x.label, x.ratio, ...paths.map(() => (i === q.length - 1 && paths.length ? now.ratio : null)), ...(peers.length ? [peerAt(x.label)] : [])]);
+    const ahead = (paths[0]?.path ?? []).map((x, n) => [x.label, null, ...paths.map((p) => p.path[n]!.ratio), ...(peers.length ? [null] : [])]);
     const to = paths.map((p) => `${p.name.toLowerCase()} ${p2(p.path.at(-1)!.ratio)} by ${p.path.at(-1)!.label}`).join(', ');
     return {
       id: newBlockId('cht'),
       type: 'chart',
       version: '2.0.0',
-      title: paths.length ? 'Net worth ratio: filed, and ahead' : 'Net worth ratio, as filed',
+      title: paths.length ? 'Net worth ratio: to date, and ahead' : 'Net worth ratio, quarter by quarter',
       provenance: { agent: NET_WORTH_AGENT, runId, operations: ['networth.chart'], sources: [] },
       freshness: { kind: 'workflow_event' },
       a11y: { summary: `Line chart of the net worth ratio: ${p2(q[0]!.ratio)} in ${q[0]!.label} to ${p2(now.ratio)} in ${now.label}${to ? `; ahead, ${to}` : ''}.` },
       data: {
         chartType: 'line',
-        dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'filed', displayName: 'Filed' }, ...paths.map((p, i) => ({ name: keys[i]!, displayName: p.name }))], source: [...filed, ...ahead] },
+        dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'filed', displayName: 'Our ratio' }, ...paths.map((p, i) => ({ name: keys[i]!, displayName: p.name })), ...(peers.length ? [{ name: 'peers', displayName: 'Peer median' }] : [])], source: [...filed, ...ahead] },
         // Estimates are dashed, so they can't be taken for what was filed.
-        series: [{ name: 'Filed', encode: { x: 'x', y: 'filed' } }, ...paths.map((p, i) => ({ name: p.name, encode: { x: 'x', y: keys[i]! }, comparison: true }))],
+        series: [{ name: 'Our ratio', encode: { x: 'x', y: 'filed' } }, ...paths.map((p, i) => ({ name: p.name, encode: { x: 'x', y: keys[i]! }, comparison: true })), ...(peers.length ? [{ name: 'Peer median', encode: { x: 'x', y: 'peers' } }] : [])],
         // No axis title: the card's own title says it, and on a phone it ran into the legend.
         axes: { y: [{ unit: 'percent' }] },
         legend: paths.length > 0,
@@ -192,7 +206,9 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
     };
   };
 
-  const bridgeTable = (q: CapitalQuarter[], runId: string) => {
+  /** The year's quarters unless more are asked for: a column's total then agrees with the sentence above it. */
+  const bridgeTable = (q: CapitalQuarter[], runId: string, quartersShown = 4) => {
+    q = q.slice(-(quartersShown + 1));
     const table = tableOf('What moved the ratio, quarter by quarter', runId, 'networth.bridge', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ratio', headerName: 'Ratio', type: 'percent' }, { field: 'change', headerName: 'Change', type: 'text' }, { field: 'earned', headerName: 'From net worth growth', type: 'text' }, { field: 'assets', headerName: 'From asset growth', type: 'text' }], q.slice(1).map((x, i) => {
       const b = ratioBridge(q[i]!, x);
       return { quarter: x.label, ratio: x.ratio, change: bp(b.change), earned: bp(b.fromNetWorth), assets: bp(b.fromAssets) };
@@ -226,6 +242,14 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
     };
   };
 
+  /** The latest quarter's income without what won't recur, in words; empty when nothing is marked in it. */
+  const withoutOneTimes = async (now: CapitalQuarter) => {
+    const marked = (await deps.capital.oneTimes())?.filter((x) => x.end === now.end) ?? [];
+    if (!marked.length || !now.flows) return '';
+    const effect = marked.reduce((s, x) => s + x.effect, 0);
+    return ` Without one-time items (${marked.map((x) => `${x.item.charAt(0).toLowerCase()}${x.item.slice(1)}, ${signed(x.effect)}`).join('; ')}), net income was ${money(now.flows.netIncome - effect)}.`;
+  };
+
   const optionsTable = (all: CapitalOption[], label: string, runId: string) => {
     const table = tableOf(`Options, sized for ${label}`, runId, 'networth.options', [{ field: 'option', headerName: 'Option', type: 'text' }, { field: 'effect', headerName: 'Ratio effect', type: 'text' }, { field: 'cost', headerName: 'Cost', type: 'text' }], all.map((o) => ({ option: `${capital1(o.name)}: ${worth(o)}`, effect: bp(o.bp), cost: o.cost })));
     return withTableActions(withRowActions(table, all.map((o) => ({ actions: [{ label: 'Add to ALCO', link: askLink(askOption(o)) }] }))), [{ label: 'Draft a board note', ask: 'Draft a board note on our net worth ratio' }]);
@@ -257,16 +281,30 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
   };
 
   /** What DI can't work out yet, said plainly, with what it can show instead. */
-  const limit = async (topic: Limit): Promise<ModuleView> => {
+  const limit = async (topic: Limit, runId: string): Promise<ModuleView> => {
     const { now } = await load();
-    const above = `We are at ${p2(now.ratio)} (${now.label}), ${bp(Math.round((now.ratio - NET_WORTH_FLOORS.wellCapitalized) * 100)).replace('+', '')} above the 7% well-capitalized line`;
-    const said: Record<Limit, { text: string; ask: string[] }> = {
-      below_7: { text: `**DI doesn’t work out the steps required below 7%.** NCUA’s prompt corrective action rules (12 CFR 702) set them, and compliance or counsel should confirm what applies. ${above}: with net worth unchanged, total assets would have to grow ${money(assetRoom(now, NET_WORTH_FLOORS.wellCapitalized))} to reach it.`, ask: ['How far is our net worth ratio from the thresholds?', 'What happens to our net worth ratio under a stress case?'] },
-      sub_debt: { text: `**DI doesn’t assess subordinated debt.** Whether it would count toward capital depends on the credit union’s designation and the terms of the debt, which DI doesn’t hold or rule on: ask counsel. ${above}.`, ask: ['How can we improve our net worth ratio?', 'How far is our net worth ratio from the thresholds?'] },
-      one_time: { text: '**DI doesn’t separate one-time items from the run rate yet.** Securities losses, settlements, merger costs and special dividends aren’t marked as such. It can show each earnings line against the quarter before.', ask: [`What earned our net worth in ${now.label}?`] },
+    const above = `${bp(Math.round((now.ratio - NET_WORTH_FLOORS.wellCapitalized) * 100)).replace('+', '')} above the 7% well-capitalized line`;
+    if (topic === 'sub_debt') {
+      const [designated, elected] = await Promise.all([deps.capital.lowIncomeDesignated(), deps.capital.cculrElected()]);
+      const ask = ['How can we improve our net worth ratio?', 'How far is our net worth ratio from the thresholds?'];
+      if (designated === null) return { text: `**DI can’t say whether subordinated debt would count:** it has no record of our low-income designation. We are at ${p2(now.ratio)} (${now.label}), ${above}.`, suggestions: ask };
+      const text = designated
+        ? `**It could count: our profile shows us low-income designated.** Subordinated debt treated as regulatory capital then counts toward net worth (12 CFR 702.2).`
+        : `**As the rule reads, it would not raise our ratio today.** Subordinated debt counts toward net worth only for a low-income designated credit union (12 CFR 702.2), and our profile shows we aren’t designated.${elected ? ' It can count toward the risk-based capital ratio of a complex credit union (702.104(b)), but we have elected the CCULR, which is worked like net worth (702.104(d)).' : ' It can count toward the risk-based capital ratio of a complex credit union (702.104(b)).'}`;
+      return { text: `${text}\n\nWe are at ${p2(now.ratio)}, ${above}. Counsel should confirm before anyone relies on this.`, suggestions: ask };
+    }
+    const retain = now.assets * 0.001;
+    const earned = now.flows?.netIncome;
+    const table = tableOf('Below 7%, as 12 CFR 702 reads', runId, 'networth.pca', [{ field: 'class', headerName: 'Net worth ratio', type: 'text' }, { field: 'steps', headerName: 'What applies', type: 'text' }], [
+      { class: '6% to under 7%: adequately capitalized', steps: `Add to net worth each quarter at least 0.1% of total assets (702.106): about ${money(retain)} at today’s size.` },
+      { class: '4% to under 6%: undercapitalized', steps: 'Also file a net worth restoration plan within 45 days (702.111). Total assets may not grow, and member business loans may not rise, except as the rule allows (702.107).' },
+      { class: 'Under 4%', steps: 'Significantly or critically undercapitalized: further mandatory actions, which DI has not summarized here.' },
+    ]);
+    return {
+      text: `**None of this applies today: at ${p2(now.ratio)} we are ${above}.** With net worth unchanged, total assets would have to grow ${money(assetRoom(now, NET_WORTH_FLOORS.wellCapitalized))} to reach it.\n\nBelow 7% the first requirement is retaining earnings, about ${money(retain)} a quarter at today’s size${earned !== undefined ? `; we earned ${money(earned)} in ${now.label}` : ''}. This is a summary of the rule: compliance or counsel confirms what applies, and DI files nothing.`,
+      blocks: [table],
+      suggestions: ['What happens to our net worth ratio under a stress case?', 'How far is our net worth ratio from the thresholds?'],
     };
-    // An answer that gives no figure names no source.
-    return { text: said[topic].text, suggestions: said[topic].ask, ...(topic === 'one_time' ? { sources: [] } : {}) };
   };
 
   const spec: ModuleSpec = {
@@ -296,7 +334,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
 - nw_losses (focus: underwriting): losses by portfolio. nw_fees: non-interest income. nw_spending: discretionary spending. nw_review (portfolio): ask lending leadership to review underwriting.
 - nw_whatif (move: certificates, runoff, loan_sale, loan_rates; cut_bp, leave_pct, amount, price, raise_bp): size a move. nw_agenda puts one on the ALCO agenda. nw_reprice: repricing loans and deposits. nw_growth: the growth target.
 - nw_floor (value): record the board's own floor, only when the person gives the number.
-- nw_limits (topic): steps below 7%, subordinated debt, one-time items: DI says it can't, and what it can show. Never answer one of these with another tool.
+- nw_one_time: items that won't recur and earnings without them. nw_limits (topic): what the rules say about steps below 7% or subordinated debt. Never answer one of these with another tool.
 Projections and option sizes are DI's estimates, not forecasts or advice.`,
     plan: (t) => {
       const quarter = /\bQ([1-4]) (20\d{2})\b/i.exec(t);
@@ -332,6 +370,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
         if (why === 'sources' || why === 'concentration') return { tool: 'nw_deposits', args: why === 'concentration' ? { focus: why } : {} };
         if (why === 'losses' || why === 'underwriting') return { tool: 'nw_losses', args: why === 'underwriting' ? { focus: why } : {} };
         if (why) return { tool: `nw_${why}`, args: {} };
+
         const topic = limitIn(t);
         if (topic) return { tool: 'nw_limits', args: { topic } };
       }
@@ -365,11 +404,12 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           guard(ctx);
           const { q, now, before, bench, pace } = await load();
           if (!pace) throw new CoreError('NOT_FOUND', 'DI needs a year’s income figures to brief you on the ratio.');
-          const first = q[0]!;
-          const all = periodBridge(q);
+          const year = q.slice(-5);
+          const first = year[0]!;
+          const all = periodBridge(year);
           const last = ratioBridge(before, now);
           const plan = bench.plan?.value;
-          const falls = q.slice(1).filter((x, i) => x.ratio < q[i]!.ratio).map((x) => x.label);
+          const [peers, once] = await Promise.all([deps.capital.peerHistory(), withoutOneTimes(now)]);
           // A fall is split into its two causes and the larger one named.
           const split = (b: { change: number; fromNetWorth: number; fromAssets: number }) => {
             const parts = `net worth growth ${bp(b.fromNetWorth)}, asset growth ${bp(b.fromAssets)}`;
@@ -386,7 +426,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const hard = await stressed(q, { lossesUpPct: a.losses_up_pct ?? STRESS.lossesUpPct, ratesBp: a.rates_bp ?? STRESS.ratesBp }, plan);
           const ranked = await options(q);
           const say = advice(q, base, hard.path, plan, bench.peer?.value, ranked[0]);
-          const history = `**Trend:** ${quarters(q.length)} on file, ${first.label} to ${now.label}${q.length < 8 ? ', not yet two years' : ''}. ${falls.length ? `It dipped in ${falls.join(' and ')}.` : 'It rose or held in every one.'}`;
+          const history = `**Trend:** ${quarters(q.length)}, ${q[0]!.label} to ${now.label}${q.length < 8 ? ', not yet two years' : ''}. ${dips(q).words}`;
           const turn = course(now.ratio, hard.path, base);
           const each = (path: Projected[]) => path.slice(0, 4).map((x) => `${x.label} ${p2(x.ratio)}`).join(', ');
           const outlook = a.quarters
@@ -394,15 +434,15 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
             : `**Next eight quarters:** at the recent pace ${p2(base[3]!.ratio)} by ${base[3]!.label} and ${p2(base[7]!.ratio)} by ${base[7]!.label}. Under stress (${hard.words}) ${turn.words}: ${p2(hard.path[3]!.ratio)} and ${p2(hard.path[7]!.ratio)}. ${against(hard.path, now.ratio, plan)}${breaking(hard)}${hard.left}`;
           const text = [
             headline,
-            e ? `**Earnings:** ${e.earned}, ${e.roa}. The largest moves: ${e.moves}.` : `**Earnings:** DI has no quarterly income figures to compare ${now.label} with ${before.label}.`,
+            e ? `**Earnings:** ${e.earned}, ${e.roa}. The largest moves: ${e.moves}.${once}` : `**Earnings:** DI has no quarterly income figures to compare ${now.label} with ${before.label}.`,
             history,
             outlook,
             `**DI’s recommendation:** ${say.text} ALCO and the board decide.`,
-            `**Not covered:** one-time items, and how peers are trending (DI has one peer median${bench.peer ? `, ${p2(bench.peer.value)}` : ''}). Projections and option sizes are DI’s estimates.`,
+            [peers.length ? '' : 'DI has no peer history to compare the trend with.', illustrative(q), peers.length ? 'The peer series is illustrative.' : '', 'Projections and option sizes are DI’s estimates.'].filter(Boolean).join(' '),
           ].join('\n\n');
           return {
             text,
-            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan, bench.peer?.value), bridgeTable(q, ctx.runId), ...(e ? [e.table] : []), ...(ranked.length ? [optionsTable(ranked, base[3]!.label, ctx.runId)] : [])],
+            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan, bench.peer?.value), bridgeTable(q, ctx.runId, 8), ...(e ? [e.table] : []), ...(ranked.length ? [optionsTable(ranked, base[3]!.label, ctx.runId)] : [])],
             suggestions: [...(ranked[0] ? [askOption(ranked[0])] : []), 'How far is our net worth ratio from the thresholds?'],
           };
         },
@@ -413,24 +453,26 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
         input: z.object({ asked_quarters: z.number().int().min(1).max(60).optional() }).strict(),
         run: async (a: { asked_quarters?: number }, ctx) => {
           guard(ctx);
-          const { q, now, bench } = await load();
+          const { q: all, now, bench } = await load();
+          const peers = await deps.capital.peerHistory();
+          const q = a.asked_quarters && a.asked_quarters < all.length ? all.slice(-Math.max(2, a.asked_quarters)) : all;
           const first = q[0]!;
-          const falls = q.slice(1).filter((x, i) => x.ratio < q[i]!.ratio).map((x) => x.label);
-          const short = a.asked_quarters !== undefined && a.asked_quarters > q.length;
+          const short = a.asked_quarters !== undefined && a.asked_quarters > all.length;
+          const made = illustrative(q);
           return {
-            text: `${short ? `**DI has ${quarters(q.length)} on file, not the ${a.asked_quarters} asked.** ` : ''}${short ? 'The' : '**The'} ratio went from ${p2(first.ratio)} in ${first.label} to ${p2(now.ratio)} in ${now.label}.${short ? '' : '**'} ${falls.length ? `It dipped in ${falls.join(' and ')}.` : 'It rose or held in every quarter.'}`,
-            blocks: [chart(ctx.runId, q, [], bench.plan?.value, bench.peer?.value), bridgeTable(q, ctx.runId)],
-            suggestions: ['Where is our net worth ratio heading?', 'Brief me on our net worth ratio'],
+            text: [`${short ? `**DI has ${quarters(all.length)} on file, not the ${a.asked_quarters} asked.** ` : ''}${short ? 'The' : '**The'} ratio went from ${p2(first.ratio)} in ${first.label} to ${p2(now.ratio)} in ${now.label}, ${quarters(q.length)}.${short ? '' : '**'} ${dips(q).words}`, [made, peers.length ? 'The peer series is illustrative.' : ''].filter(Boolean).join(' ')].filter(Boolean).join('\n\n'),
+            blocks: [chart(ctx.runId, q, [], bench.plan?.value, peers.length ? undefined : bench.peer?.value, peers.filter((x) => x.end >= first.end)), bridgeTable(q, ctx.runId, q.length - 1)],
+            suggestions: ['How do we compare with peers on net worth, and are they seeing the same pattern?', 'Where is our net worth ratio heading?'],
           };
         },
       },
       {
         name: 'nw_limits',
-        description: 'For a question DI can’t work out (steps below 7%, subordinated debt, one-time items): says so, and what it can show.',
-        input: z.object({ topic: z.enum(['below_7', 'sub_debt', 'one_time']) }).strict(),
+        description: 'What the rules say about steps below 7% (prompt corrective action) or whether subordinated debt would count, with where we stand. For compliance or counsel to confirm.',
+        input: z.object({ topic: z.enum(['below_7', 'sub_debt']) }).strict(),
         run: async (a: { topic: Limit }, ctx) => {
           guard(ctx);
-          return limit(a.topic);
+          return limit(a.topic, ctx.runId);
         },
       },
       {
@@ -440,17 +482,18 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
         run: async (a: { expects?: 'lower' }, ctx) => {
           guard(ctx);
           const { q, now, before, bench, pace } = await load();
-          const first = q[0]!;
-          const all = periodBridge(q);
+          const year = q.slice(-5);
+          const first = year[0]!;
+          const all = periodBridge(year);
           const last = ratioBridge(before, now);
-          const earned = q.slice(1).reduce((s, x) => s + (x.flows?.netIncome ?? 0), 0);
+          const earned = year.slice(1).reduce((s, x) => s + (x.flows?.netIncome ?? 0), 0);
           const grew = now.netWorth - first.netWorth;
           const tied = Math.abs(grew - earned) < 10_000;
           const way = (n: number) => (n > 0 ? 'up' : n < 0 ? 'down' : 'unchanged at');
           // Said first when the question has it the wrong way round, with what would make it so.
           const falls = q.slice(1).filter((x, i) => x.ratio < q[i]!.ratio).map((x) => x.label);
           const notFalling = a.expects === 'lower' && all.change >= 0 && now.ratio >= before.ratio
-            ? `**It isn’t trending lower on the filed 5300s**${falls.length ? ` (it dipped in ${falls.join(' and ')})` : ': it hasn’t fallen in any quarter on file'}.${pace ? ` It would start to fall if total assets grew faster than ${holdingGrowthPct(now, pace.roaPct).toFixed(1)}% a year, at the last four quarters’ return on assets (${p2(pace.roaPct)}).` : ''} `
+            ? `**It isn’t trending lower**${falls.length ? ` (it last dipped in ${falls.at(-1)})` : ': it hasn’t fallen in any quarter on file'}.${pace ? ` It would start to fall if total assets grew faster than ${holdingGrowthPct(now, pace.roaPct).toFixed(1)}% a year, at the last four quarters’ return on assets (${p2(pace.roaPct)}).` : ''} `
             : '';
           return {
             text: `${notFalling}**The net worth ratio is ${p2(now.ratio)}, ${way(all.change)} ${Math.abs(all.change)} bp since ${first.label}.** Net worth growth ${all.fromNetWorth >= 0 ? 'added' : 'took'} ${Math.abs(all.fromNetWorth)} bp and asset growth ${all.fromAssets <= 0 ? 'took back' : 'added'} ${Math.abs(all.fromAssets)} bp: net worth ${times(all.netWorthGrowthPct)} (${signed(grew)}${tied ? ', all of it net income' : `, against ${money(earned)} of net income`}) while total assets ${times(all.assetGrowthPct)}. In ${now.label} alone it moved ${bp(last.change)}: ${bp(last.fromNetWorth)} from net worth, ${bp(last.fromAssets)} from assets. It is ${standing(now.ratio, bench.plan?.value, bench.peer?.value) || 'above NCUA’s 7% well-capitalized line'}.`,
@@ -470,7 +513,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const e = earnings(now, before, ctx.runId);
           if (!e) return { text: `DI has no quarterly income figures to compare ${now.label} with ${before.label}: the year-to-date lines start with the first quarter on file.` };
           return {
-            text: `**${e.earned}**, ${e.roa}. The largest moves: ${e.moves}.`,
+            text: `**${e.earned}**, ${e.roa}. The largest moves: ${e.moves}.${await withoutOneTimes(now)}`,
             blocks: [e.table],
             suggestions: [`What grew our total assets in ${now.label}?`, 'How can we improve our net worth ratio?'],
           };
@@ -575,6 +618,38 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const { now, bench } = await load();
           const [elected, floor] = await Promise.all([deps.capital.cculrElected(), deps.capital.boardFloor()]);
           if (a.peer_trend) {
+            const history = await deps.capital.peerHistory();
+            const { q } = await load();
+            const both = history.flatMap((p) => {
+              const ours = q.find((x) => x.end === p.end);
+              return ours ? [{ label: p.label, ours: ours.ratio, peers: p.ratio }] : [];
+            });
+            if (both.length >= 4) {
+              const trough = both.reduce((m, x) => (x.ours < m.ours ? x : m));
+              const upTo = both.slice(0, both.indexOf(trough) + 1);
+              const peak = upTo.reduce((m, x) => (x.ours > m.ours ? x : m));
+              const latest = both.at(-1)!;
+              const move = (from: number, to: number) => `${to >= from ? 'up' : 'down'} ${Math.round(Math.abs(to - from) * 100)} bp`;
+              const fell = peak.ours > trough.ours;
+              const peersFell = trough.peers < peak.peers;
+              const head = !fell
+                ? `Ours has not fallen over ${both.length} quarters; peers are ${move(both[0]!.peers, latest.peers)} over the same time.`
+                : !peersFell
+                  ? 'The dip was ours: peers did not fall when we did.'
+                  : peak.ours - trough.ours > peak.peers - trough.peers
+                    ? 'Peers fell when we did, but less: the dip was partly market-wide and partly ours.'
+                    : 'Peers fell as far as we did or further: the dip looks market-wide.';
+              const table = tableOf('Ours and the peer median', ctx.runId, 'networth.peers', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ours', headerName: 'Ours', type: 'percent' }, { field: 'peers', headerName: 'Peer median', type: 'percent' }, { field: 'gap', headerName: 'We are', type: 'text' }], both.slice(-8).map((x) => ({ quarter: x.label, ours: x.ours, peers: x.peers, gap: bp(Math.round((x.ours - x.peers) * 100)) })));
+              return {
+                text: [
+                  `**${head}**`,
+                  `${fell ? `From ${peak.label} to ${trough.label} ours went ${move(peak.ours, trough.ours)} and the peer median ${move(peak.peers, trough.peers)}. Since ${trough.label} ours is ${move(trough.ours, latest.ours)} and theirs ${move(trough.peers, latest.peers)}. ` : ''}In ${latest.label}, the latest peer figure, we were ${gap(latest.ours, latest.peers)} the median (${p2(latest.ours)} against ${p2(latest.peers)}); ours is now ${p2(now.ratio)} for ${now.label}.`,
+                  `The peer series is illustrative. ${illustrative(q)}`.trim(),
+                ].join('\n\n'),
+                blocks: [chart(ctx.runId, q, [], undefined, undefined, history), table],
+                suggestions: ['What moved our net worth ratio?', 'How far is our net worth ratio from the thresholds?'],
+              };
+            }
             const peer = bench.peer;
             return {
               text: peer
@@ -646,18 +721,19 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
         run: async (a: { committee?: boolean }, ctx) => {
           guard(ctx);
           const { q, now, bench, pace } = await load();
-          const b = periodBridge(q);
+          const year = q.slice(-5);
+          const b = periodBridge(year);
           const plan = bench.plan?.value;
           const base = pace ? projectNetWorth(now, pace, 8) : null;
           const hard = pace ? await stressed(q, STRESS, plan) : null;
           const top = (await options(q)).slice(0, 3);
           const say = base && hard ? advice(q, base, hard.path, plan, bench.peer?.value, top[0]) : null;
           const reader = a.committee ? 'board and supervisory committee' : 'board';
-          const tied = Math.abs(now.netWorth - q[0]!.netWorth - q.slice(1).reduce((s, x) => s + (x.flows?.netIncome ?? 0), 0)) < 10_000;
+          const tied = Math.abs(now.netWorth - year[0]!.netWorth - year.slice(1).reduce((s, x) => s + (x.flows?.netIncome ?? 0), 0)) < 10_000;
           const thin = plan !== undefined && now.ratio >= plan && now.ratio - plan < THIN_PLAN_MARGIN;
           const words = [
             `At ${now.label}: ${p2(now.ratio)}, ${gap(now.ratio, NET_WORTH_FLOORS.wellCapitalized)} the 7% well-capitalized line.`,
-            `${b.change >= 0 ? 'Up' : 'Down'} ${Math.abs(b.change)} bp since ${q[0]!.label}: ${tied ? 'earnings' : 'net worth growth'} ${b.fromNetWorth >= 0 ? 'added' : 'took away'} ${Math.abs(b.fromNetWorth)} bp, asset growth ${b.fromAssets <= 0 ? 'took away' : 'added'} ${Math.abs(b.fromAssets)} bp.`,
+            `${b.change >= 0 ? 'Up' : 'Down'} ${Math.abs(b.change)} bp since ${year[0]!.label}: ${tied ? 'earnings' : 'net worth growth'} ${b.fromNetWorth >= 0 ? 'added' : 'took away'} ${Math.abs(b.fromNetWorth)} bp, asset growth ${b.fromAssets <= 0 ? 'took away' : 'added'} ${Math.abs(b.fromAssets)} bp.`,
             [plan !== undefined ? `${gap(now.ratio, plan)} the ${p2(plan)} plan${thin ? ', a thin margin' : ''}` : '', bench.peer ? `${gap(now.ratio, bench.peer.value)} the ${p2(bench.peer.value)} peer median` : ''].filter(Boolean).join('; ').concat('.'),
             base && hard ? `By ${base[7]!.label}: ${p2(base[7]!.ratio)} at recent pace, ${p2(hard.path[7]!.ratio)} if ${hard.words.replace('loan losses', 'losses')}.` : '',
             say ? `DI’s recommendation: ${say.short}.` : '',

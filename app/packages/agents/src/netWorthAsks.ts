@@ -38,6 +38,7 @@ export const WHY = {
   losses: re(String.raw`\bprovision(?: for (?:credit |loan )?losses)?\b[^.?!]*\b(?:jump\w*|rise|risen|rose|spik\w*|increas\w*|go up|went up)\b`, String.raw`\bwhich (?:loan )?portfolios?\b[^.?!]*\b(?:loss\w*|caus\w*|charge\w*)`),
   fees: re(String.raw`\bnon[- ]interest income\b[^.?!]*\b(?:drop\w*|fall\w*|fell|declin\w*|plans?|why)\b`, String.raw`\b(?:review|check)\b[^.?!]*\b(?:fee|non[- ]interest) income\b`, String.raw`\bfee (?:and non[- ]interest )?income plans?\b`),
   spending: re(String.raw`\bdiscretionary (?:spending|spend|expenses?|costs?)\b`),
+  one_time: re(String.raw`\bone[- ]time (?:items?|gains?|loss(?:es)?|costs?|charges?|expenses?)\b`, String.raw`\bnon-?recurring (?:items?|income|expenses?|costs?)\b`),
 };
 export type Why = keyof typeof WHY;
 export const whyIn = (text: string): Why | null => (Object.keys(WHY) as Why[]).find((k) => WHY[k].test(text)) ?? null;
@@ -85,7 +86,6 @@ export function sizesIn(move: MoveKey, text: string) {
 export const LIMITS = {
   below_7: re(String.raw`\b(?:have to do|need to do|would we do|steps|required|must)\b[^?!]*\b(?:below|under) (?:7(?:\.0+)? ?%|well[- ]capitali[sz]ed)`, String.raw`\bnet worth restoration\b`, String.raw`\bprompt corrective action\b[^?!]*${NW}`),
   sub_debt: re(String.raw`\bsubordinated debt\b`, String.raw`\bsub[- ]debt\b`),
-  one_time: re(String.raw`\bone[- ]time (?:items?|gains?|loss(?:es)?|costs?|charges?|expenses?)\b`, String.raw`\bnon-?recurring (?:items?|income|expenses?|costs?)\b`),
 };
 export type Limit = keyof typeof LIMITS;
 export const limitIn = (text: string): Limit | null => (Object.keys(LIMITS) as Limit[]).find((k) => LIMITS[k].test(text)) ?? null;

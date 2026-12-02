@@ -48,6 +48,20 @@ export class NetWorthDrillService {
     return { count: n(r?.n), balance: n(r?.balance), ratePct: n(r?.rate) };
   }
 
+  /** Of a quarter's new certificates, those under a rate special; and public-unit money. Null when not tracked. */
+  async marked(from: string, to: string) {
+    const special = await rows<Record<string, unknown>>(this.pool, 'SELECT p.promo AS promo, COUNT(*) AS n, SUM(d.balance) AS balance, SUM(d.balance * d.rate) / NULLIF(SUM(d.balance), 0) AS rate FROM cdm_deposit_promo p JOIN cdm_deposit_account d ON d.account_id = p.account_id WHERE d.open_date BETWEEN ? AND ? AND (d.close_date IS NULL OR d.close_date > ?) GROUP BY p.promo', [dayAfter(from), to, to]).catch(() => null);
+    const units = await rows<Record<string, unknown>>(this.pool, 'SELECT COUNT(*) AS n, SUM(d.balance) AS balance FROM cdm_deposit_public_unit u JOIN cdm_deposit_account d ON d.account_id = u.account_id WHERE d.close_date IS NULL').catch(() => null);
+    if (!special || !units) return null;
+    return { specials: special.map((r) => ({ name: String(r.promo), count: n(r.n), balance: n(r.balance), ratePct: n(r.rate) })), publicUnits: { count: n(units[0]?.n), balance: n(units[0]?.balance) } };
+  }
+
+  /** Fee income by kind, quarter by quarter, oldest first. Empty when not split. */
+  async feeKinds(to: string) {
+    const found = await rows<{ q: string; kind: string; amount: unknown }>(this.pool, "SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, kind, amount FROM fin_fee_detail WHERE quarter_end <= ? ORDER BY quarter_end", [to]).catch(() => []);
+    return found.map((r) => ({ end: r.q, kind: r.kind, amount: n(r.amount) }));
+  }
+
   /** The certificate book today: its balance and average rate. */
   async certificateBook() {
     const [r] = await rows<Record<string, unknown>>(this.pool, "SELECT SUM(balance) AS balance, SUM(balance * rate) / NULLIF(SUM(balance), 0) AS rate FROM cdm_deposit_account WHERE deposit_category = 'Certificates' AND close_date IS NULL");
