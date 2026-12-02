@@ -270,6 +270,8 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     const peers = await run('nw_target', { peer_trend: true });
     expect(peers.text).toMatch(/^\*\*Peers fell when we did, but less: the dip was partly market-wide and partly ours\.\*\*[\s\S]*the peer median down \d+ bp[\s\S]*Q2 2026[\s\S]*illustrative/);
     for (const b of peers.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
+    // Two lines without a projection still need a legend.
+    expect((peers.blocks![0]!.data as { legend?: boolean }).legend).toBe(true);
     expect((await run('nw_target', { lines: true })).text).toMatch(/^\*\*358 bp above NCUA’s 7%[\s\S]*no separate board floor[\s\S]*CCULR elected/);
 
     const pca = await run('nw_limits', { topic: 'below_7' });

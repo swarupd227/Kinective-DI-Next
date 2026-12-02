@@ -8,7 +8,7 @@ import { assetRoom, capitalOptions, CoreError, holdingGrowthPct, lossesToCross, 
 import { newBlockId } from './answer.ts';
 import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec, type ModuleView } from './moduleAgent.ts';
 import { AGENDA, BRIEF, DONE, EARNED, FLOOR, GREW, GROWTH_TARGET, limitIn, moveIn, NET_WORTH_EXACT, NET_WORTH_REQUEST, NOTE, OPTIONS, OUTLOOK, REPRICE, REVIEW, SEND, sizesIn, stressIn, TARGET, TREND, whyIn, type Limit } from './netWorthAsks.ts';
-import { bp, capital1, gap, money, p2, signed, type NwKit, type Scorecard } from './netWorthKit.ts';
+import { bp, capital1, FROM, gap, money, p2, signed, type NwKit, type Scorecard } from './netWorthKit.ts';
 import { moveFrom, whatIfTools, type WhatIfDeps } from './netWorthWhatIf.ts';
 import { whyTools } from './netWorthWhy.ts';
 
@@ -200,7 +200,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
         series: [{ name: 'Our ratio', encode: { x: 'x', y: 'filed' } }, ...paths.map((p, i) => ({ name: p.name, encode: { x: 'x', y: keys[i]! }, comparison: true })), ...(peers.length ? [{ name: 'Peer median', encode: { x: 'x', y: 'peers' } }] : [])],
         // No axis title: the card's own title says it, and on a phone it ran into the legend.
         axes: { y: [{ unit: 'percent' }] },
-        legend: paths.length > 0,
+        legend: paths.length > 0 || peers.length > 0,
         ...(lines.length ? { markLines: lines } : {}),
       },
     };
@@ -291,7 +291,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
       const text = designated
         ? `**It could count: our profile shows us low-income designated.** Subordinated debt treated as regulatory capital then counts toward net worth (12 CFR 702.2).`
         : `**As the rule reads, it would not raise our ratio today.** Subordinated debt counts toward net worth only for a low-income designated credit union (12 CFR 702.2), and our profile shows we aren’t designated.${elected ? ' It can count toward the risk-based capital ratio of a complex credit union (702.104(b)), but we have elected the CCULR, which is worked like net worth (702.104(d)).' : ' It can count toward the risk-based capital ratio of a complex credit union (702.104(b)).'}`;
-      return { text: `${text}\n\nWe are at ${p2(now.ratio)}, ${above}. Counsel should confirm before anyone relies on this.`, suggestions: ask };
+      return { text: `${text}\n\nWe are at ${p2(now.ratio)}, ${above}. Counsel should confirm before anyone relies on this.`, suggestions: ask, sources: [FROM.report, FROM.profile] };
     }
     const retain = now.assets * 0.001;
     const earned = now.flows?.netIncome;
@@ -304,6 +304,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
       text: `**None of this applies today: at ${p2(now.ratio)} we are ${above}.** With net worth unchanged, total assets would have to grow ${money(assetRoom(now, NET_WORTH_FLOORS.wellCapitalized))} to reach it.\n\nBelow 7% the first requirement is retaining earnings, about ${money(retain)} a quarter at today’s size${earned !== undefined ? `; we earned ${money(earned)} in ${now.label}` : ''}. This is a summary of the rule: compliance or counsel confirms what applies, and DI files nothing.`,
       blocks: [table],
       suggestions: ['What happens to our net worth ratio under a stress case?', 'How far is our net worth ratio from the thresholds?'],
+      sources: [FROM.report],
     };
   };
 
@@ -462,6 +463,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           return {
             text: [`${short ? `**DI has ${quarters(all.length)} on file, not the ${a.asked_quarters} asked.** ` : ''}${short ? 'The' : '**The'} ratio went from ${p2(first.ratio)} in ${first.label} to ${p2(now.ratio)} in ${now.label}, ${quarters(q.length)}.${short ? '' : '**'} ${dips(q).words}`, [made, peers.length ? 'The peer series is illustrative.' : ''].filter(Boolean).join(' ')].filter(Boolean).join('\n\n'),
             blocks: [chart(ctx.runId, q, [], bench.plan?.value, peers.length ? undefined : bench.peer?.value, peers.filter((x) => x.end >= first.end)), bridgeTable(q, ctx.runId, q.length - 1)],
+            sources: made ? [FROM.report, FROM.history] : [FROM.report],
             suggestions: ['How do we compare with peers on net worth, and are they seeing the same pattern?', 'Where is our net worth ratio heading?'],
           };
         },
@@ -647,6 +649,7 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
                   `The peer series is illustrative. ${illustrative(q)}`.trim(),
                 ].join('\n\n'),
                 blocks: [chart(ctx.runId, q, [], undefined, undefined, history), table],
+                sources: [FROM.report, FROM.history],
                 suggestions: ['What moved our net worth ratio?', 'How far is our net worth ratio from the thresholds?'],
               };
             }
