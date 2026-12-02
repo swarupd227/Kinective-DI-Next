@@ -178,7 +178,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
 
   /** The filed ratio, and where each path takes it from the latest quarter. */
   const chart = (runId: string, q: CapitalQuarter[], paths: { name: string; path: Projected[] }[], plan: number | undefined, peer?: number, peers: { label: string; ratio: number }[] = []): Block => {
-    const lines = [...(plan !== undefined ? [{ value: plan, label: `Plan ${p2(plan)}` }] : []), ...(peer !== undefined ? [{ value: peer, label: `Peer median ${p2(peer)}` }] : [])];
+    const lines = [...(plan !== undefined ? [{ value: plan, label: `Plan ${p2(plan)}` }] : []), ...(peer !== undefined && !peers.length ? [{ value: peer, label: `Peer median ${p2(peer)}` }] : [])];
     const now = q.at(-1)!;
     const keys = paths.map((_, i) => `p${i}`);
     const peerAt = (label: string) => peers.find((x) => x.label === label)?.ratio ?? null;
@@ -427,7 +427,11 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           const hard = await stressed(q, { lossesUpPct: a.losses_up_pct ?? STRESS.lossesUpPct, ratesBp: a.rates_bp ?? STRESS.ratesBp }, plan);
           const ranked = await options(q);
           const say = advice(q, base, hard.path, plan, bench.peer?.value, ranked[0]);
-          const history = `**Trend:** ${quarters(q.length)}, ${q[0]!.label} to ${now.label}${q.length < 8 ? ', not yet two years' : ''}. ${dips(q).words}`;
+          const recent = dips(q.slice(-9));
+          const older = dips(q.slice(0, -8));
+          const history = q.length < 9
+            ? `**Trend:** ${quarters(q.length)} on file, ${q[0]!.label} to ${now.label}, not yet two years. ${recent.words}`
+            : `**Trend:** over the last two years ${recent.labels.length ? recent.words.replace(/^It /, 'it ') : 'it rose or held in every quarter.'}${older.labels.length ? ` Further back it dipped in ${older.labels.join(' and ')}; the chart shows all ${quarters(q.length)} on file.` : ''}`;
           const turn = course(now.ratio, hard.path, base);
           const each = (path: Projected[]) => path.slice(0, 4).map((x) => `${x.label} ${p2(x.ratio)}`).join(', ');
           const outlook = a.quarters
@@ -443,8 +447,9 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
           ].join('\n\n');
           return {
             text,
-            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan, bench.peer?.value), bridgeTable(q, ctx.runId, 8), ...(e ? [e.table] : []), ...(ranked.length ? [optionsTable(ranked, base[3]!.label, ctx.runId)] : [])],
+            blocks: [chart(ctx.runId, q, [{ name: 'Recent pace', path: base }, { name: 'Under stress', path: hard.path }], plan, bench.peer?.value, peers), bridgeTable(q, ctx.runId, 8), ...(e ? [e.table] : []), ...(ranked.length ? [optionsTable(ranked, base[3]!.label, ctx.runId)] : [])],
             suggestions: [...(ranked[0] ? [askOption(ranked[0])] : []), 'How far is our net worth ratio from the thresholds?'],
+            sources: [FROM.report, FROM.plan, ...(illustrative(q) || peers.length ? [FROM.history] : []), ...(once ? [FROM.oneTime] : [])],
           };
         },
       },
@@ -641,10 +646,16 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
                   : peak.ours - trough.ours > peak.peers - trough.peers
                     ? 'Peers fell when we did, but less: the dip was partly market-wide and partly ours.'
                     : 'Peers fell as far as we did or further: the dip looks market-wide.';
-              const table = tableOf('Ours and the peer median', ctx.runId, 'networth.peers', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ours', headerName: 'Ours', type: 'percent' }, { field: 'peers', headerName: 'Peer median', type: 'percent' }, { field: 'gap', headerName: 'We are', type: 'text' }], both.slice(-8).map((x) => ({ quarter: x.label, ours: x.ours, peers: x.peers, gap: bp(Math.round((x.ours - x.peers) * 100)) })));
+              const table = tableOf('Ours and the peer median', ctx.runId, 'networth.peers', [{ field: 'quarter', headerName: 'Quarter', type: 'text' }, { field: 'ours', headerName: 'Ours', type: 'percent' }, { field: 'peers', headerName: 'Peer median', type: 'percent' }, { field: 'gap', headerName: 'We are', type: 'text' }], both.map((x) => ({ quarter: x.label, ours: x.ours, peers: x.peers, gap: bp(Math.round((x.ours - x.peers) * 100)) })));
+              const gaps = both.map((x) => Math.round((x.ours - x.peers) * 100));
+              const behind = gaps.every((g) => g < 0)
+                ? `We have been below the peer median in every one of ${both.length} quarters, by ${Math.min(...gaps.map(Math.abs))} to ${Math.max(...gaps.map(Math.abs))} bp.`
+                : gaps.every((g) => g >= 0)
+                  ? `We have been at or above the peer median in every one of ${both.length} quarters.`
+                  : `We have been both above and below the peer median over ${both.length} quarters.`;
               return {
                 text: [
-                  `**${head}**`,
+                  `**${behind}** ${head}`,
                   `${fell ? `From ${peak.label} to ${trough.label} ours went ${move(peak.ours, trough.ours)} and the peer median ${move(peak.peers, trough.peers)}. Since ${trough.label} ours is ${move(trough.ours, latest.ours)} and theirs ${move(trough.peers, latest.peers)}. ` : ''}In ${latest.label}, the latest peer figure, we were ${gap(latest.ours, latest.peers)} the median (${p2(latest.ours)} against ${p2(latest.peers)}); ours is now ${p2(now.ratio)} for ${now.label}.`,
                   `The peer series is illustrative. ${illustrative(q)}`.trim(),
                 ].join('\n\n'),

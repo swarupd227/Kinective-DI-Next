@@ -213,6 +213,8 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
         const short = [...lines].sort((a, b) => a.ytd - a.budget - (b.ytd - b.budget))[0];
         const table = kit.table(`Non-interest income to ${now.label}`, ctx.runId, 'networth.fees', [col('line', 'Line'), col('now', now.label), col('was', before.label), col('ytd', 'Year to date'), col('budget', 'Budget'), col('gap', 'Against budget')], lines.map((l) => ({ line: l.name, now: money(l.now), was: money(l.was), ytd: money(l.ytd), budget: money(l.budget), gap: signed(l.ytd - l.budget) })));
         const drop = sum('now') < sum('was');
+        const filed = (await kit.load()).before.flows?.otherIncome;
+        const apart = filed !== undefined && Math.abs(filed - sum('was')) >= 5000 ? `These are the general ledger’s figures. For ${before.label} the filed 5300 shows ${money(filed)} of other income against the ledger’s ${money(sum('was'))}, so changes on the two differ by ${money(Math.abs(filed - sum('was')))}.` : '';
         const kinds = await d.feeKinds(now.end);
         const ends = [...new Set(kinds.map((k) => k.end))];
         const at = (end: string | undefined, kind: string) => kinds.find((k) => k.end === end && k.kind === kind)?.amount ?? 0;
@@ -224,8 +226,9 @@ export function whyTools(deps: WhyDeps, kit: NwKit): ModuleTool[] {
           text: [
             `**Non-interest income ${drop ? 'fell' : 'didn’t drop'}: ${money(sum('now'))} in ${now.label}, ${moved(sum('now') - sum('was'))} on ${before.label}.** For the year to date it is ${money(sum('ytd'))} against a ${money(sum('budget'))} budget, ${against(sum('ytd'), sum('budget'))}.`,
             short && short.ytd < short.budget ? `The line furthest behind is ${short.name.toLowerCase()}: ${against(short.ytd, short.budget)} budget.` : 'No line is behind budget.',
-            overdraft,
-          ].join('\n\n'),
+            overdraft && short?.gl === '4040' && last && prior && at(last, od) < at(prior, od) ? `${overdraft} That is the part of fee income that is falling; DI has no budget by kind, so it can’t say how much of the gap it explains.` : overdraft,
+            apart,
+          ].filter(Boolean).join('\n\n'),
           blocks: byKind ? [table, byKind] : [table],
           suggestions: ['Where can we defer or cut discretionary spending?', 'How can we improve our net worth ratio?'],
           sources: byKind ? [FROM.ledger, FROM.feeKinds] : [FROM.ledger],
