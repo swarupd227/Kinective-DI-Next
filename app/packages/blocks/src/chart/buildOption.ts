@@ -233,7 +233,7 @@ export function buildOption(block: ChartBlock, theme: ChartTheme, reducedMotion:
       nameTextStyle: { color: theme.muted, fontFamily: theme.fontFamily, align: 'left' },
       splitLine: { lineStyle: { color: theme.grid } },
       axisLabel: { color: theme.muted, fontFamily: theme.fontFamily, formatter: (v: number) => formatAxis(v, y.unit, y.unit === unit ? decimals : undefined) },
-      scale: chartType === 'line' || chartType === 'area',
+      scale: !y.fromZero && (chartType === 'line' || chartType === 'area'),
     })),
     series: series.map((s, i) => {
       const color = colorOf(s);

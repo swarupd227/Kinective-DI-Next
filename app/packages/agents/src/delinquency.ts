@@ -12,7 +12,8 @@ const NO_ACCESS = 'Delinquency detail isn’t part of your DI access.';
 const guard = (ctx: ModuleContext) => {
   if (!ctx.modules.includes('delinquency')) throw new CoreError('NO_ACCESS', NO_ACCESS);
 };
-const m = (n: number) => (Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : `$${Math.round(n / 1e3).toLocaleString('en-US')}K`);
+/** Money in short: $1.2M, $175K; under a thousand in whole dollars, so nothing reads as "$0K". */
+const m = (n: number) => (Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : Math.abs(n) >= 999.5 ? `$${Math.round(n / 1e3).toLocaleString('en-US')}K` : `$${Math.round(n)}`);
 const p2 = (n: number) => `${n.toFixed(2)}%`;
 const p1 = (n: number) => `${n.toFixed(1)}%`;
 /** The branch of someone who sees only one, so their answers say which it is. */
@@ -95,7 +96,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
   const ownTable = { agent: 'Delinquency', sources: ownSources };
   /** The ratio at each quarter filed, with the plan and peer median drawn across it. */
   const quarterChart = (ctx: ModuleContext, trend: { quarterEnd: string; ratio: number }[], bench: { plan: { value: number } | null; peer: { value: number } | null }, of = ''): Block => {
-    const lines = [...(bench.plan ? [{ key: 'plan', name: `Plan ${p2(bench.plan.value)}`, value: bench.plan.value }] : []), ...(bench.peer ? [{ key: 'peers', name: `Peers ${p2(bench.peer.value)}`, value: bench.peer.value }] : [])];
+    // On a branch's chart the two lines are still the whole institution's, so they say so.
+    const lines = [...(bench.plan ? [{ key: 'plan', name: `${of ? 'Institution plan' : 'Plan'} ${p2(bench.plan.value)}`, value: bench.plan.value }] : []), ...(bench.peer ? [{ key: 'peers', name: `${of ? 'Institution peers' : 'Peers'} ${p2(bench.peer.value)}`, value: bench.peer.value }] : [])];
     const block: ChartBlock = {
       id: newBlockId('cht'),
       type: 'chart',
@@ -109,7 +111,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
         chartType: 'line',
         dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'y', displayName: 'Ours' }, ...lines.map((l) => ({ name: l.key, displayName: l.name }))], source: trend.map((t) => [quarterName(t.quarterEnd), Math.round(t.ratio * 100) / 100, ...lines.map((l) => l.value)]) },
         series: [{ name: 'Ours', encode: { x: 'x', y: 'y' } }, ...lines.map((l) => ({ name: l.name, encode: { x: 'x', y: l.key }, comparison: true }))],
-        axes: { y: [{ unit: 'percent' }] },
+        axes: { y: [{ unit: 'percent', fromZero: true }] },
         legend: lines.length > 0,
       },
     };
@@ -482,7 +484,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             ],
             sources: lossSources,
             // The chance is for those who see the budget or the stress test.
-            suggestions: ['Why did our net charge-off ratio change?', 'Net charge-off ratio by loan type', ...(ctx.modules.includes('budget') || ctx.modules.includes('camels') ? ['How likely are net charge-offs to exceed plan?'] : [])],
+            // Someone with one branch is offered that branch's own ratio by name: the figures above are the institution's.
+            suggestions: [ownBranch(ctx) ? `Why did ${ownBranch(ctx)}’s net charge-off ratio change?` : 'Why did our net charge-off ratio change?', 'Net charge-off ratio by loan type', ...(ctx.modules.includes('budget') || ctx.modules.includes('camels') ? ['How likely are net charge-offs to exceed plan?'] : [])],
           };
         },
       },
@@ -576,14 +579,14 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             version: '2.0.0',
             title: `60+ delinquency and net charge-offs by month${own ? ` at ${own}` : ''}`,
             subtitle: 'Net charge-offs are each month’s, annualized; single months swing',
-            provenance: { agent: spec.agent, runId: ctx.runId, operations: ['dq.loss_monthly'], sources: lossSources },
+            provenance: { agent: spec.agent, runId: ctx.runId, operations: ['dq.loss_monthly'], sources: ownSources },
             freshness: { kind: 'nightly_build', asOf: `${months.at(-1)!.month}T00:00:00Z` },
             a11y: { summary: `Line chart of 60+ delinquency and annualized net charge-offs by month from ${months[0]!.label} to ${months.at(-1)!.label}.` },
             data: {
               chartType: 'line',
               dataset: { dimensions: [{ name: 'x', displayName: 'Month', type: 'ordinal' }, { name: 'dq', displayName: '60+ delinquency' }, { name: 'nco', displayName: 'Net charge-offs' }], source: months.map((x) => [x.label, Math.round(x.ratio60 * 100) / 100, Math.round(x.lossRatio * 100) / 100]) },
               series: [{ name: '60+ delinquency', encode: { x: 'x', y: 'dq' } }, { name: 'Net charge-offs, annualized', encode: { x: 'x', y: 'nco' } }],
-              axes: { y: [{ unit: 'percent' }] },
+              axes: { y: [{ unit: 'percent', fromZero: true }] },
               legend: true,
             },
           };
@@ -596,9 +599,9 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             text: `${own ? `At ${own}, 60+` : '60+'} delinquency **${moved('ratio60')}** and annualized net charge-offs **${moved('lossRatio')}**, comparing ${span(recent)} with ${span(first)}: delinquency averaged ${p2(avg(recent, 'ratio60'))} against ${p2(avg(first, 'ratio60'))}, charge-offs ${p2(avg(recent, 'lossRatio'))} against ${p2(avg(first, 'lossRatio'))}. Charge-offs usually trail delinquency by some months, but DI doesn’t state a lag for ${own ?? 'this institution'}: ${months.length} months is too short to measure one.`,
             blocks: [
               block,
-              moduleTable(ctx.purviewBranches ? ownTable : lossTable, `Month by month${own ? ` at ${own}` : ''}`, ctx.runId, 'dq.loss_monthly', [{ field: 'month', headerName: 'Month', type: 'text' }, { field: 'dq', headerName: '60+ delinquency', type: 'text' }, { field: 'net', headerName: 'Net charged off', type: 'text' }, { field: 'nco', headerName: 'Annualized', type: 'text' }], [...months].reverse().map((x) => ({ month: x.label, dq: p2(x.ratio60), net: money(x.net), nco: p2(x.lossRatio) }))),
+              moduleTable(ownTable, `Month by month${own ? ` at ${own}` : ''}`, ctx.runId, 'dq.loss_monthly', [{ field: 'month', headerName: 'Month', type: 'text' }, { field: 'dq', headerName: '60+ delinquency', type: 'text' }, { field: 'net', headerName: 'Net charged off', type: 'text' }, { field: 'nco', headerName: 'Annualized', type: 'text' }], [...months].reverse().map((x) => ({ month: x.label, dq: p2(x.ratio60), net: money(x.net), nco: p2(x.lossRatio) }))),
             ],
-            sources: ctx.purviewBranches ? ownSources : lossSources,
+            sources: ownSources,
             suggestions: ['What are our roll rates?', 'Why did our net charge-off ratio change?'],
           };
         },

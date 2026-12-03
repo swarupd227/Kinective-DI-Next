@@ -71,7 +71,8 @@ export const chartData = z.strictObject({
   axes: z
     .strictObject({
       x: z.strictObject({ title: z.string().optional() }).optional(),
-      y: z.array(z.strictObject({ title: z.string().optional(), unit: valueUnit.optional() })).max(2).optional(),
+      // A line chart's axis fits its values; fromZero keeps it at zero, so a small move isn't drawn large.
+      y: z.array(z.strictObject({ title: z.string().optional(), unit: valueUnit.optional(), fromZero: z.boolean().optional() })).max(2).optional(),
     })
     .optional(),
   legend: z.boolean().optional(),

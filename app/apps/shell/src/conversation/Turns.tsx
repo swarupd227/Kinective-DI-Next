@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { Link } from 'react-router';
 import { ChevronRight, Lightbulb, ListTree, ThumbsDown, ThumbsUp } from 'lucide-react';
-import { BlockRenderer } from '@dinext/blocks';
+import { BlockHostProvider, BlockRenderer, coveredSources, useBlockHost } from '@dinext/blocks';
 import type { BlockEntry, ThreadState, Turn } from '@dinext/stream-client';
 import { useUi } from '../shell/uiStore.ts';
 import { OutputIcon } from '../workspace/OutputIcon.tsx';
@@ -100,6 +100,9 @@ export function AgentTurn({
 }) {
   const agent = turn.agents.at(-1) ?? 'DI Concierge';
   const specialist = agent !== 'DI Concierge' && agent !== 'DI' ? agent : null;
+  const host = useBlockHost();
+  // A card's source labels are left to a later card drawn here that lists them all.
+  const covered = coveredSources(turn.blockIds.flatMap((id) => (thread.blocks[id] && !thread.blocks[id].envelope.output ? [thread.blocks[id].envelope] : [])));
   const latest = thread.turns.findLast((t) => t.kind === 'agent' && t.runId === turn.runId) === turn;
   const step = latest && turn.state === 'running' && !thread.pendingApprovals.length ? currentStep(thread, turn.runId) : undefined;
   return (
@@ -123,7 +126,13 @@ export function AgentTurn({
           if (entry.envelope.type === 'plan_steps' && entry.envelope.output) return null;
           return (
             <div key={id} id={`b-${id}`} className={clsx(styles.blockSlot, highlight === id && styles.highlight)}>
-              {entry.envelope.output ? <OutputCard entry={entry} threadId={thread.threadId} /> : <BlockRenderer block={entry.envelope} status={entry.status === 'streaming' ? 'streaming' : 'complete'} />}
+              {entry.envelope.output ? (
+                <OutputCard entry={entry} threadId={thread.threadId} />
+              ) : (
+                <BlockHostProvider value={covered.has(id) ? { ...host, hideSources: true } : host}>
+                  <BlockRenderer block={entry.envelope} status={entry.status === 'streaming' ? 'streaming' : 'complete'} />
+                </BlockHostProvider>
+              )}
             </div>
           );
         })}

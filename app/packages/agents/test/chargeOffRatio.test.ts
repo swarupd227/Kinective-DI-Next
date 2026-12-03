@@ -61,6 +61,8 @@ describe.skipIf(!up)('net charge-offs on the warehouse', () => {
     expect(v.text).toMatch(/annualized \*\*\d\.\d\d%\*\* of average loans/);
     expect(v.text).toMatch(/\*\*(level with|\d+ bp (below|above))\*\* the 0\.55% plan and \*\*(level with|\d+ bp (below|above))\*\* the 0\.72% peer median \(an illustrative figure\)/);
     expect(v.blocks.map((b) => b.type)).toEqual(['table', 'chart']);
+    // The axis starts at zero, so a few basis points don't look like a cliff.
+    expect((v.blocks[1] as ChartBlock).data.axes!.y![0]!.fromZero).toBe(true);
   });
 
   it('has a quarterly trend whose last point is the headline, and loan types that add up to the change', async () => {
@@ -101,6 +103,12 @@ describe.skipIf(!up)('net charge-offs on the warehouse', () => {
     const why = await run('dq_loss_trend', own);
     expect(why.text).toMatch(/^At Westport, the net charge-off ratio/);
     expect(why.blocks.map((b) => b.title)).toEqual([expect.stringContaining('at Westport'), expect.stringContaining('at Westport')]);
+    // Nothing reads as "$0K", and the branch's own ratio is one button away.
+    expect(JSON.stringify(why.blocks)).not.toContain('$0K');
+    expect(((await run('dq_losses', own)) as View & { suggestions: string[] }).suggestions[0]).toBe('Why did Westport’s net charge-off ratio change?');
+    const monthly = await run('dq_loss_monthly', own);
+    expect(monthly.blocks.flatMap((x) => x.provenance.sources.map((y) => y.label))).not.toContain('Call Report values');
+    expect((why.blocks[0] as ChartBlock).data.series.map((x) => x.name)).toEqual(['Ours', 'Institution plan 0.55%', 'Institution peers 0.72%']);
     const svc = new DelinquencyService(pool);
     expect((await svc.lossByCategory({ purviewBranches: ['Westport'] }))!.total.average).toBeLessThan((await svc.lossByCategory())!.total.average);
   });
