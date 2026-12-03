@@ -227,7 +227,7 @@ const KIND: [RegExp, RegExp][] = [[/\bmortgages?\b/i, /mortgage/i], [/\bauto\b|\
 
 /** How approvals became loans: what is still due to close kept apart from what was lost. */
 export function pullThroughSentence(all: PullThrough, where: string, category?: string) {
-  // Asked about one kind of loan, the answer is that kind's rate; the table still shows the rest.
+  // Asked about one kind of loan, the answer is that kind's rate; and the tables show that kind only.
   const mine = (x: { category: string }) => !category || x.category === category;
   const r = { ...all, categories: all.categories.filter(mine), unfunded: all.unfunded.filter(mine), lost: all.lost.filter(mine) };
   const total = r.categories.reduce((s, c) => ({ approved: s.approved + c.approved, funded: s.funded + c.funded, late: s.late + c.late }), { approved: 0, funded: 0, late: 0 });
@@ -237,7 +237,7 @@ export function pullThroughSentence(all: PullThrough, where: string, category?: 
   // Several lost the same way are said once, then named.
   const elsewhere = r.lost.length > 1 && r.lost.length <= NAMED && r.lost.every((l) => l.outcome === 'financed_elsewhere' && l.lenderType !== 'Dealer');
   const lost = elsewhere
-    ? [`${r.lost.length} went to other lenders, ${listed(r.lost.map((l) => l.name))}`]
+    ? [listed(r.lost.map((l) => l.name))]
     : r.lost.length <= NAMED
     ? r.lost.map((l) => (l.outcome === 'not_reached' ? `we couldn’t reach ${l.name}` : `${l.name} ${how(l)}`))
     : [...new Set(r.lost.map(how))].map((h) => `${r.lost.filter((l) => how(l) === h).length} ${h}`);
@@ -245,7 +245,7 @@ export function pullThroughSentence(all: PullThrough, where: string, category?: 
     `**${category ? `${category.replace(' Card', ' card')} pull-through` : 'Pull-through'} is ${rate(total.funded, total.approved)}** ${where}: ${total.funded.toLocaleString('en-US')} of ${total.approved.toLocaleString('en-US')} approved applications funded in the last ${r.days} days, ${total.late ? `${total.late} of them more than 10 days after approval` : 'all within 10 days of approval'}.`,
     // These were all approved over 10 days ago, so they are late too, only not funded.
     r.unfunded.length ? `**${r.unfunded.length} approved more than 10 days ago ${r.unfunded.length === 1 ? 'is' : 'are'} still not funded**: ${listed(open)}.` : '',
-    r.lost.length ? `${one(r.lost.length, 'application was', 'applications were')} lost in the same period: ${lost.join('; ')}.` : '',
+    elsewhere ? `${r.lost.length} were lost, ${r.lost.length === 2 ? 'both' : 'all'} to other lenders: ${lost[0]}.` : r.lost.length ? `${one(r.lost.length, 'application was', 'applications were')} lost in the same period: ${lost.join('; ')}.` : '',
   ].filter(Boolean).join(' ');
 }
 
@@ -531,8 +531,9 @@ Reasons are likely, not certain: never tell the user to quote them to a member.`
           const wanted = a.loan_type ? new RegExp(KIND.find(([, k]) => k.source === a.loan_type || k.test(a.loan_type!))?.[1] ?? /(?!)/, 'i') : null;
           const kind = wanted ? r.categories.find((c) => wanted.test(c.category))?.category : undefined;
           // A column of nothing but zeros says no more than the sentence above it.
-          const late = r.categories.some((c) => c.late > 0);
-          const table = moduleTable(spec, `Approved applications, last ${r.days} days`, ctx.runId, 'stuck.pull_through', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'funded', headerName: 'Funded of approved', type: 'text' }, ...(late ? [{ field: 'late', headerName: 'Funded late', type: 'count' as const }] : []), { field: 'open', headerName: 'Not funded', type: 'count' }], r.categories.map((c) => ({ category: c.category.replace(' Card', ' card'), funded: `${c.funded} of ${c.approved}`, ...(late ? { late: c.late } : {}), open: c.approved - c.funded })), r.asOf);
+          const shown = r.categories.filter((c) => !kind || c.category === kind);
+          const late = shown.some((c) => c.late > 0);
+          const table = moduleTable(spec, `Approved applications, last ${r.days} days`, ctx.runId, 'stuck.pull_through', [{ field: 'category', headerName: 'Loan type', type: 'text' }, { field: 'funded', headerName: 'Funded of approved', type: 'text' }, ...(late ? [{ field: 'late', headerName: 'Funded late', type: 'count' as const }] : []), { field: 'open', headerName: 'Not funded', type: 'count' }], shown.map((c) => ({ category: c.category.replace(' Card', ' card'), funded: `${c.funded} of ${c.approved}`, ...(late ? { late: c.late } : {}), open: c.approved - c.funded })), r.asOf);
           // The list is of the loans the sentence is about.
           const left = r.unfunded.filter((u) => !kind || u.category === kind);
           const waiting = left.length ? moduleTable(spec, 'Approved, not funded yet', ctx.runId, 'stuck.unfunded', [{ field: 'name', headerName: 'Applicant', type: 'text' }, { field: 'loan', headerName: 'Loan', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'where', headerName: 'Where it stands', type: 'text' }], left.map((u) => ({ name: u.name, loan: product(u.product).replace(/^[a-z]/, (c) => c.toUpperCase()), amount: u.amount, where: u.scheduled ? `Closing ${shortDay(u.scheduled)}` : `Approved ${shortDay(u.decided)}, no closing date` })), r.asOf) : null;

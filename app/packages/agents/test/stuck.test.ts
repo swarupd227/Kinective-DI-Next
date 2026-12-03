@@ -167,6 +167,12 @@ describe('pull-through', () => {
     expect(said).not.toContain('still not funded');
   });
 
+  it('says the count once when every loss went to another lender', () => {
+    const lost = ['Sara Simmons', 'Joshua Silva'].map((name, n) => ({ applicationId: n + 1, name, outcome: 'financed_elsewhere' as const, lenderType: 'Another lender', category: 'Auto' }));
+    const said = pullThroughSentence({ ...base, unfunded: [], lost }, 'across all branches');
+    expect(said).toContain('2 were lost, both to other lenders: Sara Simmons and Joshua Silva.');
+  });
+
   it('answers about one kind of loan with its own rate', () => {
     const said = pullThroughSentence({ ...base, unfunded: waiting, lost: [] }, 'across all branches', 'Auto');
     expect(said).toContain('**Auto pull-through is 96.6%** across all branches: 28 of 29');
