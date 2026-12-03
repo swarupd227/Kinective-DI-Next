@@ -167,12 +167,26 @@ export function simulationModule(svc: MonteCarloService): ModuleSpec {
           const roa = b.measures.find((m) => m.key === 'return_on_assets')!;
           const top = b.drivers.slice(0, 2);
           const nco = args.focus ? b.measures.find((m) => m.key === args.focus && m.target !== null && m.chanceMeets !== null) : undefined;
-          // Asked about one measure, the answer is that measure; the table below still shows them all.
-          const focused = nco
-            ? `Over the next four quarters, net charge-offs run **above the ${b.year} target of ${p(nco.target!, 2)} in ${chance(100 - nco.chanceMeets!)}** of ${b.paths.toLocaleString('en-US')} simulated economies. The typical path is ${p(nco.p50, 2)}, and the worst 5% are ${p(nco.p95, 2)} or higher.${b.filedNcoRatio !== null ? ` Year to date, ${p(b.filedNcoRatio, 2)} was filed: the simulation takes its loss rates by loan type from the stress test’s assumptions, not from this year’s losses, so read the chance with that in mind.` : ''} These are chances under DI’s illustrative assumptions, not a forecast.`
-            : null;
+          // Asked about one measure, the answer is that measure; the other targets are a question away.
+          if (nco) {
+            const above = chance(100 - nco.chanceMeets!);
+            const low = b.filedNcoRatio !== null && nco.p50 < b.filedNcoRatio;
+            const caveat = low ? `The simulation takes its loss rates from the stress test’s assumptions, and they run below the **${p(b.filedNcoRatio!, 2)}** filed year to date, so it likely **understates** the chance. ` : '';
+            return {
+              text: `${caveat}Over the next four quarters, net charge-offs run above ${p(nco.target!, 2)} in **${above}** of ${b.paths.toLocaleString('en-US')} simulated economies; the typical path is ${p(nco.p50, 2)} and the worst 5% are ${p(nco.p95, 2)} or higher. ${p(nco.target!, 2)} is the ${b.year} target, the latest budget DI has. These are chances under DI’s illustrative assumptions, not a forecast.`,
+              blocks: [moduleTable(spec, 'Net charge-off ratio over the next four quarters', ctx.runId, 'sim.budget.nco', [text('measure', 'Measure'), text('value', 'Ratio')], [
+                ...(b.filedNcoRatio !== null ? [{ measure: 'Filed, year to date', value: p(b.filedNcoRatio, 2) }] : []),
+                { measure: `${b.year} target`, value: p(nco.target!, 2) },
+                { measure: 'Best 5% of paths', value: `${p(nco.p5, 2)} or lower` },
+                { measure: 'Typical path', value: p(nco.p50, 2) },
+                { measure: 'Worst 5% of paths', value: `${p(nco.p95, 2)} or higher` },
+                { measure: 'Chance of running above target', value: above },
+              ], b.asOf)],
+              suggestions: ['What are the odds we hit the budget?', 'What does the simulation assume?'],
+            };
+          }
           return {
-            text: focused ?? `Over the next four quarters, in ${b.paths.toLocaleString('en-US')} simulated economies, ${roa.target !== null ? `ROA meets the ${b.year} target of ${p(roa.target, 2)} in **${chance(roa.chanceMeets!)}** of paths` : 'ROA'} (typical ${p(roa.p50, 2)}, worst 5% ${p(roa.p5, 2)} or lower). The targets most at risk: ${risky.slice(0, 3).map((m) => `**${m.label.toLowerCase()}** (${chance(m.chanceMeets!)} chance of meeting ${fmt(m, m.target!)}; typical ${fmt(m, m.p50)})`).join(', ')}. ${b.chanceAll !== null ? `The chance of meeting every target at once is ${chance(b.chanceAll)}.` : ''} ${top.length ? `What moves ROA most across the paths: ${top.map((d) => d.label.toLowerCase()).join(' and ')}.` : ''} Loan and deposit growth are centred on the last 12 months’ trend (${b.trend.loans !== null ? p(b.trend.loans, 1) : '—'} and ${b.trend.deposits !== null ? p(b.trend.deposits, 1) : '—'}), not on the plan. These are chances under DI’s illustrative assumptions, not a forecast.`,
+            text: `Over the next four quarters, in ${b.paths.toLocaleString('en-US')} simulated economies, ${roa.target !== null ? `ROA meets the ${b.year} target of ${p(roa.target, 2)} in **${chance(roa.chanceMeets!)}** of paths` : 'ROA'} (typical ${p(roa.p50, 2)}, worst 5% ${p(roa.p5, 2)} or lower). The targets most at risk: ${risky.slice(0, 3).map((m) => `**${m.label.toLowerCase()}** (${chance(m.chanceMeets!)} chance of meeting ${fmt(m, m.target!)}; typical ${fmt(m, m.p50)})`).join(', ')}. ${b.chanceAll !== null ? `The chance of meeting every target at once is ${chance(b.chanceAll)}.` : ''} ${top.length ? `What moves ROA most across the paths: ${top.map((d) => d.label.toLowerCase()).join(' and ')}.` : ''} Loan and deposit growth are centred on the last 12 months’ trend (${b.trend.loans !== null ? p(b.trend.loans, 1) : '—'} and ${b.trend.deposits !== null ? p(b.trend.deposits, 1) : '—'}), not on the plan. These are chances under DI’s illustrative assumptions, not a forecast.`,
             blocks: [
               moduleTable(spec, `The ${b.year} budget across ${b.paths.toLocaleString('en-US')} simulated paths`, ctx.runId, 'sim.budget', [text('measure', 'Measure'), text('target', 'Target'), text('p5', 'Worst 5%'), text('p50', 'Typical'), text('p95', 'Best 5%'), text('meets', 'Chance of meeting it')], b.measures.map((m) => {
                 const worst = m.better === 'up' ? m.p5 : m.p95;

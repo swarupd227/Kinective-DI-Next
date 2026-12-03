@@ -76,24 +76,31 @@ describe.skipIf(!up)('net charge-offs on the warehouse', () => {
     expect(by.total.ratio).toBeCloseTo(trend.at(-1)!.ratio, 2);
     const v = await run('dq_loss_trend');
     expect(v.text).toMatch(/a year earlier \([+−]?\d+ bp\)/);
-    expect(table(v, /quarter/i).data.rows).toHaveLength(trend.length);
+    // Each quarter on its own, and the year to date's four quarters-so-far add up to the filed net.
+    const quarters = await svc.lossQuarterly();
+    expect(quarters.filter((q) => q.quarterEnd.startsWith('2026')).reduce((s, q) => s + q.net, 0)).toBeCloseTo(trend.at(-1)!.netYtd, 0);
+    expect(v.blocks[0]!.title).toBe('Net charge-off ratio by quarter');
   });
 
   it('gives each loan type its own ratio', async () => {
     const t = table(await run('dq_loss_types'), /by loan type/);
-    expect(t.data.rows!.map((r) => r.category)).toEqual(expect.arrayContaining(['Auto', 'Credit Card', 'Mortgage', 'All loans']));
+    expect(t.data.rows!.map((r) => r.category)).toEqual(expect.arrayContaining(['Auto', 'Credit card', 'Mortgage', 'All loans']));
   });
 
   it('puts delinquency beside losses and states no lag', async () => {
     const v = await run('dq_loss_monthly');
     expect(v.text).toContain('DI doesn’t state a lag');
-    expect(table(v, /By month/).data.rows).toHaveLength(24);
+    expect(table(v, /Month by month/).data.rows).toHaveLength(24);
   });
 
   it('keeps a branch to its own loan types and says the ratio is the institution’s', async () => {
     const own = { ...ctx, purviewBranches: ['Westport'] };
     expect((await run('dq_losses', own)).text).toContain('whole institution’s figures');
     expect((await run('dq_loss_types', own)).text).toMatch(/^At Westport, /);
+    // Why it changed is the branch's from the first word to the last table.
+    const why = await run('dq_loss_trend', own);
+    expect(why.text).toMatch(/^At Westport, the net charge-off ratio/);
+    expect(why.blocks.map((b) => b.title)).toEqual([expect.stringContaining('at Westport'), expect.stringContaining('at Westport')]);
     const svc = new DelinquencyService(pool);
     expect((await svc.lossByCategory({ purviewBranches: ['Westport'] }))!.total.average).toBeLessThan((await svc.lossByCategory())!.total.average);
   });

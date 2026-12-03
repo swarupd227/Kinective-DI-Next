@@ -416,6 +416,25 @@ export class DelinquencyService {
     };
   }
 
+  /**
+   * Each quarter's own net charge-offs against its average loans, annualized, from the loan detail. Year
+   * to date figures restart every January, so set side by side they look like a trend that isn't there.
+   */
+  async lossQuarterly(scope: DqScope = {}) {
+    const months = await this.lossMonthly(scope, 36);
+    if (!months) return [];
+    const w = await this.where(scope, 'h');
+    const bal = await rows<{ m: unknown; bal: number }>(this.pool, `SELECT h.month_end AS m, SUM(h.balance) AS bal FROM hist_loan_month h WHERE MONTH(h.month_end) IN (3, 6, 9, 12)${w.sql} GROUP BY h.month_end ORDER BY h.month_end`);
+    // The first quarter end only opens the second quarter's average.
+    return bal.slice(1).map((b, i) => {
+      const end = day(b.m);
+      const start = day(bal[i]!.m);
+      const net = months.filter((x) => x.month > start && x.month <= end).reduce((s, x) => s + x.net, 0);
+      const average = (Number(b.bal) + Number(bal[i]!.bal)) / 2;
+      return { quarterEnd: end, net, averageLoans: average, ratio: average ? ((net * 4) / average) * 100 : 0 };
+    });
+  }
+
   /** 60+ delinquency and net charge-offs month by month, side by side, over the loan history. */
   async lossMonthly(scope: DqScope = {}, n = 24) {
     const has = await rows<{ n: number }>(this.pool, 'SELECT COUNT(*) AS n FROM cdm_loan_chargeoff').catch(() => null);
