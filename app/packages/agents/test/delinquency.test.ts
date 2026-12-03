@@ -147,6 +147,23 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     const out = (await delinquencyModule(svc).tools.find((t) => t.name === 'dq_new_vs_older')!.run({ branch: 'Eastgate' } as never, { user: { id: 'u', name: 'Dana Lee' }, modules: ['delinquency'], runId: 'R-nv', threadId: 't' } as never)) as { text: string };
     expect(out.text).toMatch(/^Of \*\*\$[\d.]+[MK]\*\* in loans at Eastgate 60\+ days past due, \*\*\$[\d.]+[MK]\*\* \(\d+%, \d+ loans\) reached 60 days since June/);
     expect(out.text).toMatch(/points to \*\*(underwriting|collections)\*\*/);
+    // Every row opens exactly the loans it counted.
+    const spec = delinquencyModule(svc);
+    const context = { user: { id: 'u', name: 'Dana Lee' }, modules: ['delinquency'], runId: 'R-nv', threadId: 't' } as never;
+    const blocks = (out as unknown as { blocks: { data: { rows: { count: number }[]; rowActions: { link?: string }[] } }[] }).blocks;
+    for (const block of blocks) {
+      for (const [i, rowOf] of block.data.rows.entries()) {
+        const link = block.data.rowActions[i]!.link;
+        if (!link) continue;
+        const asked = decodeURIComponent(link.slice(link.indexOf('=') + 1).replace(/\+/g, ' '));
+        expect(spec.request.test(asked)).toBe(true);
+        const planned = spec.plan(asked, context) as { tool: string; args: object };
+        expect(planned.tool).toBe('dq_loans');
+        const opened = (await spec.tools.find((x) => x.name === 'dq_loans')!.run({ ...planned.args, min_days: 60, limit: 20 } as never, context)) as { text: string; blocks?: { data: { rows: unknown[] } }[] };
+        const gone = Number(/(\d+) more (?:has|have) since/.exec(opened.text)?.[1] ?? 0);
+        expect((opened.blocks?.[0]?.data.rows.length ?? 0) + gone).toBe(Math.min(100, rowOf.count));
+      }
+    }
   });
 
   it('breaks below-prime loans down by officer and channel (D4)', async () => {

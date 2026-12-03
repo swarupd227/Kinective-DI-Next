@@ -59,6 +59,9 @@ export interface DelinquencyActions {
 export const ASSIGN_COLLECTIONS = /\b(?:assign|send|give|hand|queue)\b[^.?!]*\bto (?:the )?collections?\b(?: team| queue)?/i;
 /** "Is Eastgate's 60+ new loans or older ones?", "underwriting or collections?" (D2). */
 export const NEW_OR_OLDER = /\bnew(?:ly)?\b[^.?!]*\b(?:or|vs\.?|versus|against)\b[^.?!]*\b(?:old|older|existing|seasoned)\b|\bunderwriting or collections\b|\bcollections or underwriting\b|\bnewly (?:60|delinquent|past due)\b|\bnew to 60\b/i;
+/** The loans behind a new-or-older figure, as its rows ask for them. */
+const GROUP_LOANS = /^show the [\w &]*?loans(?: at ([A-Z][a-z]+))? (that reached 60 days|already 60\+) last quarter(?:, made by (.+?)|, made in (\d{4}))?[.?]?$/i;
+const groupAsk = (group: 'new' | 'older', kind: string, at: string, by = '') => `Show the ${kind}loans${at} ${group === 'new' ? 'that reached 60 days' : 'already 60+'} last quarter${by}`;
 /** "Who makes our subprime loans?", "near-prime delinquency by officer" (D4). */
 /** "Which loans made by Ana Ruiz are 30+ days past due?": one officer's late loans (A2). */
 export const MADE_BY = /\bloans? (?:made|booked|originated|written) by ((?:[A-Z][\w.'’-]*)(?: [A-Z][\w.'’-]+)?)/;
@@ -112,11 +115,31 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
     };
     return block;
   };
+  type GroupArgs = { group: 'new' | 'older'; category?: string; branch?: string; officer?: string; year?: string };
+  /** Exactly the loans a new-or-older figure counted, as the loan file has them now. */
+  const groupLoans = async (ctx: ModuleContext, a: GroupArgs) => {
+    const r = await dq.newVsOlder({ ...scope(ctx), ...(a.branch ? { branch: a.branch } : {}), ...(a.category ? { category: a.category } : {}) });
+    const wanted = (r?.loans ?? []).filter((l) => l.fresh === (a.group === 'new') && (!a.officer || l.officer.replace(/[.?!]/g, '').toLowerCase() === a.officer.replace(/[.?!]/g, '').toLowerCase()) && (!a.year || l.year === a.year));
+    const list = wanted.length ? await dq.loans({ ...scope(ctx), loanIds: wanted.map((l) => l.loanId), minDays: 0, limit: 100 }) : [];
+    const kind = a.category ? `${inWords(a.category)} ` : '';
+    const of = `${a.branch ? ` at ${a.branch}` : ''}${a.officer ? ` made by ${a.officer}` : ''}${a.year ? ` made in ${a.year}` : ''}`;
+    const when = new Date(`${r?.priorMonth ?? '1970-01-01'}T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' });
+    const what = a.group === 'new' ? `reached 60 days since ${when}` : `were already 60+ in ${when}`;
+    if (!list.length) return { text: wanted.length ? `Those ${kind}loans${of} have since been closed or charged off.` : `No ${kind}loans${of} ${what} in your view.` };
+    const total = list.reduce((s, l) => s + l.balance, 0);
+    const gone = wanted.length - list.length;
+    const columns = [{ field: 'name', headerName: 'Borrower', type: 'text' as const }, ...(a.category ? [] : [{ field: 'category', headerName: 'Category', type: 'text' as const }]), ...(a.branch ? [] : [{ field: 'branch', headerName: 'Branch', type: 'text' as const }]), { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'days', headerName: 'Days late', type: 'number' as const }];
+    return {
+      text: `**${list.length} ${kind}${list.length === 1 ? 'loan' : 'loans'}**${of} that ${what}, **${m(total)}** as the loan file stands now.${gone > 0 ? ` ${gone} more ${gone === 1 ? 'has' : 'have'} since been closed or charged off.` : ''}${canCollect(ctx) ? ' Open a loan to see the member’s record, or send it to the collections team; DI contacts nobody.' : ''}`,
+      blocks: [withRowActions(moduleTable(spec, `Loans${of} that ${what}`, ctx.runId, 'dq.loans', columns, list.map((l) => ({ name: l.name, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days }))), list.map((l) => loanRow(ctx, l)))],
+      suggestions: [],
+    };
+  };
   const spec: ModuleSpec = {
     id: 'delinquency',
     prefix: 'dq',
     agent: 'Delinquency',
-    request: new RegExp(`${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}`, 'i'),
+    request: new RegExp(`${GROUP_LOANS.source}|${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}`, 'i'),
     exact: LOSS_RATIO,
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Delinquency history (month-end)', ref: 'table:hist_loan_dq_month' }],
@@ -140,6 +163,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       const t = text.toLowerCase();
       const category = toCategory(t);
       const branch = /\b(?:at|for|in) ([A-Z][a-z]+)(?:'s|’s)?\b/.exec(text.replace(/\b(?:at|for|in) (?:the |our )?(?:collections?|Auto|Mortgage|HELOC|Personal|Business|Consumer|Commercial)\b/g, ''))?.[1];
+      const grouped = GROUP_LOANS.exec(text.trim());
+      if (grouped) return { tool: 'dq_loans', args: { group: /reached/i.test(grouped[2]!) ? 'new' : 'older', ...(category ? { category } : {}), ...(grouped[1] ? { branch: grouped[1] } : {}), ...(grouped[3] ? { officer: grouped[3] } : {}), ...(grouped[4] ? { year: grouped[4] } : {}) } };
       const by = MADE_BY.exec(text);
       if (by) {
         const days = /\b(30|60|90|180|360)\s*\+|\b(30|60|90|180|360) days/.exec(t);
@@ -256,9 +281,10 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       {
         name: 'dq_loans',
         description: 'The largest open loans at least min_days past due, optionally one category, branch or loan officer who made them: borrower, product, branch, balance, days and bucket.',
-        input: z.object({ min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), branch: z.string().max(40).optional(), officer: z.string().max(80).optional().describe('The loan officer who made the loans, by full name'), limit: z.number().int().min(1).max(50).default(20) }).strict(),
-        run: async (a: { min_days: number; category?: string; branch?: string; officer?: string; limit: number }, ctx) => {
+        input: z.object({ min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), branch: z.string().max(40).optional(), officer: z.string().max(80).optional().describe('The loan officer who made the loans, by full name'), limit: z.number().int().min(1).max(50).default(20), group: z.enum(['new', 'older']).optional().describe('The loans behind dq_new_vs_older: new = reached 60 days last quarter, older = already 60+ then.'), year: z.string().regex(/^\d{4}$/).optional().describe('With group: the year the loans were made.') }).strict(),
+        run: async (a: { min_days: number; category?: string; branch?: string; officer?: string; limit: number; group?: 'new' | 'older'; year?: string }, ctx) => {
           guard(ctx);
+          if (a.group) return groupLoans(ctx, a as GroupArgs);
           const branch = a.branch ?? ownBranch(ctx);
           const list = await dq.loans({ ...scope(ctx), minDays: a.min_days, category: a.category, branch: a.branch, officer: a.officer, limit: a.limit });
           const at = `${branch ? ` at ${branch}` : ''}${a.officer ? ` made by ${a.officer}` : ''}`;
@@ -338,16 +364,17 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
           const lead = top && r.fresh.count ? ` ${top.key} made the most of the new ones (${top.count}, ${m(top.balance)}); ${r.byChannel.map((c) => `${c.key.toLowerCase()} ${c.count}`).join(', ')}.` : '';
           const row = (g: { key: string; count: number; balance: number }) => ({ key: g.key, count: g.count, balance: Math.round(g.balance) });
           const cols = (first: string) => [{ field: 'key', headerName: first, type: 'text' as const }, { field: 'count', headerName: 'Loans newly 60+', type: 'count' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }];
+          const ask = (group: 'new' | 'older', by = '') => askLink(groupAsk(group, kind, at, by));
           return {
             text: `Of **${m(total)}** in ${kind}loans${at} 60+ days past due, **${m(r.fresh.balance)}** (${share.toFixed(0)}%, ${r.fresh.count} loans) reached 60 days since ${when}, and **${m(r.older.balance)}** (${r.older.count}) was already there. ${reads}${score}${lead} The data says who and when, not why a borrower fell behind.`,
             blocks: [
-              moduleTable(spec, `New and older 60+${at}`, ctx.runId, 'dq.new_vs_older', [{ field: 'group', headerName: 'Loans 60+', type: 'text' }, { field: 'count', headerName: 'Loans', type: 'count' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'score', headerName: 'Score at origination', type: 'text' }], [
+              withRowActions(moduleTable(spec, `New and older 60+${at}`, ctx.runId, 'dq.new_vs_older', [{ field: 'group', headerName: 'Loans 60+', type: 'text' }, { field: 'count', headerName: 'Loans', type: 'count' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'score', headerName: 'Score at origination', type: 'text' }], [
                 { group: `Reached 60 days since ${when}`, count: r.fresh.count, balance: Math.round(r.fresh.balance), score: r.fresh.avgScore ? String(r.fresh.avgScore) : '—' },
                 { group: `Already 60+ in ${when}`, count: r.older.count, balance: Math.round(r.older.balance), score: r.older.avgScore ? String(r.older.avgScore) : '—' },
-              ]),
-              ...(r.fresh.count ? [moduleTable(spec, 'Newly 60+, by who made them', ctx.runId, 'dq.new_vs_older.officer', cols('Loan officer'), r.byOfficer.slice(0, 10).map(row)), moduleTable(spec, 'Newly 60+, by year made', ctx.runId, 'dq.new_vs_older.year', cols('Year made'), r.byYear.slice(0, 8).map(row))] : []),
+              ]), [r.fresh.count ? { link: ask('new') } : {}, r.older.count ? { link: ask('older') } : {}]),
+              ...(r.fresh.count ? [withRowActions(moduleTable(spec, 'Newly 60+, by who made them', ctx.runId, 'dq.new_vs_older.officer', cols('Loan officer'), r.byOfficer.slice(0, 10).map(row)), r.byOfficer.slice(0, 10).map((o) => ({ link: ask('new', `, made by ${o.key}`) }))), withRowActions(moduleTable(spec, 'Newly 60+, by year made', ctx.runId, 'dq.new_vs_older.year', cols('Year made'), r.byYear.slice(0, 8).map(row)), r.byYear.slice(0, 8).map((y) => (/^\d{4}$/.test(y.key) ? { link: ask('new', `, made in ${y.key}`) } : {})))] : []),
             ],
-            suggestions: canCollect(ctx) ? [`Assign the 60+ ${kind}loans${at} to collections`] : [],
+            suggestions: [...(r.fresh.count ? [groupAsk('new', kind, at)] : []), ...(canCollect(ctx) ? [`Assign the 60+ ${kind}loans${at} to collections`] : [])],
           };
         },
       },

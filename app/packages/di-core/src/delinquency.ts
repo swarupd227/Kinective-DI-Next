@@ -189,6 +189,8 @@ export class DelinquencyService {
       byChannel: by(fresh, (r) => (Number(r.is_indirect) ? 'Indirect' : 'Direct')),
       byYear: by(fresh, (r) => String(r.made ?? '—')),
       byCategory: by(fresh, (r) => r.loan_category as string),
+      /** The loans behind each figure, so any of them can be opened. */
+      loans: found.map((r) => ({ loanId: Number(r.loan_id), fresh: isNew(r), officer: (r.officer as string | null) ?? 'No officer on file', year: String(r.made ?? '—') })),
     };
   }
 
