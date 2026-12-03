@@ -248,7 +248,7 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     expect(brief.text).toContain('**Trend:** over the last two years it rose or held in every quarter. Further back it dipped in Q2 2024 and Q3 2024; the chart shows all 12 quarters on file.');
     expect(brief.text).toContain('Without one-time items (core system conversion costs, −$180K), net income was $4.40M.');
     expect(brief.text).toContain('illustrative history');
-    expect((brief as unknown as { sources: { label: string }[] }).sources.map((x) => x.label)).toEqual(expect.arrayContaining(['Earlier quarters and peers (illustrative)', 'One-time items (illustrative)']));
+    expect((brief as unknown as { sources: { label: string }[] }).sources.map((x) => x.label)).toEqual(expect.arrayContaining(['Earlier quarters (illustrative)', 'Peer median (NCUA 5300)', 'One-time items (illustrative)']));
     expect(brief.text).toMatch(/Under stress \(loan losses double and rates rise 200 bp\) it still rises, more slowly: \d+\.\d\d% and \d+\.\d\d%/);
     expect(brief.text).toContain('**DI’s recommendation:**');
     expect(brief.text).not.toMatch(/NaN|undefined|Infinity/);
@@ -261,7 +261,7 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     // Estimates are drawn dashed, beside the plan and peer lines.
     const drawn = stress.blocks![0]!.data as { series: { comparison?: boolean }[]; markLines: { label: string }[] };
     expect(drawn.series.map((x) => Boolean(x.comparison))).toEqual([false, true, true]);
-    expect(drawn.markLines.map((x) => x.label)).toEqual(['Plan 10.50%', 'Peer median 10.90%']);
+    expect(drawn.markLines.map((x) => x.label)).toEqual(['Plan 10.50%', 'Peer median 10.85% (Q2 2026)']);
     expect(stress.text).toContain('DI’s rate model');
     for (const b of stress.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
     expect((await run('nw_outlook', { rates_bp: 400 })).text).toContain('Rates are left out');
@@ -269,7 +269,8 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     expect((await run('nw_trend', { asked_quarters: 12 })).text).toMatch(/^\*\*The ratio went from 10\.05% in Q4 2023 to 10\.58% in Q3 2026, 12 quarters\.\*\* It dipped in Q2 2024 and Q3 2024/);
     expect((await run('nw_trend', { asked_quarters: 20 })).text).toMatch(/^\*\*DI has 12 quarters on file, not the 20 asked\.\*\*/);
     const peers = await run('nw_target', { peer_trend: true });
-    expect(peers.text).toMatch(/^\*\*We have been below the peer median in every one of \d+ quarters, by \d+ to \d+ bp\.\*\* Peers fell when we did, but less[\s\S]*the peer median down \d+ bp[\s\S]*Q2 2026[\s\S]*illustrative/);
+    expect(peers.text).toMatch(/^\*\*We have been below the peer median in every one of \d+ quarters, by \d+ to \d+ bp\.\*\* The dip was ours: peers rose while we fell\.[\s\S]*the peer median up \d+ bp[\s\S]*Q2 2026/);
+    expect((peers.blocks![0] as { subtitle?: string }).subtitle).toMatch(/NCUA 5300 data\. Our figures are demo data/);
     for (const b of peers.blocks!) expect(blockSchema.safeParse(b).success, b.title).toBe(true);
     // Two lines without a projection still need a legend.
     expect((peers.blocks![0]!.data as { legend?: boolean }).legend).toBe(true);

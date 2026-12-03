@@ -158,7 +158,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
       // A measure behind plan opens what drives it (E5).
       const acted = withRowActions(block, s.rows.map((r) => (r.vsPlan === 'Behind' && DRIVERS[r.key] ? { actions: DRIVERS[r.key]!.map((d) => ({ label: d.label, link: askLink(d.ask) })) } : undefined)));
       return {
-        block: { ...acted, subtitle: `Plan: the 2026 budget. Peers: ${institutionType === 'bank' ? 'commercial banks $1–3B' : 'credit unions over $1B'}, Q2 2026 medians (illustrative).` } as Block,
+        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative).' : 'Plan: the 2026 budget. Peers: medians of credit unions over $1B in assets, Q2 2026. Net worth from NCUA 5300 data; other peer figures illustrative.' } as Block,
         take: { headline: s.headline, action: first ? { label: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?`, ask: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?` } : { label: 'What changed since last quarter?', ask: 'What changed since last quarter-end?' } },
       };
     },

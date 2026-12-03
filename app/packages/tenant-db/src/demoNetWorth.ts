@@ -1,27 +1,26 @@
 // Demo data behind a credit union's net worth follow-ups that no feed here supplies, added in place by the
-// demo patch. Everything is illustrative and says so where it is shown.
+// demo patch. Everything is illustrative and says so where it is shown,
+// except the peer median net worth ratio, which comes from NCUA’s own 5300 files (netWorthPeers).
 //
 //   fin_nw_history           seven quarters before the first 5300 on file, so the ratio has three years of
 //                            history. Net worth ties to net income, and the year's flows to the 5300's
 //                            year-to-date lines. It holds a dip in 2024, when assets outgrew earnings.
-//   fin_peer_quarter         the peer median net worth ratio for the same quarters
 //   fin_one_time             items that won't recur, with the income statement line each sits in
 //   fin_fee_detail           the ledger's fee income split by kind, overdraft among them
 //   cdm_deposit_promo        certificates opened under a rate special
 //   cdm_deposit_public_unit  public-unit accounts (none)
 //   fin_cu_profile           the credit union's low-income designation
 import type mysql from 'mysql2/promise';
+import { NCUA_NET_WORTH_PEERS, ncuaPeerSource } from './ncuaPeerSource.ts';
 
 type Conn = mysql.Connection;
 const q = async <T>(c: Conn, sql: string, params: unknown[] = []) => (await c.query(sql, params))[0] as T[];
 
 const SOURCE = 'Illustrative history';
+const NCUA_PEER_HISTORY = 'Peer median: credit unions over $1B in assets, computed by DI from NCUA 5300 data';
 /** Quarters before the first 5300 on file, oldest first, with the ratio each ends at. */
 const EARLIER: [end: string, ratio: number][] = [
   ['2023-12-31', 10.05], ['2024-03-31', 10.12], ['2024-06-30', 9.86], ['2024-09-30', 9.74], ['2024-12-31', 9.8], ['2025-03-31', 9.87], ['2025-06-30', 9.94],
-];
-const PEERS: [end: string, ratio: number][] = [
-  ['2023-12-31', 10.6], ['2024-03-31', 10.62], ['2024-06-30', 10.48], ['2024-09-30', 10.41], ['2024-12-31', 10.46], ['2025-03-31', 10.52], ['2025-06-30', 10.62], ['2025-09-30', 10.68], ['2025-12-31', 10.74], ['2026-03-31', 10.76], ['2026-06-30', 10.9],
 ];
 /** The 5300 year-to-date lines a quarter's flows come from. */
 const FLOWS = { interest_income: '115', interest_cost: '350', net_interest: 'IS0010', credit_loss: 'IS0017', other_income: '117', expense: '671', net_income: '661A' } as const;
@@ -51,11 +50,22 @@ async function history(c: Conn) {
   return `${rows.length} quarters of net worth history`;
 }
 
+/**
+ * The peer median net worth ratio, quarter by quarter and as the headline benchmark, computed from
+ * NCUA's 5300 files. It replaces the illustrative figures an earlier patch put in.
+ */
+export async function netWorthPeers(c: Conn) {
+  await c.query('CREATE TABLE IF NOT EXISTS fin_peer_quarter (quarter_end DATE PRIMARY KEY, net_worth_ratio DECIMAL(6,2) NOT NULL, source VARCHAR(160) NOT NULL)');
+  await c.query('REPLACE INTO fin_peer_quarter VALUES ?', [NCUA_NET_WORTH_PEERS.map(([end, median]) => [end, median, NCUA_PEER_HISTORY])]);
+  const [, median] = NCUA_NET_WORTH_PEERS.at(-1)!;
+  await c.query("UPDATE fin_benchmark SET value = ?, source = ? WHERE kind = 'peer' AND metric = 'net_worth_ratio'", [median, ncuaPeerSource()]);
+  return `peer net worth ratio from NCUA 5300 data, ${NCUA_NET_WORTH_PEERS.length} quarters`;
+}
+
 export async function netWorthDemoData(c: Conn) {
   const done = [await history(c)];
 
-  await c.query('CREATE TABLE IF NOT EXISTS fin_peer_quarter (quarter_end DATE PRIMARY KEY, net_worth_ratio DECIMAL(6,2) NOT NULL, source VARCHAR(160) NOT NULL)');
-  await c.query('INSERT IGNORE INTO fin_peer_quarter VALUES ?', [PEERS.map(([end, ratio]) => [end, ratio, 'Peer median: credit unions over $1B in assets (illustrative)'])]);
+  await netWorthPeers(c);
 
   await c.query('CREATE TABLE IF NOT EXISTS fin_one_time (quarter_end DATE NOT NULL, item VARCHAR(80) NOT NULL, line VARCHAR(20) NOT NULL, effect DECIMAL(14,2) NOT NULL, PRIMARY KEY (quarter_end, item))');
   await c.query('INSERT IGNORE INTO fin_one_time VALUES ?', [[
@@ -85,7 +95,7 @@ export async function netWorthDemoData(c: Conn) {
   await c.query('CREATE TABLE IF NOT EXISTS fin_cu_profile (setting VARCHAR(40) PRIMARY KEY, value VARCHAR(40) NOT NULL, source VARCHAR(120) NOT NULL)');
   await c.query("INSERT IGNORE INTO fin_cu_profile VALUES ('low_income_designation', 'No', 'Credit union profile (illustrative)')");
 
-  return `${done.join(', ')}; peers, one-time items, ${feeRows.length} fee lines, ${promo.affectedRows} special certificates`;
+  return `${done.join(', ')}; NCUA peers, one-time items, ${feeRows.length} fee lines, ${promo.affectedRows} special certificates`;
 }
 
 /**

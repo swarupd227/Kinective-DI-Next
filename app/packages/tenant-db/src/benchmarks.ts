@@ -1,7 +1,10 @@
 // The board's yardsticks: this year's plan (budget) for each headline measure, and the peer median the
 // institution compares itself with. Plans are the demo institutions' own; peers are illustrative medians
 // for a credit union over $1B (NCUA Financial Performance Report peer group) and a $1–3B community bank
-// (FDIC peer group), not any real institution's or regulator's published figures.
+// (FDIC peer group), not any real institution's or regulator's published figures. The exception is a credit union's net
+// worth ratio, which DI computes from NCUA's 5300 files.
+import { NCUA_NET_WORTH_PEERS, ncuaPeerSource } from './ncuaPeerSource.ts';
+
 export const BENCHMARK_DDL = [
   `CREATE TABLE fin_benchmark (
      kind VARCHAR(8) NOT NULL,
@@ -161,7 +164,7 @@ export function benchmarks(institutionType: 'credit_union' | 'bank'): Row[] {
     ['peer', 'return_on_assets', 0.71, PEER_CU],
     ['peer', 'net_interest_margin', 3.08, PEER_CU],
     ['peer', 'efficiency_ratio', 75.8, PEER_CU],
-    ['peer', 'net_worth_ratio', 10.9, PEER_CU],
+    ['peer', 'net_worth_ratio', NCUA_NET_WORTH_PEERS.at(-1)![1], ncuaPeerSource()],
     ['peer', 'net_charge_off_ratio', 0.72, PEER_CU],
     ['peer', 'delinquency_ratio_60_plus', 0.96, PEER_CU],
     ['peer', 'loan_to_share_ratio', 83.5, PEER_CU],

@@ -364,7 +364,7 @@ export const EVAL_ITEMS: EvalItem[] = [
   { id: 'GQ-NW-026', set: 'golden', persona: 'executive', q: 'Where can we defer or cut discretionary spending?', agent: 'Net Worth', contains: ['management’s call'], approval: 'none' },
   { id: 'GQ-NW-027', set: 'golden', persona: 'executive', q: 'Set the board’s net worth floor to 9.5%', agent: 'Net Worth', contains: ['board’s net worth floor'], approval: 'medium' },
   { id: 'GQ-NW-028', set: 'golden', persona: 'executive', q: 'Were there any one-time items in our earnings, like securities losses, a legal settlement, merger costs or a special dividend?', agent: 'Net Worth', contains: ['Without one-time items'], approval: 'none' },
-  { id: 'GQ-NW-029', set: 'golden', persona: 'executive', q: 'How do we compare with peers on net worth, and are they seeing the same pattern?', agent: 'Net Worth', contains: ['peer median', 'Peers fell', 'illustrative'], approval: 'none' },
+  { id: 'GQ-NW-029', set: 'golden', persona: 'executive', q: 'How do we compare with peers on net worth, and are they seeing the same pattern?', agent: 'Net Worth', contains: ['peer median', 'peers rose while we fell'], approval: 'none' },
   { id: 'GQ-NW-030', set: 'golden', persona: 'executive', q: 'Is subordinated debt an option for us?', agent: 'Net Worth', contains: ['low-income designated', 'Counsel should confirm'], approval: 'none' },
   // Stuck applications (Scenario 2): why each is stuck, offers that fit policy, and staff actions only.
   { id: 'GQ-STK-001', set: 'golden', persona: 'lender', q: 'Which applications are stuck, and why?', agent: 'Stuck Applications', contains: ['may go to a dealer today', 'Underwriters make the credit decisions'], approval: 'none' },

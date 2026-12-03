@@ -21,7 +21,7 @@
 import mysql from 'mysql2/promise';
 import { netWorthRatio, TIE_LINES, tiedNetWorth } from './capitalTie.ts';
 import { ADMIN_DB_URL, dbSsl } from './db.ts';
-import { borrowingInterest, netWorthDemoData } from './demoNetWorth.ts';
+import { borrowingInterest, netWorthDemoData, netWorthPeers } from './demoNetWorth.ts';
 import { TENANTS } from './generate.ts';
 
 type Conn = mysql.Connection;
@@ -383,6 +383,7 @@ for (const t of TENANTS) {
     if (cu) {
       if (await has(c, 'cr_value')) await once(c, 'capital-ties', () => capitalTies(c));
       if (await has(c, 'cr_value')) await once(c, 'nw-demo-data', () => netWorthDemoData(c));
+      if (await has(c, 'fin_benchmark')) await once(c, 'nw-ncua-peers-2026-06', () => netWorthPeers(c));
       if ((await has(c, 'cr_value')) && (await has(c, 'gl_balance_month'))) await once(c, 'gl-borrowing-interest', () => borrowingInterest(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-recent', () => sofiaRecent(c));

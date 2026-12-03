@@ -30,7 +30,8 @@ export const FROM = {
   ledger: { kind: 'table', label: 'General ledger and its budget', ref: 'table:gl_balance_month' },
   rates: { kind: 'table', label: 'Deposit rate history', ref: 'table:hist_deposit_month' },
   oneTime: { kind: 'table', label: 'One-time items (illustrative)', ref: 'table:fin_one_time' },
-  history: { kind: 'table', label: 'Earlier quarters and peers (illustrative)', ref: 'table:fin_nw_history' },
+  history: { kind: 'table', label: 'Earlier quarters (illustrative)', ref: 'table:fin_nw_history' },
+  peers: { kind: 'table', label: 'Peer median (NCUA 5300)', ref: 'table:fin_peer_quarter' },
   profile: { kind: 'table', label: 'Credit union profile (illustrative)', ref: 'table:fin_cu_profile' },
   feeKinds: { kind: 'table', label: 'Fee income by kind (illustrative)', ref: 'table:fin_fee_detail' },
 } satisfies Record<string, ModuleSpec['sources'][number]>;
