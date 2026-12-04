@@ -2,6 +2,7 @@
 // the next best conversation and "Member declined". Purview is applied here, in SQL, so the same
 // rule holds for classic screens, APIs and agents (BE-RM-001, AI-TRG-020).
 import { CREDIT_PRODUCTS, PAST_DUE_HOLD_DAYS } from './creditHold.ts';
+import { scoreAYearBefore } from './modules2.ts';
 import { createCipheriv, createDecipheriv, createHash } from 'node:crypto';
 import { SCORE_MODELS, type Pool, type ScoreFactor } from '@dinext/tenant-db';
 import { ontology, showProperty } from '@dinext/ontology';
@@ -536,6 +537,10 @@ export class RelationshipService {
       [partyId, partyId],
     ).catch(() => []);
     const creditRows = await q<{ as_of: unknown; score_type: string; score: number; source: string }>('SELECT as_of, score_type, score, source FROM cdm_credit_score_history WHERE party_id = ? ORDER BY as_of DESC LIMIT 12', [partyId]).catch(() => []);
+    // The newest credit pull, and how far it has fallen in a year (the same measure as the score-drop list).
+    const fico = creditRows.filter((c) => c.score_type === 'FICO 8').map((c) => ({ at: String(c.as_of instanceof Date ? c.as_of.toISOString() : c.as_of).slice(0, 10), score: Number(c.score) })).reverse();
+    const latestPull = fico.at(-1);
+    const yearBefore = scoreAYearBefore(fico);
     const [verified] = await q<{ verified_at: unknown; channel: string; result: string; by_name: string }>('SELECT verified_at, channel, result, by_name FROM rm_verification WHERE party_id = ? ORDER BY verified_at DESC LIMIT 1', [partyId]).catch(() => []);
     // ESP phase 1: the person's details, household and loan terms. A build without those tables has none.
     const [detailRow] = await q<{ preferred_name: string | null; language: string; deceased_date: unknown; marketing_opt_out: number; city: string; state: string; zip: string; household: string | null }>(
@@ -601,6 +606,7 @@ export class RelationshipService {
     for (const d of depositLines.filter((a) => a.maturity && a.maturity >= asOf && a.maturity <= addDays(asOf, 30))) alerts.push({ code: 'certificate_maturing', label: `${d.name} …${d.suffix} matures ${longDate(d.maturity!)}`, tone: 'warning' });
     if (closed && closed.n > 0) alerts.push({ code: 'closed_accounts', label: `${closed.n} account${closed.n === 1 ? '' : 's'} closed in the last 90 days`, tone: 'info' });
     for (const l of loanLines.filter((a) => (a.daysPastDue ?? 0) >= 30)) alerts.push({ code: 'delinquent', label: `${l.name} …${l.suffix} is ${l.daysPastDue} days past due`, tone: 'danger' });
+    if (latestPull && yearBefore && yearBefore.score - latestPull.score >= 40 && loanLines.some((l) => l.balance > 0)) alerts.push({ code: 'score_drop', label: `Credit score fell ${yearBefore.score - latestPull.score} points in a year, ${yearBefore.score} to ${latestPull.score}`, tone: 'warning' });
     // ESP phase 7: the newest events the core raised on the person and their accounts, of kinds not shown above.
     const events = await q<{ code: string; color: string; description: string; event_date: unknown }>(
       `SELECT t.code, t.color, x.description, x.event_date FROM (
@@ -672,7 +678,7 @@ export class RelationshipService {
         indirectLoans: Number(flags?.indirect ?? 0),
         closed: Number(flags?.open_accounts ?? 0) === 0,
       },
-      creditScore: score?.credit_score ? { score: score.credit_score, asOf: day10(score.open_date), from: `the ${label(score.loan_category).toLowerCase()} application` } : null,
+      creditScore: latestPull && (!score?.credit_score || latestPull.at >= day10(score.open_date)) ? { score: latestPull.score, asOf: latestPull.at, from: 'the latest credit pull' } : score?.credit_score ? { score: score.credit_score, asOf: day10(score.open_date), from: `the ${label(score.loan_category).toLowerCase()} application` } : null,
       chargeOffs: { count: chargedOff.length, original: chargedOff.reduce((s, x) => s + Number(x.original_amount), 0), items: chargedOff.map((x) => ({ product: label(x.loan_category), chargedOff: day10(x.charge_off_date), original: Number(x.original_amount), amount: x.amount === null ? null : Number(x.amount), recovered: Number(x.recovered ?? 0) })) },
       balanceHistory: months.map((x) => ({ monthEnd: day10(x.month_end), deposits: Number(x.deposit_balance), loans: Number(x.loan_balance) })),
       logins: loginRows.map((r) => ({ at: (r.login_time instanceof Date ? r.login_time.toISOString() : String(r.login_time)).slice(0, 16).replace('T', ' '), kind: r.kind })),
@@ -708,6 +714,9 @@ export class RelationshipService {
    */
   nextBestConversation(p: MemberProfile): Topic[] {
     const topics: Omit<Topic, 'id'>[] = [];
+    // A loan behind comes before anything else, and nothing about digital sign-ups is raised beside it.
+    const late = p.details?.deceased ? undefined : p.loans.filter((l) => (l.daysPastDue ?? 0) >= PAST_DUE_HOLD_DAYS).sort((a, b) => b.daysPastDue! - a.daysPastDue!)[0];
+    if (late) topics.push({ kind: 'open_issue', headline: `${late.name} …${late.suffix} is ${late.daysPastDue} days past due`, reason: 'Start with this; loan and card offers are held back while it is past due' });
     for (const a of p.applications.items.filter((x) => x.status === 'Pending')) {
       topics.push({ kind: 'pending_application', headline: `${a.product} application is pending`, reason: `Applied ${longDate(a.applied)} for ${usd(a.amount)}; status: ${a.detail.toLowerCase()}` });
     }
@@ -722,7 +731,7 @@ export class RelationshipService {
     }
     const gaps = p.digital.filter((d) => !d.enrolled && (d.id === 'estatements' || d.id === 'mobile')).map((d) => d.label);
     if (p.deposits.some((d) => d.name === 'Checking') && p.directDeposit.status !== 'active') gaps.push('direct deposit');
-    if (gaps.length) topics.push({ kind: 'digital_gap', headline: `Not enrolled in ${gaps.join(', ')}`, reason: `Digital use shows ${gaps.join(', ')} not set up` });
+    if (gaps.length && !late) topics.push({ kind: 'digital_gap', headline: `Not enrolled in ${gaps.join(', ')}`, reason: `Digital use shows ${gaps.join(', ')} not set up` });
     return topics.slice(0, 5).map((t, i) => ({ ...t, id: `T${i + 1}` }));
   }
 

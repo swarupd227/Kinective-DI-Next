@@ -579,6 +579,21 @@ export const HELOC_DRAW_SIGNAL = 'HELOC draw period ending';
 
 const STRESS: Record<string, string> = { direct_deposit_stopped: 'direct deposit stopped', balance_drop: 'deposit balances falling', no_recent_login: 'no recent login' };
 
+/**
+ * The score about a year before the latest one, oldest first in: the last on or before that date if it
+ * is no more than a quarter older, otherwise the first after it (a newer application). Never a
+ * years-old application score.
+ */
+export function scoreAYearBefore(list: { at: string; score: number }[]): { at: string; score: number } | null {
+  const last = list.at(-1);
+  if (!last) return null;
+  const back = (from: string, days: number) => new Date(Date.parse(`${from}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+  const yearAgo = back(last.at, 365);
+  const prior = list.filter((x) => x.at <= yearAgo).at(-1);
+  const base = prior && prior.at >= back(yearAgo, 92) ? prior : list.find((x) => x.at > yearAgo);
+  return base && base.at !== last.at ? base : null;
+}
+
 export class CollectionsService {
   constructor(private readonly pool: Pool) {}
 
@@ -601,13 +616,8 @@ export class CollectionsService {
     const drops: { partyId: number; from: number; fromDate: string; to: number; toDate: string; drop: number }[] = [];
     for (const [partyId, list] of byParty) {
       const last = list.at(-1)!;
-      const yearAgo = new Date(Date.parse(`${last.at}T00:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10);
-      // The score about a year ago: the last one on or before that date if it is no more than a quarter
-      // older, otherwise the first one after it (a newer application). Never a years-old application score.
-      const quarterBefore = new Date(Date.parse(`${yearAgo}T00:00:00Z`) - 92 * 86_400_000).toISOString().slice(0, 10);
-      const prior = list.filter((x) => x.at <= yearAgo).at(-1);
-      const base = prior && prior.at >= quarterBefore ? prior : list.find((x) => x.at > yearAgo);
-      if (!base || base.at === last.at) continue;
+      const base = scoreAYearBefore(list);
+      if (!base) continue;
       const drop = base.score - last.score;
       if (drop >= minDrop) drops.push({ partyId, from: base.score, fromDate: base.at, to: last.score, toDate: last.at, drop });
     }

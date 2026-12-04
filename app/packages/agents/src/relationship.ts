@@ -518,6 +518,8 @@ export async function runRelationshipOffline(input: RelationshipInput, deps: { g
 /** Code-written talking points when live AI is off: plain, and only from the topic's own data. */
 function offlinePoint(t: Topic, p: MemberProfile) {
   switch (t.kind) {
+    case 'open_issue':
+      return `Start with the past-due loan: the ${t.headline.charAt(0).toLowerCase()}${t.headline.slice(1)}.`;
     case 'pending_application':
       return `Check in on the ${t.headline.replace(/ application is pending$/, '').toLowerCase()} application and what is still needed.`;
     case 'retention_risk':

@@ -20,7 +20,7 @@ import {
   type ICellRendererParams,
 } from 'ag-grid-community';
 import { usePreferences } from '@dinext/ui';
-import { formatInstant, formatValue, type ColumnType } from '../format.ts';
+import { formatDateCell, formatValue, type ColumnType } from '../format.ts';
 import styles from './DataGrid.module.css';
 import { ROW_INDEX, type RowNav } from './rowNav.ts';
 
@@ -157,7 +157,7 @@ export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', fi
           wrapText: !isNum && rows.length <= WRAP_MAX_ROWS,
           autoHeight: !isNum && rows.length <= WRAP_MAX_ROWS,
           filter: filters ? (isNum ? 'agNumberColumnFilter' : 'agTextColumnFilter') : false,
-          valueFormatter: isNum ? (p) => format(p.value) : type === 'date' ? (p) => formatInstant(p.value) : undefined,
+          valueFormatter: isNum ? (p) => format(p.value) : type === 'date' ? (p) => formatDateCell(p.value) : undefined,
           // The first column names the row, so it opens the record the row stands for.
           ...(nav && c.field === firstShown && nav.links.some(Boolean) ? { cellRenderer: OpenCell, cellRendererParams: { nav } } : {}),
         };

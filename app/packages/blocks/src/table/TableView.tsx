@@ -6,7 +6,7 @@ import type { TableBlock } from '@dinext/block-schemas';
 import { Download } from 'lucide-react';
 import { Button, Menu, TextInput } from '@dinext/ui';
 import { useBlockHost } from '../context.tsx';
-import { formatInstant, formatValue } from '../format.ts';
+import { formatDateCell, formatValue } from '../format.ts';
 import styles from './TableView.module.css';
 import { ROW_INDEX, type RowNav } from './rowNav.ts';
 
@@ -38,7 +38,7 @@ const isPhone = () => canMatch() && window.matchMedia(PHONE).matches;
 const usePhone = () => useSyncExternalStore(watchPhone, isPhone, () => false);
 
 type Column = TableBlock['data']['columns'][number];
-const cell = (c: Column, v: unknown) => (v === null || v === undefined || v === '' ? '—' : NUMERIC.has(c.type ?? 'text') && typeof v === 'number' ? formatValue(v, c.type as never, { decimals: c.type === 'percent' ? 2 : undefined }) : c.type === 'date' ? formatInstant(v) : String(v));
+const cell = (c: Column, v: unknown) => (v === null || v === undefined || v === '' ? '—' : NUMERIC.has(c.type ?? 'text') && typeof v === 'number' ? formatValue(v, c.type as never, { decimals: c.type === 'percent' ? 2 : undefined }) : c.type === 'date' ? formatDateCell(v) : String(v));
 
 type RowAction = NonNullable<TableBlock['data']['rowActions']>[number];
 

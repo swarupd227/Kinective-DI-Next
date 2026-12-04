@@ -4,7 +4,7 @@
 // open here; anything else, such as a task it starts, leaves through the main router.
 import { Component, lazy, Suspense, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, UNSAFE_LocationContext, UNSAFE_RouteContext, useLocation, useNavigate } from 'react-router';
-import { ArrowLeft, ExternalLink, MessageSquarePlus } from 'lucide-react';
+import { ArrowLeft, MessageSquarePlus } from 'lucide-react';
 import { Button, IconButton, Skeleton } from '@dinext/ui';
 import type { AppId, ContextRef } from '@dinext/block-schemas';
 import { RequireApp } from '../session/RequireApp.tsx';
@@ -88,7 +88,6 @@ function Inside({ label, threadId, leave }: { label: string; threadId?: string; 
             Ask about this
           </Button>
         )}
-        <IconButton label="Open as a page" icon={<ExternalLink size={16} aria-hidden />} onClick={() => leave(here)} />
       </div>
       <div className={styles.view}>
         <PaneBoundary route={here}>

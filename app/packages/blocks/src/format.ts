@@ -130,3 +130,9 @@ export function formatRelativeFuture(iso: string, now = Date.now()): string {
   if (min < 60) return `in ${min} min`;
   return `in ${Math.round(min / 60)} h`;
 }
+
+/** A table's date cell: a calendar day reads "Sep 30, 2026"; anything else as formatInstant has it. */
+export function formatDateCell(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatInstant(value);
+  return new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T00:00:00Z`));
+}

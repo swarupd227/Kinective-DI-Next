@@ -19,8 +19,11 @@ const provenance = (runId: string | undefined, operations: string[]) => ({
 
 const freshness = (p: MemberProfile) => ({ kind: 'nightly_build' as const, asOf: `${p.asOf.completedAt.replace(' ', 'T')}${TENANT_UTC_OFFSET}`, buildId: p.asOf.buildId });
 
+/** Whether a loan is behind: the attrition score doesn't read that, so a record says so beside it. */
+const behind = (p: MemberProfile) => p.chargeOffs.count > 0 || p.loans.some((l) => (l.daysPastDue ?? 0) >= 30);
+
 export function scores(p: MemberProfile): MemberScore[] {
-  const out: MemberScore[] = [{ id: 'attrition', label: 'Attrition risk', value: p.attrition.score, scale: 10, band: p.attrition.band, tone: p.attrition.band === 'High' ? 'danger' : p.attrition.band === 'Medium' ? 'warning' : 'success', modelDate: p.attrition.runDate }];
+  const out: MemberScore[] = [{ id: 'attrition', label: behind(p) ? 'Attrition risk, not counting late loans' : 'Attrition risk', value: p.attrition.score, scale: 10, band: p.attrition.band, tone: p.attrition.band === 'High' ? 'danger' : p.attrition.band === 'Medium' ? 'warning' : behind(p) ? 'accent' : 'success', modelDate: p.attrition.runDate }];
   const top = p.opportunities[0];
   if (top) out.push({ id: 'next_best', label: 'Next best product', value: top.likelihood, scale: 10, band: top.product, tone: 'accent', modelDate: p.attrition.runDate });
   return out;
@@ -41,6 +44,7 @@ function header(p: MemberProfile) {
       // Whoever opens the record should know first: no sales conversation with an estate, and no promotion to someone who opted out.
       ...(p.details?.deceased ? [{ label: 'Deceased', tone: 'danger' as const }] : []),
       ...(p.details?.marketingOptOut ? [{ label: 'No marketing', tone: 'warning' as const }] : []),
+      ...(p.loans.some((l) => (l.daysPastDue ?? 0) >= 30) ? [{ label: 'Loan past due', tone: 'danger' as const }] : []),
     ],
   };
 }
@@ -129,7 +133,8 @@ function topicLine(t: Topic, p: MemberProfile) {
 
 /** What matters about this person today: the most serious alert, then what to raise first. */
 export function memberTake(p: MemberProfile, topics: Topic[]): DiTake {
-  const [first] = topics;
+  // A past-due loan is already the alert that leads the sentence.
+  const first = topics.find((t) => t.kind !== 'open_issue');
   const alert = p.alerts.find((a) => a.tone === 'danger') ?? p.alerts.find((a) => a.tone === 'warning');
   const parts = [...(alert && !(alert.code === 'attrition_high' && first?.kind === 'retention_risk') ? [alert.label] : []), ...(first ? [topicLine(first, p)] : [])];
   if (!parts.length) return { headline: `Nothing needs attention for ${p.firstName} today.` };
@@ -217,7 +222,7 @@ export function member360(p: MemberProfile, runId?: string, take?: DiTake): Memb
             { label: 'Loans', value: p.totals.loans, unit: 'currency' },
             { label: 'Products', value: p.totals.products, unit: 'count' },
             { label: 'Interactions', value: p.interactions.total, unit: 'count', detail: 'Last 12 months' },
-            ...(p.profit ? [{ label: `Profit, ${p.profit.months} months`, value: p.profit.total, unit: 'currency' as const, detail: `Before overhead: loans ${signedUsd(p.profit.loans)}, deposits ${signedUsd(p.profit.deposits)}` }] : []),
+            ...(p.profit ? [{ label: `Profit, ${p.profit.months} months`, value: p.profit.total, unit: 'currency' as const, detail: `Before overhead: loans ${signedUsd(p.profit.loans)}${p.loans.some((l) => (l.daysPastDue ?? 0) >= 90) ? ' (counts interest a late loan may not be paying)' : ''}, deposits ${signedUsd(p.profit.deposits)}` }] : []),
           ],
           scores: scores(p),
           facts: [
