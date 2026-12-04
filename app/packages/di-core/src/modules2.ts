@@ -925,7 +925,7 @@ export class CampaignService {
       [campaignId, ...(ctx.purviewBranches ? [ctx.purviewBranches.length ? ctx.purviewBranches : ['']] : [])],
     );
     const d10 = (v: unknown) => String(v instanceof Date ? v.toISOString() : v).slice(0, 10);
-    return list.map((r) => ({ name: `${r.first_name} ${r.last_name}`, last4: memberNumber(r.party_id).slice(-4), branch: r.branch, product: r.product, account: `${r.account_kind === 'loan' ? 'Loan' : 'Account'} …${String(r.account_id % 10_000).padStart(4, '0')}`, opened: d10(r.opened), amount: Math.round(Number(r.amount)) }));
+    return list.map((r) => ({ partyId: Number(r.party_id), name: `${r.first_name} ${r.last_name}`, last4: memberNumber(r.party_id).slice(-4), branch: r.branch, product: r.product, account: `${r.account_kind === 'loan' ? 'Loan' : 'Account'} …${String(r.account_id % 10_000).padStart(4, '0')}`, opened: d10(r.opened), amount: Math.round(Number(r.amount)) }));
   }
 
   /**
@@ -1091,7 +1091,7 @@ export class SegService {
          FROM cdm_party_profile f JOIN cdm_party p ON p.party_id = f.party_id WHERE LOWER(f.employer) = ? ORDER BY deposits DESC`,
       [company.toLowerCase()],
     ).catch(() => []);
-    return { count: people.length, deposits: people.reduce((s, x) => s + Number(x.deposits), 0), loans: people.reduce((s, x) => s + Number(x.loans), 0), people: people.slice(0, 25).map((x) => ({ name: `${x.first_name} ${x.last_name}`, last4: memberNumber(x.party_id).slice(-4), occupation: x.occupation ?? '—', deposits: Math.round(Number(x.deposits)), loans: Math.round(Number(x.loans)) })) };
+    return { partyIds: people.slice(0, 25).map((x) => Number(x.party_id)), count: people.length, deposits: people.reduce((s, x) => s + Number(x.deposits), 0), loans: people.reduce((s, x) => s + Number(x.loans), 0), people: people.slice(0, 25).map((x) => ({ name: `${x.first_name} ${x.last_name}`, last4: memberNumber(x.party_id).slice(-4), occupation: x.occupation ?? '—', deposits: Math.round(Number(x.deposits)), loans: Math.round(Number(x.loans)) })) };
   }
 
   /** Adds a company at the first stage, with its contact, once per approval. */

@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { type ReferralService, CALL_REPORT_EDITION, CR_ADJUST_REASONS, CR_RESOLUTIONS, type CrAdjustReason, type CrResolution, CAPABILITIES, CLASSES, CoreError, SEG_STAGES, USER_CLASSES, type CallReportLine, type CallReportService, stampUtc, csvCells, type FileStore, type ApiService, type CampaignService, type EngagementService, type GeographyService, type CollectionsService, type WatchedLoan, type OperationsService, type SegService } from '@dinext/di-core';
 import { money } from './pipelineAgent.ts';
-import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { aboutPeople, askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import type { Block } from '@dinext/block-schemas';
 import { newBlockId } from './answer.ts';
 
@@ -818,7 +818,7 @@ export function collectionsModule(col: CollectionsService): ModuleSpec {
           const owed = x.items.reduce((s, i) => s + i.loans, 0);
           return {
             text: `**${(x.total ?? x.items.length).toLocaleString('en-US')} borrowers** saw their credit score fall ${a.min_drop ?? 40} points or more in a year${x.items.length < (x.total ?? 0) ? ` (the ${x.items.length} largest drops are below)` : ''}, owing **${money(owed)}** between them. The steepest: ${x.items[0]!.name}, ${x.items[0]!.from} to ${x.items[0]!.to}. A falling score is an early sign; it isn’t a reason for adverse action on its own.`,
-            blocks: [moduleTable(spec, 'Credit score drops', ctx.runId, 'collections.score_drops', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'from', headerName: 'Score then', type: 'count' }, { field: 'fromDate', headerName: 'Then', type: 'date' }, { field: 'to', headerName: 'Score now', type: 'count' }, { field: 'toDate', headerName: 'Now', type: 'date' }, { field: 'drop', headerName: 'Drop', type: 'count' }, { field: 'loans', headerName: 'Owes', type: 'currency' }], x.items.map((i) => ({ name: i.name, branch: i.branch, from: i.from, fromDate: i.fromDate, to: i.to, toDate: i.toDate, drop: i.drop, loans: i.loans })))],
+            blocks: [aboutPeople(moduleTable(spec, 'Credit score drops', ctx.runId, 'collections.score_drops', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'from', headerName: 'Score then', type: 'count' }, { field: 'fromDate', headerName: 'Then', type: 'date' }, { field: 'to', headerName: 'Score now', type: 'count' }, { field: 'toDate', headerName: 'Now', type: 'date' }, { field: 'drop', headerName: 'Drop', type: 'count' }, { field: 'loans', headerName: 'Owes', type: 'currency' }], x.items.map((i) => ({ name: i.name, branch: i.branch, from: i.from, fromDate: i.fromDate, to: i.to, toDate: i.toDate, drop: i.drop, loans: i.loans }))), x.items.map((i) => i.partyId))],
             suggestions: ['Show the early-warning list', 'Queue outreach tasks'],
           };
         },
@@ -844,7 +844,7 @@ export function collectionsModule(col: CollectionsService): ModuleSpec {
             args.focus === 'heloc_draw'
               ? drawLine
               : `**${w.count} ${w.count === 1 ? 'loan' : 'loans'}**, ${money(w.dollars)}, are current but showing stress. The main signals are ${w.signals.slice(0, 3).map((s) => `${s.label} (${s.count})`).join(', ')}.${drawLine ? ` ${drawLine}` : ''}`;
-          return { text, blocks: [moduleTable(spec, args.focus === 'heloc_draw' ? 'HELOCs reaching the end of their draw' : 'Early-warning list', ctx.runId, 'collections.watchlist.get', [{ field: 'member', headerName: 'Member', type: 'text' }, { field: 'loan', headerName: 'Loan', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'signals', headerName: 'Signals', type: 'text' }, { field: 'action', headerName: 'Suggested', type: 'text' }], items.slice(0, 25).map((l) => ({ member: `${l.name} (…${l.last4})`, loan: l.category, balance: l.balance, signals: signalText(l), action: l.queued ? 'Outreach queued' : l.draw ? 'Call before the draw ends' : 'Outreach call' })))], suggestions: items.some((l) => !l.queued) ? ['Queue outreach tasks for the early-warning list'] : [] };
+          return { text, blocks: [aboutPeople(moduleTable(spec, args.focus === 'heloc_draw' ? 'HELOCs reaching the end of their draw' : 'Early-warning list', ctx.runId, 'collections.watchlist.get', [{ field: 'member', headerName: 'Member', type: 'text' }, { field: 'loan', headerName: 'Loan', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'signals', headerName: 'Signals', type: 'text' }, { field: 'action', headerName: 'Suggested', type: 'text' }], items.slice(0, 25).map((l) => ({ member: `${l.name} (…${l.last4})`, loan: l.category, balance: l.balance, signals: signalText(l), action: l.queued ? 'Outreach queued' : l.draw ? 'Call before the draw ends' : 'Outreach call' }))), items.slice(0, 25).map((l) => l.partyId))], suggestions: items.some((l) => !l.queued) ? ['Queue outreach tasks for the early-warning list'] : [] };
         },
       },
       {
@@ -1081,7 +1081,7 @@ export function campaignModule(cmp: CampaignService, api: ApiService | null = nu
           const dollars = list.reduce((s, x) => s + x.amount, 0);
           return {
             text: `**${list.length} accounts** are credited to **${c.name}** (${c.channel.toLowerCase()}, ${c.product}), **${money(dollars)}** in all.`,
-            blocks: [moduleTable(spec, `${c.name}: accounts credited`, ctx.runId, 'campaign.accounts', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'product', headerName: 'Product', type: 'text' }, { field: 'account', headerName: 'Account', type: 'text' }, { field: 'opened', headerName: 'Opened', type: 'date' }, { field: 'amount', headerName: 'Amount', type: 'currency' }], list.slice(0, 500))],
+            blocks: [aboutPeople(moduleTable(spec, `${c.name}: accounts credited`, ctx.runId, 'campaign.accounts', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'product', headerName: 'Product', type: 'text' }, { field: 'account', headerName: 'Account', type: 'text' }, { field: 'opened', headerName: 'Opened', type: 'date' }, { field: 'amount', headerName: 'Amount', type: 'currency' }], list.slice(0, 500).map(({ partyId: _, ...x }) => x)), list.slice(0, 500).map((x) => x.partyId))],
             suggestions: [`Show ${c.name} results by age`, `Show ${c.name} results by branch`],
           };
         },
@@ -1545,7 +1545,7 @@ export function segModule(seg: SegService, today: () => string, brm: GeographySe
           if (!r.count) return { text: `No members have said they work at ${name}.` };
           return {
             text: `**${r.count} members** say they work at **${name}**, with **${money(r.deposits)}** in deposits and **${money(r.loans)}** in loans.`,
-            blocks: [moduleTable(spec, `Members at ${name}`, ctx.runId, 'seg.relationships', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'occupation', headerName: 'Occupation', type: 'text' }, { field: 'deposits', headerName: 'Deposits', type: 'currency' }, { field: 'loans', headerName: 'Loans', type: 'currency' }], r.people)],
+            blocks: [aboutPeople(moduleTable(spec, `Members at ${name}`, ctx.runId, 'seg.relationships', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'occupation', headerName: 'Occupation', type: 'text' }, { field: 'deposits', headerName: 'Deposits', type: 'currency' }, { field: 'loans', headerName: 'Loans', type: 'currency' }], r.people), r.partyIds)],
           };
         },
       },

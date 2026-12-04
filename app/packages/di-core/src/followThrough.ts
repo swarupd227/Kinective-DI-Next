@@ -9,6 +9,7 @@ const day = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v ?? '
 
 /** A called member's certificate, and what became of it. */
 export interface Renewal {
+  partyId: number;
   name: string;
   called: string;
   matures: string;
@@ -32,7 +33,7 @@ export class FollowThroughService {
   async collections(queuedBy?: string) {
     const found = await rows<Record<string, unknown>>(
       this.pool,
-      `SELECT o.loan_id, o.queued_by, a.decided_at, l.days_delinquent, l.balance, l.close_date, l.charge_off_date, p.first_name, p.last_name
+      `SELECT o.loan_id, o.queued_by, a.decided_at, l.party_id, l.days_delinquent, l.balance, l.close_date, l.charge_off_date, p.first_name, p.last_name
          FROM col_outreach o JOIN cdm_loan l ON l.loan_id = o.loan_id JOIN cdm_party p ON p.party_id = l.party_id
          LEFT JOIN ai_approvals a ON a.approval_id = o.approval_id
         WHERE (? IS NULL OR o.queued_by = ?) ORDER BY l.balance DESC`,
@@ -44,7 +45,7 @@ export class FollowThroughService {
     const items = found.map((r) => {
       const days = Number(r.days_delinquent);
       const state = r.charge_off_date ? 'Charged off' : r.close_date ? 'Paid off' : days < CURED_UNDER_DAYS ? 'Cured' : 'Still past due';
-      return { loanId: Number(r.loan_id), name: `${r.first_name} ${r.last_name}`, balance: Math.round(Number(r.balance)), days, state };
+      return { loanId: Number(r.loan_id), partyId: Number(r.party_id), name: `${r.first_name} ${r.last_name}`, balance: Math.round(Number(r.balance)), days, state };
     });
     const count = (s: string) => items.filter((i) => i.state === s).length;
     // A build that finished after the loans were sent is the first that can show a change.
@@ -82,10 +83,10 @@ export class FollowThroughService {
       // A closed certificate reads as zero, so one that left is worth what the call recorded.
       const noted = /\$([\d,]+(?:\.\d+)?) certificate/.exec(c.notes ?? '')?.[1];
       const amount = Math.round(Number(due.balance) || Number(noted?.replace(/,/g, '') ?? 0));
-      if (matures > b.asOf) return [{ name: `${c.first_name} ${c.last_name}`, called, matures, amount, state: 'Not matured yet' }];
+      if (matures > b.asOf) return [{ partyId: Number(c.party_id), name: `${c.first_name} ${c.last_name}`, called, matures, amount, state: 'Not matured yet' }];
       // Still open past its maturity: it rolled over. Closed, but another opened around then: moved, still kept.
       const renewed = !due.close_date || mine.some((x) => x !== due && !x.close_date && day(x.open_date) >= plusDays(matures, -7));
-      return [{ name: `${c.first_name} ${c.last_name}`, called, matures, amount, state: renewed ? 'Renewed' : 'Left' }];
+      return [{ partyId: Number(c.party_id), name: `${c.first_name} ${c.last_name}`, called, matures, amount, state: renewed ? 'Renewed' : 'Left' }];
     });
     if (!items.length) return null;
     // Results first, those who left ahead of those who stayed, then what is still to come, soonest first.

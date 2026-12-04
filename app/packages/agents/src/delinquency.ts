@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { Block, ChartBlock } from '@dinext/block-schemas';
 import { CoreError, DQ_BUCKETS, type CollectionsService, type DelinquencyService, type OperationsService } from '@dinext/di-core';
-import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { aboutPeople, askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import type { MemberLink } from './records.ts';
 import { newBlockId } from './answer.ts';
 
@@ -412,7 +412,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
               risk: 'medium',
               records: open.length,
               apply: { loanIds: open.map((l) => l.loanId), branches: [...new Set(open.map((l) => l.branch))], total, what },
-              blocks: open.length > 7 ? [moduleTable(spec, `Going to the collections team`, ctx.runId, 'dq.assign', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }], open.map((l) => ({ name: l.name, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days })))] : [],
+              blocks: open.length > 7 ? [aboutPeople(moduleTable(spec, `Going to the collections team`, ctx.runId, 'dq.assign', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due', type: 'number' }], open.map((l) => ({ name: l.name, category: l.category, branch: l.branch, balance: Math.round(l.balance), days: l.days }))), open.map((l) => l.partyId))] : [],
             },
           };
         },
@@ -445,7 +445,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             text: `From ${label}, **${c.total.count} loans** were charged off for **${m(c.total.chargedOff)}**, and **${m(c.total.recovered)}** came back on loans charged off earlier: net **${m(c.total.net)}**, ${c.total.chargedOff ? p1((c.total.recovered / c.total.chargedOff) * 100) : '0%'} recovered.${!a.category && top ? ` ${top.category} loans are the largest net loss, ${m(top.net)} from ${top.count} loans.` : ''}${ties}${since}`,
             blocks: [
               moduleTable(spec, `Charge-offs and recoveries, ${label}`, ctx.runId, 'dq.chargeoffs.category', [{ field: 'category', headerName: 'Category', type: 'text' }, { field: 'count', headerName: 'Loans charged off', type: 'number' }, { field: 'chargedOff', headerName: 'Charged off', type: 'currency' }, { field: 'recovered', headerName: 'Recovered', type: 'currency' }, { field: 'net', headerName: 'Net', type: 'currency' }], [...c.byCategory, { category: 'Total', ...c.total }].map((x) => ({ category: x.category, count: x.count, chargedOff: Math.round(x.chargedOff), recovered: Math.round(x.recovered), net: Math.round(x.net) }))),
-              moduleTable(spec, 'Largest charge-offs', ctx.runId, 'dq.chargeoffs.loans', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'member', headerName: 'Member', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'date', headerName: 'Charged off', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'recovered', headerName: 'Recovered so far', type: 'currency' }, { field: 'channel', headerName: 'Channel', type: 'text' }], c.largest.map((l) => ({ name: l.name, member: `…${l.last4}`, category: l.category, branch: l.branch, date: l.date, amount: Math.round(l.amount), recovered: Math.round(l.recovered), channel: l.channel }))),
+              aboutPeople(moduleTable(spec, 'Largest charge-offs', ctx.runId, 'dq.chargeoffs.loans', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'member', headerName: 'Member', type: 'text' }, { field: 'category', headerName: 'Category', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'date', headerName: 'Charged off', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'recovered', headerName: 'Recovered so far', type: 'currency' }, { field: 'channel', headerName: 'Channel', type: 'text' }], c.largest.map((l) => ({ name: l.name, member: `…${l.last4}`, category: l.category, branch: l.branch, date: l.date, amount: Math.round(l.amount), recovered: Math.round(l.recovered), channel: l.channel }))), c.largest.map((l) => l.partyId)),
             ],
             suggestions: ['What’s our net charge-off ratio?', 'Show the largest delinquent loans'],
           };

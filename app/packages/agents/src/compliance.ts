@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { CoreError, findPerson, ISSUE_REGULATORS, ISSUE_ROOT_CAUSES, type BalanceHistoryService, type GeographyService, type InsiderService, type IssueService } from '@dinext/di-core';
 import type { Pool } from '@dinext/tenant-db';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { aboutPeople, moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const need = (ctx: ModuleContext) => {
   if (!ctx.modules.includes('compliance')) throw new CoreError('NO_ACCESS', 'Compliance issues aren’t part of your DI access.');
@@ -183,7 +183,7 @@ export function complianceModule(issues: IssueService, pool: Pool, insiders?: In
           const by = f.bySource.map((s) => `${s.count} ${s.source}`).join(', ');
           return {
             text: `**${f.count} ${f.count === 1 ? 'issue' : 'issues'}${at}**: ${by}. The oldest has been open **${f.oldestDays} days**.`,
-            blocks: [moduleTable(spec, 'Issues', ctx.runId, 'cpm.issue.list', [{ field: 'id', headerName: 'Issue', type: 'text' }, { field: 'member', headerName: 'Member', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }, { field: 'opened', headerName: 'Opened', type: 'date' }, { field: 'age', headerName: 'Age', type: 'days' }, { field: 'owner', headerName: 'Owner', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }], f.items.slice(0, 25).map((i) => ({ id: `#${i.issueId}`, member: `${i.member} (…${i.last4})`, source: i.source, opened: i.opened, age: i.ageDays, owner: i.owner ?? 'Unassigned', status: i.overdue ? `${i.status}, past due` : i.status })), f.asOf)],
+            blocks: [aboutPeople(moduleTable(spec, 'Issues', ctx.runId, 'cpm.issue.list', [{ field: 'id', headerName: 'Issue', type: 'text' }, { field: 'member', headerName: 'Member', type: 'text' }, { field: 'source', headerName: 'Source', type: 'text' }, { field: 'opened', headerName: 'Opened', type: 'date' }, { field: 'age', headerName: 'Age', type: 'days' }, { field: 'owner', headerName: 'Owner', type: 'text' }, { field: 'status', headerName: 'Status', type: 'text' }], f.items.slice(0, 25).map((i) => ({ id: `#${i.issueId}`, member: `${i.member} (…${i.last4})`, source: i.source, opened: i.opened, age: i.ageDays, owner: i.owner ?? 'Unassigned', status: i.overdue ? `${i.status}, past due` : i.status })), f.asOf), f.items.slice(0, 25).map((i) => i.partyId))],
             suggestions: f.items.slice(0, 1).map((i) => `Summarize case ${i.issueId}`),
           };
         },

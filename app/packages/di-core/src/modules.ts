@@ -32,6 +32,7 @@ export const ISSUE_REGULATORS = ['OCC', 'CFPB', 'FDIC', 'NCUA'];
 const ISSUE_SLA = { regulatory: { respond: 5, resolve: 15 }, customer: { respond: 5, resolve: 30 } };
 
 export interface Issue {
+  partyId: number;
   issueId: number;
   member: string;
   last4: string;
@@ -73,7 +74,7 @@ export class IssueService {
   private toIssue(r: Record<string, unknown>, asOf: string): Issue {
     const closed = r.closed ? day(r.closed) : null;
     const resolveBy = day(r.resolve_by);
-    return { issueId: r.issue_id as number, member: `${String(r.first_name)} ${String(r.last_name)}`, last4: memberNumber(r.party_id as number).slice(-4), kind: r.kind as Issue['kind'], source: r.source as string, category: r.category as string, summary: r.summary as string, status: r.status as string, owner: (r.owner_name as string | null) ?? null, branch: r.branch as string, opened: day(r.opened), ageDays: between(day(r.opened), closed ?? asOf), resolveBy, overdue: !closed && resolveBy < asOf, closed };
+    return { partyId: r.party_id as number, issueId: r.issue_id as number, member: `${String(r.first_name)} ${String(r.last_name)}`, last4: memberNumber(r.party_id as number).slice(-4), kind: r.kind as Issue['kind'], source: r.source as string, category: r.category as string, summary: r.summary as string, status: r.status as string, owner: (r.owner_name as string | null) ?? null, branch: r.branch as string, opened: day(r.opened), ageDays: between(day(r.opened), closed ?? asOf), resolveBy, overdue: !closed && resolveBy < asOf, closed };
   }
 
   async list(f: IssueFilter, ctx: CoreContext) {
@@ -191,6 +192,7 @@ export function checklistFrom(note: string | null | undefined): OnbChecklist | n
 }
 
 export interface TouchPoint {
+  partyId: number;
   taskId: number;
   member: string;
   last4: string;
@@ -213,7 +215,7 @@ export class OnboardingService {
     const due = day(r.due);
     const late = between(due, asOf);
     const done = r.status === 'Done';
-    return { taskId: r.task_id as number, member: `${String(r.first_name)} ${String(r.last_name)}`, last4: memberNumber(r.party_id as number).slice(-4), touch: r.touch as string, due, daysLate: done ? 0 : Math.max(0, late), state: done ? 'Done' : late >= MISSED_AFTER ? 'Missed' : late > 0 ? 'Late' : late === 0 ? 'Due today' : 'Upcoming', assignee: (r.assignee as string | null) ?? null, assigneeId: (r.assignee_employee_id as number | null) ?? null, branch: r.branch as string, directDeposit: r.direct_deposit_status === 'active' };
+    return { partyId: r.party_id as number, taskId: r.task_id as number, member: `${String(r.first_name)} ${String(r.last_name)}`, last4: memberNumber(r.party_id as number).slice(-4), touch: r.touch as string, due, daysLate: done ? 0 : Math.max(0, late), state: done ? 'Done' : late >= MISSED_AFTER ? 'Missed' : late > 0 ? 'Late' : late === 0 ? 'Due today' : 'Upcoming', assignee: (r.assignee as string | null) ?? null, assigneeId: (r.assignee_employee_id as number | null) ?? null, branch: r.branch as string, directDeposit: r.direct_deposit_status === 'active' };
   }
 
   /** Open touch points, the longest overdue first. "Mine" is one person's; otherwise the purview's. */
@@ -340,7 +342,7 @@ export class OnboardingService {
       [...(days ? [asOf, days] : []), ...scope.params],
     ).catch(() => [[]]);
     const d = (v: unknown) => String(v instanceof Date ? v.toISOString() : v).slice(0, 10);
-    const list = (rows as Record<string, unknown>[]).map((r) => ({ member: `${String(r.first_name)} ${String(r.last_name)}`, last4: memberNumber(r.party_id as number).slice(-4), branch: r.branch as string, step: r.step as string, mailed: d(r.sent_on), returned: r.returned_on ? d(r.returned_on) : null }));
+    const list = (rows as Record<string, unknown>[]).map((r) => ({ partyId: r.party_id as number, member: `${String(r.first_name)} ${String(r.last_name)}`, last4: memberNumber(r.party_id as number).slice(-4), branch: r.branch as string, step: r.step as string, mailed: d(r.sent_on), returned: r.returned_on ? d(r.returned_on) : null }));
     const returned = list.filter((l) => l.returned);
     const branches = [...new Set(list.map((l) => l.branch))].sort().map((branch) => {
       const mine = list.filter((l) => l.branch === branch);

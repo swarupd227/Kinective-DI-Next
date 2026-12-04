@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { CoreError, checklistFrom, type FileStore, type OnbChecklist, type OnboardingDeskService, type OnboardingService, type TouchPoint } from '@dinext/di-core';
 import { onboardingDeskPlan, onboardingDeskTools } from './onboardingDesk.ts';
-import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { aboutPeople, askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const need = (ctx: ModuleContext) => {
   if (!ctx.modules.includes('onboarding')) throw new CoreError('NO_ACCESS', 'Onboarding isn’t part of your DI access.');
@@ -24,7 +24,7 @@ const nameOf = (text: string) => /\b(?:mark|complete|finish|snooze|reassign|move
 
 export function onboardingModule(onboarding: OnboardingService, desk?: OnboardingDeskService, files?: FileStore | null): ModuleSpec {
   const list = (ctx: ModuleContext, title: string, items: TouchPoint[], asOf: string) =>
-    moduleTable(spec, title, ctx.runId, 'onboarding.task.list', [{ field: 'member', headerName: 'Member', type: 'text' }, { field: 'touch', headerName: 'Touch point', type: 'text' }, { field: 'due', headerName: 'Due', type: 'date' }, { field: 'state', headerName: 'State', type: 'text' }, { field: 'assignee', headerName: 'With', type: 'text' }, { field: 'point', headerName: 'Talking point', type: 'text' }], items.slice(0, 25).map((t) => ({ member: `${t.member} (…${t.last4})`, touch: t.touch, due: t.due, state: t.state, assignee: t.assignee ?? 'Branch queue', point: talkingPoint(t) })), asOf);
+    aboutPeople(moduleTable(spec, title, ctx.runId, 'onboarding.task.list', [{ field: 'member', headerName: 'Member', type: 'text' }, { field: 'touch', headerName: 'Touch point', type: 'text' }, { field: 'due', headerName: 'Due', type: 'date' }, { field: 'state', headerName: 'State', type: 'text' }, { field: 'assignee', headerName: 'With', type: 'text' }, { field: 'point', headerName: 'Talking point', type: 'text' }], items.slice(0, 25).map((t) => ({ member: `${t.member} (…${t.last4})`, touch: t.touch, due: t.due, state: t.state, assignee: t.assignee ?? 'Branch queue', point: talkingPoint(t) })), asOf), items.slice(0, 25).map((t) => t.partyId));
   const reach = (ctx: ModuleContext) => (ctx.leads || ctx.employeeId === undefined ? undefined : ctx.employeeId);
 
   const spec: ModuleSpec = {
@@ -108,7 +108,7 @@ export function onboardingModule(onboarding: OnboardingService, desk?: Onboardin
             ].filter(Boolean).join(' '),
             blocks: [
               moduleTable(spec, 'Letters mailed and returned, by branch', ctx.runId, 'onboarding.letters', [{ field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'mailed', headerName: 'Mailed', type: 'count' }, { field: 'returned', headerName: 'Returned', type: 'count' }, { field: 'pct', headerName: 'Returned share', type: 'text' }], l.branches.map((b) => ({ branch: b.branch, mailed: b.mailed, returned: b.returned, pct: `${b.returnedPct}%` }))),
-              ...(l.returned.length ? [moduleTable(spec, 'Returned undeliverable', ctx.runId, 'onboarding.letters', [{ field: 'member', headerName: 'Member', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'step', headerName: 'Letter', type: 'text' }, { field: 'mailed', headerName: 'Mailed', type: 'text' }, { field: 'returned', headerName: 'Returned', type: 'text' }], l.returned.slice(0, 30).map((r) => ({ member: `${r.member} (…${r.last4})`, branch: r.branch, step: r.step, mailed: r.mailed, returned: r.returned! })))] : []),
+              ...(l.returned.length ? [aboutPeople(moduleTable(spec, 'Returned undeliverable', ctx.runId, 'onboarding.letters', [{ field: 'member', headerName: 'Member', type: 'text' }, { field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'step', headerName: 'Letter', type: 'text' }, { field: 'mailed', headerName: 'Mailed', type: 'text' }, { field: 'returned', headerName: 'Returned', type: 'text' }], l.returned.slice(0, 30).map((r) => ({ member: `${r.member} (…${r.last4})`, branch: r.branch, step: r.step, mailed: r.mailed, returned: r.returned! }))), l.returned.slice(0, 30).map((r) => r.partyId))] : []),
             ],
             sources: [{ kind: 'table', label: 'Onboarding messages', ref: 'table:onb_message' }],
           };

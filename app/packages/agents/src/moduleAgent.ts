@@ -164,6 +164,28 @@ export const withRowActions = (block: Block, actions: (RowAction | undefined)[])
   return { ...block, data: { ...block.data, rowActions: actions.map((a) => a ?? {}) } };
 };
 
+/**
+ * Drill-down for a row that is a person: whoever builds the table says who each row is, and the gateway
+ * opens that member's record for those allowed to see it. Held beside the rows, so no id reaches the screen.
+ */
+const PEOPLE = new WeakMap<object, (number | undefined)[]>();
+export const aboutPeople = (block: Block, partyIds: (number | undefined)[]): Block => {
+  if (block.type === 'table' && block.data.rows) PEOPLE.set(block.data.rows, partyIds);
+  return block;
+};
+
+/** Adds each person's record to their row; a row that already opens something keeps it. */
+export const linkPeople = (block: Block, modules: string[], memberLink: ((partyId: number) => string) | null): Block => {
+  if (block.type !== 'table' || !block.data.rows || !memberLink || !modules.includes('records-members')) return block;
+  const ids = PEOPLE.get(block.data.rows);
+  if (!ids) return block;
+  return withRowActions(block, block.data.rows.map((_, i) => {
+    const had = block.data.rowActions?.[i];
+    const id = ids[i];
+    return had?.link || id === undefined ? had : { ...had, link: memberLink(id) };
+  }));
+};
+
 /** What can be done with a whole table at once (F2): each a request to DI, which prepares one approval. */
 export const withTableActions = (block: Block, actions: { label: string; ask: string }[]): Block => {
   if (block.type !== 'table' || !actions.length) return block;
@@ -178,6 +200,8 @@ export class ModuleGateway {
   constructor(
     private readonly approvals: ApprovalStore,
     readonly specs: ModuleSpec[],
+    /** A member's record, for the rows that are people. */
+    private readonly memberLink: ((partyId: number) => string) | null = null,
   ) {}
 
   /** The module this request belongs to, among those the person may use. */
@@ -208,13 +232,14 @@ export class ModuleGateway {
     if (!parsed.success) return { ok: false, code: 'INVALID_INPUT', message: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') };
     try {
       const out = await tool.run(parsed.data as never, ctx);
-      if (!('change' in out)) return { ok: true, content: { shown: out.text }, view: out };
+      const linked = (blocks: Block[]) => blocks.map((b) => linkPeople(b, ctx.modules, this.memberLink));
+      if (!('change' in out)) return { ok: true, content: { shown: out.text }, view: out.blocks ? { ...out, blocks: linked(out.blocks) } : out };
       const operation = `${spec.prefix}.${name}`;
       const { blocks, ...change } = out.change;
       const payload = { ...change, tool: name };
       const approval = await this.approvals.request({ operation, payload, riskTier: out.change.risk, requestedBy: ctx.user.id, runId: ctx.runId, threadId: ctx.threadId, ...(out.change.secondApprover ? { ttlMs: SECOND_APPROVER_TTL_MS } : {}) });
       const superseded = await this.approvals.supersede(ctx.threadId, approval.approvalId);
-      return { ok: true, content: { status: 'approval_required', note: 'Nothing has changed. The user approves on screen.' }, draft: { approval, payload, superseded, blocks } };
+      return { ok: true, content: { status: 'approval_required', note: 'Nothing has changed. The user approves on screen.' }, draft: { approval, payload, superseded, blocks: blocks && linked(blocks) } };
     } catch (e) {
       if (e instanceof CoreError) return { ok: false, code: e.code, message: e.message };
       throw e;

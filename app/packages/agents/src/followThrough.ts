@@ -3,7 +3,7 @@
 // it says so rather than reporting a result.
 import { z } from 'zod';
 import { CoreError, CURED_UNDER_DAYS, type FollowThroughService } from '@dinext/di-core';
-import { moduleTable, type ModuleContext, type ModuleSpec, type ModuleWork } from './moduleAgent.ts';
+import { aboutPeople, moduleTable, type ModuleContext, type ModuleSpec, type ModuleWork } from './moduleAgent.ts';
 
 export const COLLECTIONS_RESULT = /\b(?:did|has|have) (?:the )?collections? (?:work|worked|help|helped)\b|\bhow (?:are|is) (?:the )?loans? (?:we|I) sent to collections\b|\bloans? (?:we|I) sent to collections\b|\bcollections? results?\b|\bdid (?:it|that|they) cure\b/i;
 export const RENEWAL_RESULT = /\b(?:did|have|has) (?:the )?retention calls? (?:work|worked|help|helped)\b|\bhow many (?:certificates|CDs) renewed\b|\brenewals? (?:after|from) (?:the )?(?:retention )?calls?\b|\bretention (?:call )?results?\b/i;
@@ -43,7 +43,7 @@ export function followThroughModule(svc: FollowThroughService): ModuleSpec {
           need(ctx);
           const c = await svc.collections();
           if (!c) return { text: 'No loans have been sent to the collections team from DI yet. From the Delinquency page, “Assign the worst segment’s loans” sends them, and DI reports here what happened after each build.' };
-          const table = moduleTable(spec, 'Loans sent to collections, now', ctx.runId, 'ft.collections', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due now', type: 'number' }, { field: 'state', headerName: 'Now', type: 'text' }], c.items.slice(0, 50).map((i) => ({ name: i.name, balance: i.balance, days: i.days, state: i.state })), c.asOf);
+          const table = aboutPeople(moduleTable(spec, 'Loans sent to collections, now', ctx.runId, 'ft.collections', [{ field: 'name', headerName: 'Borrower', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'days', headerName: 'Days past due now', type: 'number' }, { field: 'state', headerName: 'Now', type: 'text' }], c.items.slice(0, 50).map((i) => ({ name: i.name, balance: i.balance, days: i.days, state: i.state })), c.asOf), c.items.slice(0, 50).map((i) => i.partyId));
           if (!c.buildSince) return { text: `**${c.count} loans** went to the collections team${c.sent ? ` on ${on(c.sent)}` : ''}. No build has finished since, so there’s nothing to measure yet: the figures are as of ${on(c.asOf)}, the same data they were sent on. DI reports how many cured (under ${CURED_UNDER_DAYS} days past due), paid off or were charged off after the next build.`, blocks: [table] };
           return { text: `Of the **${c.count} loans** sent to collections on ${on(c.sent)}, **${c.cured} cured** (now under ${CURED_UNDER_DAYS} days past due), ${c.paidOff} paid off, ${c.chargedOff} were charged off and ${c.still} are still past due, as of ${on(c.asOf)}.`, blocks: [table], suggestions: c.still ? ['Show the largest delinquent loans to work'] : [] };
         },
@@ -57,7 +57,7 @@ export function followThroughModule(svc: FollowThroughService): ModuleSpec {
           const r = await svc.renewals();
           if (!r) return { text: 'No retention calls about a certificate have been made from DI yet. “Create retention calls for the at-risk certificates” prepares them, and DI reports here how many renewed as each matures.' };
           const matured = r.renewed + r.left;
-          const table = moduleTable(spec, 'Retention calls and renewals', ctx.runId, 'ft.renewals', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'state', headerName: 'Now', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'matures', headerName: 'Certificate matures', type: 'date' }, { field: 'called', headerName: 'Called', type: 'date' }], r.items.slice(0, 50).map((i) => ({ name: i.name, state: i.state, amount: i.amount, matures: i.matures, called: i.called })), r.asOf);
+          const table = aboutPeople(moduleTable(spec, 'Retention calls and renewals', ctx.runId, 'ft.renewals', [{ field: 'name', headerName: 'Member', type: 'text' }, { field: 'state', headerName: 'Now', type: 'text' }, { field: 'amount', headerName: 'Amount', type: 'currency' }, { field: 'matures', headerName: 'Certificate matures', type: 'date' }, { field: 'called', headerName: 'Called', type: 'date' }], r.items.slice(0, 50).map((i) => ({ name: i.name, state: i.state, amount: i.amount, matures: i.matures, called: i.called })), r.asOf), r.items.slice(0, 50).map((i) => i.partyId));
           return {
             text: matured
               ? `Of the ${r.calls} members called about a certificate, **${matured}** have seen it mature since: **${r.renewed} renewed** (${usd(r.renewedDollars)}) and **${r.left} left**${r.left ? ` (${usd(r.leftDollars)})` : ''}.${r.pending ? ` ${r.pending} more mature later${r.nextMaturity ? `, the next on ${on(r.nextMaturity)}` : ''}.` : ''}`
