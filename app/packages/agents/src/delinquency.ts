@@ -7,6 +7,7 @@ import { CoreError, DQ_BUCKETS, type CollectionsService, type DelinquencyService
 import { aboutPeople, askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import type { MemberLink } from './records.ts';
 import { newBlockId } from './answer.ts';
+import { ALLOWANCE, allowanceRequest, allowanceTools } from './allowance.ts';
 
 const NO_ACCESS = 'Delinquency detail isn’t part of your DI access.';
 const guard = (ctx: ModuleContext) => {
@@ -70,7 +71,9 @@ export const ORIGINATOR = /\b(?:near[- ]prime|sub-?prime|below[- ]prime)\b[^.?!]
 /** How many loans one approval sends to the collections team. */
 const ASSIGN_CAP = 100;
 
-export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActions = {}): ModuleSpec {
+export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActions = {}, institutionType: 'credit_union' | 'bank' = 'credit_union'): ModuleSpec {
+  // A bank's allowance questions belong to its CECL agent.
+  const cu = institutionType === 'credit_union';
   const scope = (ctx: ModuleContext) => ({ purviewBranches: ctx.purviewBranches });
   const canCollect = (ctx: ModuleContext) => Boolean(acts.collections) && ctx.modules.includes('collections');
   /** A loan row: it opens the member's record, and goes to collections in one step. */
@@ -141,8 +144,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
     id: 'delinquency',
     prefix: 'dq',
     agent: 'Delinquency',
-    request: new RegExp(`${GROUP_LOANS.source}|${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}`, 'i'),
-    exact: LOSS_RATIO,
+    request: new RegExp(`${GROUP_LOANS.source}|${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}${cu ? `|${ALLOWANCE.source}` : ''}`, 'i'),
+    exact: cu ? new RegExp(`(?:${LOSS_RATIO.source})|(?:${ALLOWANCE.source})`, 'i') : LOSS_RATIO,
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Delinquency history (month-end)', ref: 'table:hist_loan_dq_month' }],
     prompt: ({ tenant, user, title }) => `You are the Delinquency agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) manages credit quality. Buckets are the 5300's: Current, 30–59, 60–89, 90–179, 180–359 and 360+ days; 60+ is reportable delinquency. Roll rates are the share of last month's balance in a status that moved to each status this month.
@@ -160,7 +163,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
 - "Net charge-off ratio by loan type": dq_loss_types.
 - "Does delinquency lead charge-offs?", "delinquency and charge-offs by month": dq_loss_monthly.
 - "Show charge-offs and recoveries by loan type", "which loans were charged off this year?", "largest charge-offs": dq_chargeoffs, optionally one category.
-- Apart from dq_assign you only read. Working a loan is the collector's action: you never contact a borrower or change a loan.`,
+${cu ? `- "Allowance coverage", "are our reserves enough?": dq_allowance. "Coverage by quarter, why did it move?": dq_allowance_trend. "Are we under-reserved?", "how does it compare with DI's estimate?": dq_allowance_enough. "What would a recession add?": dq_allowance_recession. "What was this quarter's provision?", "roll the allowance forward": dq_provision. "Coverage by loan type": dq_allowance_types.
+` : ''}- Apart from dq_assign you only read. Working a loan is the collector's action: you never contact a borrower or change a loan.`,
     plan: (text) => {
       const t = text.toLowerCase();
       const category = toCategory(t);
@@ -184,6 +188,8 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
         if (BY_TYPE.test(t) && /ratio|rate\b/.test(t)) return { tool: 'dq_loss_types', args: {} };
         if (MOVEMENT.test(t)) return { tool: 'dq_loss_trend', args: {} };
       }
+      const reserve = cu ? allowanceRequest(text) : null;
+      if (reserve) return { tool: reserve, args: {} };
       if (CHARGE_OFF_DETAIL.test(t)) return { tool: 'dq_chargeoffs', args: category ? { category } : {} };
       if (/charge-?off|allowance|coverage|\bnco\b|loss|\bnpl\b|non-?performing/.test(t)) return { tool: 'dq_losses', args: {} };
       if (/roll|cure|migrat/.test(t)) return { tool: 'dq_rolls', args: {} };
@@ -485,7 +491,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
             sources: lossSources,
             // The chance is for those who see the budget or the stress test.
             // Someone with one branch is offered that branch's own ratio by name: the figures above are the institution's.
-            suggestions: [ownBranch(ctx) ? `Why did ${ownBranch(ctx)}’s net charge-off ratio change?` : 'Why did our net charge-off ratio change?', 'Net charge-off ratio by loan type', ...(ctx.modules.includes('budget') || ctx.modules.includes('camels') ? ['How likely are net charge-offs to exceed plan?'] : [])],
+            suggestions: [ownBranch(ctx) ? `Why did ${ownBranch(ctx)}’s net charge-off ratio change?` : 'Why did our net charge-off ratio change?', 'Net charge-off ratio by loan type', ...(cu ? ['Is our allowance enough?'] : []), ...(ctx.modules.includes('budget') || ctx.modules.includes('camels') ? ['How likely are net charge-offs to exceed plan?'] : [])],
           };
         },
       },
@@ -561,6 +567,7 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
           };
         },
       },
+      ...(cu ? allowanceTools(dq, () => spec, lossSources) : []),
       {
         name: 'dq_loss_monthly',
         description: '60+ delinquency and net charge-offs month by month over the loan history (two years), side by side. It states no lag: the history is too short to measure one.',

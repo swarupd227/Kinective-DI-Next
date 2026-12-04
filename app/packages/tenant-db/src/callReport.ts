@@ -3,6 +3,7 @@
 // call report ties to Home, the reports and the agents. The general ledger behind it maps each GL
 // account to its 5300 line; three accounts are left unmapped, which is the filing's one blocking edit.
 // Ratios are typical of a $1.9B federal credit union; nothing here is any real institution's data.
+import { tiedLoanExpense, type AllowanceQuarter } from './allowanceTie.ts';
 import { netWorthRatio, TIE_LINES, tiedNetWorth } from './capitalTie.ts';
 import type { GeneratedTenant } from './generate.ts';
 import { NCUA_5300, NCUA_5300_EDITION } from './ncua5300.ts';
@@ -94,6 +95,9 @@ export function generateCallReport(t: GeneratedTenant) {
   };
   // Year to date: the quarter's own year, from the first month-end the history has.
   const monthsTo = (end: string) => [...new Set(histLoan.map((h) => h[0]))].filter((me) => me.startsWith(end.slice(0, 4)) && me <= end).sort();
+
+  // What each quarter filed for its allowance, in order: the next one's loan expense rolls from it.
+  const filedAllowance: AllowanceQuarter[] = [];
 
   const build = (q: (typeof CR_QUARTERS)[number], i: number): Quarter => {
     const v = new Map<string, number>();
@@ -281,7 +285,10 @@ export function generateCallReport(t: GeneratedTenant) {
     set('IS0010', get('115') - get('350'));
     set('300', 0);
     const nco = get('550') - get('551');
-    set('IS0011', nco * 1.1);
+    // The loan expense rolls the allowance forward from the quarter before, so the two filings tie.
+    filedAllowance.push({ end: q.end, allowance: get('AS0048'), chargeOffsYtd: get('550'), recoveriesYtd: get('551'), loanExpenseYtd: nco * 1.1 });
+    filedAllowance.at(-1)!.loanExpenseYtd = tiedLoanExpense(filedAllowance).at(-1)!;
+    set('IS0011', filedAllowance.at(-1)!.loanExpenseYtd);
     set('IS0012', 0);
     set('IS0013', 0);
     set('IS0016', get('IS0011') * 0.005);

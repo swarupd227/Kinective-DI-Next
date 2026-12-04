@@ -16,9 +16,12 @@
 //                    reasons past applications were withdrawn [Assumption: DI would receive these feeds]
 //   referrals-fresh  open referrals months past due move to the last two weeks, so nobody's day reads as
 //                    neglected; recorded by date, so running the patch on a later day freshens them again
+//   allowance-ties   the loan credit loss expense is set so the allowance rolls forward from each filing to
+//                    the next; compensation takes the other side, so net income and net worth are unchanged
 //   capital-ties     earlier quarters' net worth on the 5300 follows from the net income since, so a change
 //                    in the ratio can be traced to earnings and asset growth; the filing quarter is unchanged
 import mysql from 'mysql2/promise';
+import { tiedLoanExpense } from './allowanceTie.ts';
 import { netWorthRatio, TIE_LINES, tiedNetWorth } from './capitalTie.ts';
 import { ADMIN_DB_URL, dbSsl } from './db.ts';
 import { borrowingInterest, netWorthDemoData, netWorthPeers, scorecardPeers } from './demoNetWorth.ts';
@@ -54,6 +57,52 @@ async function capitalTies(c: Conn) {
     changed += 1;
   }
   return `net worth tied to net income in ${changed} earlier quarters`;
+}
+
+/**
+ * The loan credit loss expense set so each filing's allowance is the last one's, plus the expense, less
+ * net charge-offs. Compensation moves the other way, in the 5300, the GL accounts and the ledger, so net
+ * income, net worth and every balance stay as they were.
+ */
+async function allowanceTies(c: Conn) {
+  const found = await q<{ q: string; code: string; amount: unknown }>(c, "SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, code, amount FROM cr_value WHERE code IN ('AS0048', '550', '551', 'IS0011') ORDER BY quarter_end");
+  const ends = [...new Set(found.map((r) => r.q))];
+  const value = (end: string, code: string) => Number(found.find((r) => r.q === end && r.code === code)?.amount);
+  const quarters = ends.map((end) => ({ end, allowance: value(end, 'AS0048'), chargeOffsYtd: value(end, '550'), recoveriesYtd: value(end, '551'), loanExpenseYtd: value(end, 'IS0011') }));
+  if (quarters.length < 2 || quarters.some((x) => Object.values(x).some((v) => typeof v === 'number' && !Number.isFinite(v)))) return 'no quarters to tie';
+  const tied = tiedLoanExpense(quarters);
+  const deltas = quarters.map((x, i) => Math.round((tied[i]! - x.loanExpenseYtd) * 100) / 100);
+  for (const [i, x] of quarters.entries()) {
+    if (!deltas[i]) continue;
+    for (const [code, sign] of [['IS0011', 1], ['IS0017', 1], ['210', -1], ['671', -1]] as const) await c.query('UPDATE cr_value SET amount = amount + ? WHERE quarter_end = ? AND code = ?', [sign * deltas[i]!, x.end, code]);
+  }
+  // The GL accounts hold the filing quarter and the one before it.
+  const now = deltas.at(-1)!;
+  const before = deltas.at(-2)!;
+  for (const [code, sign] of [['IS0011', 1], ['210', -1]] as const) await c.query('UPDATE cr_gl_account SET balance = balance + ?, prior_balance = prior_balance + ? WHERE line_code = ?', [sign * now, sign * before, code]);
+  if (await has(c, 'gl_balance_month')) await ledgerTies(c, ends, deltas);
+  return `allowance tied: loan credit loss expense moved ${Math.round(now)} year to date in the filing quarter`;
+}
+
+/** The same move month by month in the ledger: each quarter's own change lands in its last month, with its journal. */
+async function ledgerTies(c: Conn, ends: string[], deltas: number[]) {
+  const accounts = await q<{ gl_number: string; line_code: string }>(c, "SELECT gl_number, line_code FROM cr_gl_account WHERE line_code IN ('IS0011', '210')");
+  for (const [i, end] of ends.entries()) {
+    const sameYear = i > 0 && ends[i - 1]!.slice(0, 4) === end.slice(0, 4);
+    const own = Math.round((deltas[i]! - (sameYear ? deltas[i - 1]! : 0)) * 100) / 100;
+    if (!own) continue;
+    for (const a of accounts) {
+      const amount = a.line_code === 'IS0011' ? own : -own;
+      const [cc] = await q<{ cost_center: string }>(c, 'SELECT cost_center FROM gl_balance_month WHERE month_end = ? AND company_id = 1 AND gl_number = ? ORDER BY ABS(amount) DESC, cost_center LIMIT 1', [end, a.gl_number]);
+      if (!cc) continue;
+      await c.query('UPDATE gl_balance_month SET amount = amount + ? WHERE month_end = ? AND company_id = 1 AND gl_number = ? AND cost_center = ?', [amount, end, a.gl_number, cc.cost_center]);
+      // Months with journals keep adding to the month's movement.
+      const [j] = await q<{ n: number }>(c, 'SELECT COUNT(*) AS n FROM gl_journal WHERE gl_number = ? AND company_id = 1 AND posted BETWEEN DATE_FORMAT(?, \'%Y-%m-01\') AND ?', [a.gl_number, end, end]);
+      if (!Number(j?.n)) continue;
+      // Both are expense accounts: an increase is a debit.
+      await c.query('INSERT INTO gl_journal (je_id, posted, company_id, gl_number, cost_center, debit, credit, description, source, ticket, offset_gl, posted_by) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [`JE-${end.slice(0, 7)}-ACL${a.gl_number}`, end, a.gl_number, cc.cost_center, Math.max(amount, 0), Math.max(-amount, 0), 'Quarter-end true-up so the allowance rolls forward', 'Manual journal', `MJ-${end.slice(0, 7)}-ACL`, '2010', 'Priya Shah']);
+    }
+  }
 }
 
 async function once(c: Conn, id: string, step: () => Promise<string>) {
@@ -381,6 +430,7 @@ for (const t of TENANTS) {
     if (await has(c, 'esp_com_items')) await once(c, 'e3-leavers', () => leavers(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (await has(c, 'esp_com_items')) await once(c, `referrals-fresh-${ago(0)}`, () => referralsFresh(c));
     if (cu) {
+      if (await has(c, 'cr_value')) await once(c, 'allowance-ties', () => allowanceTies(c));
       if (await has(c, 'cr_value')) await once(c, 'capital-ties', () => capitalTies(c));
       if (await has(c, 'cr_value')) await once(c, 'nw-demo-data', () => netWorthDemoData(c));
       if (await has(c, 'fin_benchmark')) await once(c, 'nw-ncua-peers-2026-06', () => netWorthPeers(c));

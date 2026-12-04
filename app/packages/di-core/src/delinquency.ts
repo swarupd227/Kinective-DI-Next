@@ -3,6 +3,8 @@
 // product segments, and the largest delinquent loans to work. From the month-end delinquency history
 // and the open loans, under the viewer's purview; 60+ ties to the delinquency figures everywhere else.
 import type { Pool } from '@dinext/tenant-db';
+import { CeclService, type CeclWeights } from './cecl.ts';
+import { ProfitabilityService } from './profitability.ts';
 import { memberNumber } from './referrals.ts';
 
 const rows = async <T>(pool: Pool, sql: string, params: unknown[] = []) => (await pool.query(sql, params))[0] as T[];
@@ -334,6 +336,31 @@ export class DelinquencyService {
     const yearEnd = Number(ye?.n ?? 0) || v('025B');
     const averageLoans = (v('025B') + yearEnd) / 2;
     return { bank: false, quarterEnd, netChargeOffs: v('550') - v('551'), averageLoans, ncoRatio: (((v('550') - v('551')) * (12 / months)) / averageLoans) * 100, allowance: v('AS0048'), allowanceToLoans: (v('AS0048') / v('025B')) * 100, coverage: v('041B') ? v('AS0048') / v('041B') : null, nonperforming: null, nplRatio: null };
+  }
+
+  /**
+   * A credit union's allowance at each quarter filed, oldest first, with what sets it beside the loans:
+   * 60+ delinquency, loans, the year-to-date loan credit loss expense, charge-offs and recoveries, and the
+   * earnings and net worth it comes out of. Empty for a bank, which has its own CECL work.
+   */
+  async allowanceQuarters() {
+    const found = await rows<{ code: string; amount: number; q: unknown }>(this.pool, "SELECT code, amount, quarter_end AS q FROM cr_value WHERE code IN ('AS0048','041B','025B','IS0011','IS0017','550','551','661A','997','010') ORDER BY quarter_end").catch(() => []);
+    const ends = [...new Set(found.map((r) => day(r.q)))];
+    return ends.flatMap((quarterEnd) => {
+      const v = (c: string) => Number(found.find((r) => r.code === c && day(r.q) === quarterEnd)?.amount ?? 0);
+      if (!v('AS0048')) return [];
+      return [{ quarterEnd, allowance: v('AS0048'), delinquent60: v('041B'), loans: v('025B'), loanExpenseYtd: v('IS0011'), totalExpenseYtd: v('IS0017'), chargeOffsYtd: v('550'), recoveriesYtd: v('551'), netIncomeYtd: v('661A'), netWorth: v('997'), assets: v('010') }];
+    });
+  }
+
+  /** DI's own lifetime-loss estimate from the loan book, under the CFO's scenario weights or others. */
+  async allowanceEstimate(weights?: CeclWeights) {
+    return new CeclService(this.pool).estimate(weights);
+  }
+
+  /** DI's split of the filed allowance by loan type, for the whole book or a viewer's branches. */
+  async allowanceByType(scope: DqScope = {}) {
+    return new ProfitabilityService(this.pool, 'credit_union').allowance(scope.purviewBranches ?? undefined);
   }
 
   /** This year's plan and the peer median for the net charge-off ratio, with where each comes from. */

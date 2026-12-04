@@ -17,7 +17,7 @@ describe('routing', () => {
     }
     expect(plan('Show auto charge-offs and recoveries').args?.category).toBe('Auto');
     expect(plan('What’s our net charge-off ratio?').tool).toBe('dq_losses');
-    expect(plan('What’s our allowance coverage?').tool).toBe('dq_losses');
+    expect(plan('What’s our allowance coverage?').tool).toBe('dq_allowance');
     expect(plan('What is our NPL ratio and net charge-off rate?').tool).toBe('dq_losses');
     const cpm = complianceModule({} as IssueService, {} as never);
     const cp = (t: string) => (cpm.plan(t, {} as never) as { tool?: string }).tool;
