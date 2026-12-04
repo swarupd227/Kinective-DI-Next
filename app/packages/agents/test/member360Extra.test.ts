@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
 import { InteractionService, RelationshipService } from '@dinext/di-core';
 import { createPool, tenantPool, warehouseAvailable } from '@dinext/tenant-db';
-import { INTERACTION_REQUEST, interactionModule, interactionPlan, member360 } from '../src/index.ts';
+import { INTERACTION_REQUEST, interactionModule, interactionPlan, member360, memberTake } from '../src/index.ts';
+import { memberCard } from '../src/member.ts';
 
 describe('asking DI to verify someone', () => {
   it('reads the person, channel and answers', () => {
@@ -37,6 +38,23 @@ describe.skipIf(!up)('the fuller Member 360', () => {
     expect(block.data.alerts.some((a) => a.tone === 'danger' && /^W\d\d/.test(a.label))).toBe(true);
     const rewards = block.data.sections.find((s) => s.kind === 'rewards');
     expect(rewards).toMatchObject({ status: 'enrolled' });
+  });
+
+  it('builds a valid record and card for members behind on a loan, with the most on them', async () => {
+    const pool = tenantPool(DB);
+    // The latest loans first, then those with the most late or charged-off loans.
+    const [late] = (await pool.query(
+      "SELECT party_id FROM cdm_loan WHERE party_id IS NOT NULL AND (charge_off_date IS NOT NULL OR (close_date IS NULL AND days_delinquent >= 30)) GROUP BY party_id ORDER BY COUNT(*) DESC, MAX(days_delinquent) DESC LIMIT 60",
+    )) as unknown as [{ party_id: number }[]];
+    expect(late.length).toBeGreaterThan(0);
+    const svc = new RelationshipService(pool, 'test_cu', 'credit_union');
+    for (const { party_id } of late) {
+      const p = await svc.profile(party_id, {});
+      for (const block of [member360(p, 'run_test', memberTake(p, svc.nextBestConversation(p))), memberCard(p, 'run_test')]) {
+        const checked = blockSchema.safeParse(block);
+        expect(checked.success ? [] : checked.error.issues.map((i) => `${party_id} ${i.path.join('.')}: ${i.message}`)).toEqual([]);
+      }
+    }
   });
 
   it('checks answers against the file without reading it out, and records the result on approval', async () => {

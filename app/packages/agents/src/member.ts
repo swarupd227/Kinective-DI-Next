@@ -222,7 +222,7 @@ export function member360(p: MemberProfile, runId?: string, take?: DiTake): Memb
             { label: 'Loans', value: p.totals.loans, unit: 'currency' },
             { label: 'Products', value: p.totals.products, unit: 'count' },
             { label: 'Interactions', value: p.interactions.total, unit: 'count', detail: 'Last 12 months' },
-            ...(p.profit ? [{ label: `Profit, ${p.profit.months} months`, value: p.profit.total, unit: 'currency' as const, detail: `Before overhead: loans ${signedUsd(p.profit.loans)}${p.loans.some((l) => (l.daysPastDue ?? 0) >= 90) ? ' (counts interest a late loan may not be paying)' : ''}, deposits ${signedUsd(p.profit.deposits)}` }] : []),
+            ...(p.profit ? [{ label: `Profit, ${p.profit.months} months`, value: p.profit.total, unit: 'currency' as const, detail: `${p.loans.some((l) => (l.daysPastDue ?? 0) >= 90) ? `Loans ${signedUsd(p.profit.loans)} (may include unpaid interest)` : `Before overhead: loans ${signedUsd(p.profit.loans)}`}, deposits ${signedUsd(p.profit.deposits)}` }] : []),
           ],
           scores: scores(p),
           facts: [
@@ -235,7 +235,7 @@ export function member360(p: MemberProfile, runId?: string, take?: DiTake): Memb
             { label: 'Credit score', value: p.creditScore ? `${p.creditScore.score}, from ${p.creditScore.from}, ${longDate(p.creditScore.asOf)}` : 'None on file' },
             { label: 'Latest survey', value: survey ? `${survey.score} of 10, ${survey.kind.toLowerCase()}, ${longDate(survey.date)}${survey.comment ? `: “${survey.comment}”` : ''}`.slice(0, 120) : 'None answered' },
             { label: 'Identity last verified', value: p.lastVerification ? `${longDate(p.lastVerification.at.slice(0, 10))}, ${p.lastVerification.channel.toLowerCase()}, ${p.lastVerification.result.toLowerCase()} (${p.lastVerification.by})` : 'Not verified in DI' },
-            { label: 'Charged off', value: p.chargeOffs.count ? `${p.chargeOffs.count} ${p.chargeOffs.count === 1 ? 'loan' : 'loans'}: ${p.chargeOffs.items.map((x) => `${x.product}, ${longDate(x.chargedOff)}${x.amount !== null ? `, $${Math.round(x.amount).toLocaleString('en-US')}${x.recovered ? ` ($${Math.round(x.recovered).toLocaleString('en-US')} recovered)` : ''}` : ''}`).join('; ')}`.slice(0, 160) : 'None' },
+            { label: 'Charged off', value: p.chargeOffs.count ? `${p.chargeOffs.count} ${p.chargeOffs.count === 1 ? 'loan' : 'loans'}: ${p.chargeOffs.items.map((x) => `${x.product}, ${longDate(x.chargedOff)}${x.amount !== null ? `, $${Math.round(x.amount).toLocaleString('en-US')}${x.recovered ? ` ($${Math.round(x.recovered).toLocaleString('en-US')} recovered)` : ''}` : ''}`).join('; ')}`.replace(/^(.{119}).{2,}$/, '$1…') : 'None' },
           ],
         },
         {
