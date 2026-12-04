@@ -56,10 +56,10 @@ describe.skipIf(!up)('net charge-offs on the warehouse', () => {
   const run = async (n: string, c: object = ctx) => (await delinquencyModule(new DelinquencyService(pool)).tools.find((t) => t.name === n)!.run({} as never, c as never)) as View;
   const table = (v: View, title: RegExp) => v.blocks.find((b): b is TableBlock => b.type === 'table' && title.test(b.title ?? ''))!;
 
-  it('sets the ratio against plan and peers, saying the peer figure is illustrative', async () => {
+  it('sets the ratio against plan and peers, with the peer figure computed from NCUA files', async () => {
     const v = await run('dq_losses');
     expect(v.text).toMatch(/annualized \*\*\d\.\d\d%\*\* of average loans/);
-    expect(v.text).toMatch(/\*\*(level with|\d+ bp (below|above))\*\* the 0\.55% plan and \*\*(level with|\d+ bp (below|above))\*\* the 0\.72% peer median \(an illustrative figure\)/);
+    expect(v.text).toMatch(/\*\*(level with|\d+ bp (below|above))\*\* the 0\.55% plan and \*\*(level with|\d+ bp (below|above))\*\* the 0\.54% peer median(?! \()/);
     expect(v.blocks.map((b) => b.type)).toEqual(['table', 'chart']);
     // The axis starts at zero, so a few basis points don't look like a cliff.
     expect((v.blocks[1] as ChartBlock).data.axes!.y![0]!.fromZero).toBe(true);
@@ -108,7 +108,7 @@ describe.skipIf(!up)('net charge-offs on the warehouse', () => {
     expect(((await run('dq_losses', own)) as View & { suggestions: string[] }).suggestions[0]).toBe('Why did Westport’s net charge-off ratio change?');
     const monthly = await run('dq_loss_monthly', own);
     expect(monthly.blocks.flatMap((x) => x.provenance.sources.map((y) => y.label))).not.toContain('Call Report values');
-    expect((why.blocks[0] as ChartBlock).data.series.map((x) => x.name)).toEqual(['Ours', 'Institution plan 0.55%', 'Institution peers 0.72%']);
+    expect((why.blocks[0] as ChartBlock).data.series.map((x) => x.name)).toEqual(['Ours', 'Institution plan 0.55%', 'Institution peers 0.54%']);
     const svc = new DelinquencyService(pool);
     expect((await svc.lossByCategory({ purviewBranches: ['Westport'] }))!.total.average).toBeLessThan((await svc.lossByCategory())!.total.average);
   });

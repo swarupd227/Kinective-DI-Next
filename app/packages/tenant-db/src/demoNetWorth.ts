@@ -11,7 +11,7 @@
 //   cdm_deposit_public_unit  public-unit accounts (none)
 //   fin_cu_profile           the credit union's low-income designation
 import type mysql from 'mysql2/promise';
-import { NCUA_NET_WORTH_PEERS, ncuaPeerSource } from './ncuaPeerSource.ts';
+import { NCUA_NET_WORTH_PEERS, ncuaPeerSource, CU_PEER_ORDER, ncuaPeerMedian } from './ncuaPeerSource.ts';
 
 type Conn = mysql.Connection;
 const q = async <T>(c: Conn, sql: string, params: unknown[] = []) => (await c.query(sql, params))[0] as T[];
@@ -60,6 +60,12 @@ export async function netWorthPeers(c: Conn) {
   const [, median] = NCUA_NET_WORTH_PEERS.at(-1)!;
   await c.query("UPDATE fin_benchmark SET value = ?, source = ? WHERE kind = 'peer' AND metric = 'net_worth_ratio'", [median, ncuaPeerSource()]);
   return `peer net worth ratio from NCUA 5300 data, ${NCUA_NET_WORTH_PEERS.length} quarters`;
+}
+
+/** Every scorecard measure's peer median from NCUA's 5300 files, in place of the illustrative figures. */
+export async function scorecardPeers(c: Conn) {
+  for (const metric of CU_PEER_ORDER) await c.query("UPDATE fin_benchmark SET value = ?, source = ? WHERE kind = 'peer' AND metric = ?", [ncuaPeerMedian(metric), ncuaPeerSource(metric), metric]);
+  return `${CU_PEER_ORDER.length} peer medians from NCUA 5300 data`;
 }
 
 export async function netWorthDemoData(c: Conn) {
