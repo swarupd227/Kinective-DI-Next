@@ -1,7 +1,7 @@
 // Relationship Manager (spec 8.24, 17.2): party search, the member 360 profile, score explanations,
 // the next best conversation and "Member declined". Purview is applied here, in SQL, so the same
 // rule holds for classic screens, APIs and agents (BE-RM-001, AI-TRG-020).
-import { CREDIT_PRODUCTS, PAST_DUE_HOLD_DAYS } from './creditHold.ts';
+import { CREDIT_PRODUCTS, PAST_DUE_HOLD_DAYS, scoreHold } from './creditHold.ts';
 import { scoreAYearBefore } from './modules2.ts';
 import { createCipheriv, createDecipheriv, createHash } from 'node:crypto';
 import { SCORE_MODELS, type Pool, type ScoreFactor } from '@dinext/tenant-db';
@@ -114,6 +114,8 @@ export interface MemberProfile {
   crossSell: number;
   attrition: AttritionScore;
   opportunities: Opportunity[];
+  /** Why loan and card offers are left out of the opportunities, if they are. */
+  creditHold: string | null;
   /** Suggestions the member declined that are still suppressed (spec 17.2). */
   declined: { product: string; until: string; by: string }[];
   applications: { approved: number; denied: number; pending: number; items: { product: string; amount: number; status: 'Approved' | 'Denied' | 'Pending'; detail: string; applied: string; decided: string | null }[] };
@@ -593,9 +595,13 @@ export class RelationshipService {
     // Active suggestions at or above the threshold, without products already held or declined [BK p11, CA-30].
     // Nothing is sold to someone who has died: their accounts wait for the estate.
     const deceased = Boolean(detailRow?.deceased_date);
-    const creditHeld = chargedOff.length > 0 || loans.some((l) => l.days_delinquent >= PAST_DUE_HOLD_DAYS);
+    // The newest credit pull and the year behind it decide, with late loans, whether credit is offered.
+    const fell = scoreHold(fico);
+    const creditHold = chargedOff.length > 0 || loans.some((l) => l.days_delinquent >= PAST_DUE_HOLD_DAYS)
+      ? 'No loan or card offers while a loan is past due or charged off'
+      : fell !== null ? `Loan and card offers are held: the credit score fell ${fell} points in a year` : null;
     const opportunities = suggestions
-      .filter((s) => !deceased && s.likelihood >= OPPORTUNITY_THRESHOLD && !suppressed.has(s.suggestion_id) && !heldLabels.has(s.product.toLowerCase()) && !(creditHeld && CREDIT_PRODUCTS.includes(s.product)))
+      .filter((s) => !deceased && s.likelihood >= OPPORTUNITY_THRESHOLD && !suppressed.has(s.suggestion_id) && !heldLabels.has(s.product.toLowerCase()) && !(creditHold && CREDIT_PRODUCTS.includes(s.product)))
       .map((s) => ({ suggestionId: s.suggestion_id, product: s.product, likelihood: s.likelihood, reason: s.reason, referralTypeId: s.referral_type_id }));
 
     const alerts: MemberProfile['alerts'] = [];
@@ -649,6 +655,7 @@ export class RelationshipService {
       crossSell: held.size,
       attrition,
       opportunities,
+      creditHold,
       declined: declines.map((d) => ({ product: d.product, until: d.suppressed_until, by: d.declined_by_name })),
       applications: {
         approved: apps.filter((a) => a.status_group === 'Approved').length,
@@ -738,7 +745,7 @@ export class RelationshipService {
   /** predictive.scores.explain: the main factors and the model's last run date (FE-RM-002). */
   explain(p: MemberProfile, score: 'attrition' | 'next_best') {
     if (score === 'attrition') return { score: 'Attrition risk', value: `${p.attrition.score} of 10 (${p.attrition.band})`, factors: p.attrition.factors.map((f) => ({ label: f.label, effect: f.weight > 0 ? `raises the score by ${f.weight}` : `lowers the score by ${-f.weight}` })), model: p.attrition.model, runDate: p.attrition.runDate };
-    return { score: 'Next best product', value: p.opportunities[0] ? `${p.opportunities[0].product} (${p.opportunities[0].likelihood} of 10)` : p.chargeOffs.count || p.loans.some((l) => (l.daysPastDue ?? 0) >= PAST_DUE_HOLD_DAYS) ? 'No product: credit isn’t offered while a loan is past due or charged off' : 'No product at or above the threshold', factors: p.opportunities.map((o) => ({ label: `${o.product}: ${o.likelihood} of 10`, effect: o.reason })), model: SCORE_MODELS.nextBest, runDate: SCORE_MODELS.runDate };
+    return { score: 'Next best product', value: p.opportunities[0] ? `${p.opportunities[0].product} (${p.opportunities[0].likelihood} of 10)` : (p.creditHold ?? 'No product at or above the threshold'), factors: p.opportunities.map((o) => ({ label: `${o.product}: ${o.likelihood} of 10`, effect: o.reason })), model: SCORE_MODELS.nextBest, runDate: SCORE_MODELS.runDate };
   }
 
   /** The suggestion a "declined" request refers to, by product name, among the active ones. */

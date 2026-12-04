@@ -239,8 +239,9 @@ function Section({ s, m, run }: { s: Member360Section; m: MemberHeader; run: (a:
     case 'opportunities':
       return (
         <>
+          {s.held && <p className={styles.empty}>{s.held}.</p>}
           {s.items.length === 0 ? (
-            <p className={styles.empty}>No suggestions at {s.threshold} or above for this {person}.</p>
+            !s.held && <p className={styles.empty}>No suggestions at {s.threshold} or above for this {person}.</p>
           ) : (
             <ul className={styles.rows}>
               {s.items.map((o) => (

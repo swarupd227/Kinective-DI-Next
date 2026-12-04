@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPool, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { memberToken, partyFromToken, PredictiveService, RelationshipService } from '../src/index.ts';
-import { behindSql, CREDIT_PRODUCTS } from '../src/creditHold.ts';
+import { CREDIT_PRODUCTS, heldSql, scoreHeldParties, scoreHold } from '../src/creditHold.ts';
 
 const available = await warehouseAvailable('dinext_t_test_cu');
 let pool: Pool;
@@ -115,13 +115,28 @@ describe.skipIf(!available)('relationship.profile.get (FE-RM-001, BE-RM-001)', (
 
 describe.skipIf(!available)('no credit is offered to someone who is behind', () => {
   it('leaves credit products out of the record and the product lists, and keeps them for others', async () => {
-    const [found] = await admin.query(`SELECT x.party_id, x.product FROM cdm_suggestion x WHERE x.likelihood >= 6 AND x.product IN (?) AND ${behindSql('x.party_id')} LIMIT 1`, [[...CREDIT_PRODUCTS]]);
+    const [found] = await admin.query(`SELECT x.party_id, x.product FROM cdm_suggestion x WHERE x.likelihood >= 6 AND x.product IN (?) AND ${heldSql('x.party_id', [])} LIMIT 1`, [[...CREDIT_PRODUCTS]]);
     const one = (found as { party_id: number; product: string }[])[0]!;
     const p = await rm.profile(one.party_id, {});
     expect(p.opportunities.filter((o) => CREDIT_PRODUCTS.includes(o.product))).toEqual([]);
     const listed = await new PredictiveService(pool).people(one.product, null, {}, 100_000);
     expect(listed.items.map((x) => x.partyId)).not.toContain(one.party_id);
     expect(listed.total).toBeGreaterThan(0);
+  });
+});
+
+describe('a falling credit score holds credit offers', () => {
+  const years = (then: number, now: number) => [{ at: '2025-09-30', score: then }, { at: '2026-09-30', score: now }];
+  it('holds at 100 points, or 40 points to below 620', () => {
+    expect([years(766, 560), years(800, 700), years(660, 619), years(800, 701), years(660, 620), years(640, 610)].map(scoreHold)).toEqual([206, 100, 41, null, null, null]);
+  });
+  it.skipIf(!available)('leaves cards and loans off the record of someone it holds', async () => {
+    const held = await scoreHeldParties(pool);
+    for (const id of held.slice(0, 5)) {
+      const p = await rm.profile(id, {});
+      expect(p.creditHold).toBeTruthy();
+      expect(p.opportunities.filter((o) => CREDIT_PRODUCTS.includes(o.product))).toEqual([]);
+    }
   });
 });
 

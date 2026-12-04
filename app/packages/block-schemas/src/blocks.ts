@@ -383,6 +383,7 @@ export const member360Section = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('opportunities'),
     threshold: z.number().int().min(0).max(10),
+    held: z.string().max(120).optional(),
     items: z.array(z.strictObject({ suggestionId: z.number().int().positive(), product: z.string().max(60), likelihood: z.number().min(0).max(10), reason: z.string().max(200), referralTypeId: z.string().max(40).nullable() })).max(10),
     declined: z.array(z.strictObject({ product: z.string().max(60), until: isoDate, by: z.string().max(80) })).max(10),
   }),

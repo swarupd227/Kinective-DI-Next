@@ -18,7 +18,7 @@ import type { Pool } from '@dinext/tenant-db';
 import { auc, capture, contributions, importance, predict, train, type Gbm, type GbmParams } from './gbm.ts';
 import { CoreError } from './referrals.ts';
 import { recordRun } from './attritionModel.ts';
-import { behindSql } from './creditHold.ts';
+import { heldSql, scoreHeldParties } from './creditHold.ts';
 
 const rows = async <T>(pool: Pool, sql: string, params: unknown[] = []) => (await pool.query(sql, params))[0] as T[];
 const nowSql = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -331,7 +331,7 @@ export class NextProductModelService {
     return this.score(a.version, 'Monthly rescoring');
   }
 
-  /** The model's loan products: none is offered to someone who is behind on a loan. */
+  /** The model's loan products: none is offered to someone whose credit offers are held. */
   private async loanProducts() {
     return (await rows<{ c: string }>(this.pool, 'SELECT DISTINCT loan_category AS c FROM cdm_loan')).map((r) => String(r.c));
   }
@@ -342,7 +342,7 @@ export class NextProductModelService {
     const m = act?.models.find((x) => x.product.toLowerCase() === product.toLowerCase());
     if (!m) return null;
     const scope = opts.purviewBranches ? ' AND b.name IN (?)' : '';
-    const held = (await this.loanProducts()).includes(m.product) ? ` AND NOT ${behindSql('s.party_id')}` : '';
+    const held = (await this.loanProducts()).includes(m.product) ? ` AND NOT ${heldSql('s.party_id', await scoreHeldParties(this.pool))}` : '';
     const list = await rows<Record<string, unknown>>(
       this.pool,
       `SELECT s.party_id, p.first_name, p.last_name, b.name AS branch, s.probability, s.expected_months AS lift, s.band, s.drivers, s.month_end,
@@ -363,7 +363,7 @@ export class NextProductModelService {
     const list = await rows<{ item: string; band: string; n: number }>(
       this.pool,
       `SELECT s.item, s.band, COUNT(*) AS n FROM ml_score s JOIN cdm_party p ON p.party_id = s.party_id JOIN cdm_location b ON b.int_id = p.primary_branch_id
-        WHERE s.model_id IN (?) AND NOT (s.item IN (?) AND ${behindSql('s.party_id')})${scope} GROUP BY s.item, s.band`,
+        WHERE s.model_id IN (?) AND NOT (s.item IN (?) AND ${heldSql('s.party_id', await scoreHeldParties(this.pool))})${scope} GROUP BY s.item, s.band`,
       [act.models.map((m) => m.modelId), await this.loanProducts(), ...(purviewBranches ? [purviewBranches.length ? purviewBranches : ['']] : [])],
     );
     return act.models.map((m) => ({ ...m, high: Number(list.find((x) => x.item === m.product && x.band === 'High')?.n ?? 0), medium: Number(list.find((x) => x.item === m.product && x.band === 'Medium')?.n ?? 0) })).sort((a, b) => b.high - a.high);
@@ -373,7 +373,7 @@ export class NextProductModelService {
   async member(partyId: number) {
     const act = await this.active();
     if (!act) return null;
-    const list = await rows<{ item: string; probability: number; lift: number; band: string; drivers: unknown }>(this.pool, `SELECT item, probability, expected_months AS lift, band, drivers FROM ml_score s WHERE model_id IN (?) AND party_id = ? AND NOT (item IN (?) AND ${behindSql('s.party_id')}) ORDER BY expected_months DESC`, [act.models.map((m) => m.modelId), partyId, await this.loanProducts()]);
+    const list = await rows<{ item: string; probability: number; lift: number; band: string; drivers: unknown }>(this.pool, `SELECT item, probability, expected_months AS lift, band, drivers FROM ml_score s WHERE model_id IN (?) AND party_id = ? AND NOT (item IN (?) AND ${heldSql('s.party_id', await scoreHeldParties(this.pool))}) ORDER BY expected_months DESC`, [act.models.map((m) => m.modelId), partyId, await this.loanProducts()]);
     return list.map((r) => ({ product: r.item, probability: Number(r.probability), lift: Number(r.lift), band: r.band, drivers: (typeof r.drivers === 'string' ? JSON.parse(r.drivers) : r.drivers) as string[] }));
   }
 

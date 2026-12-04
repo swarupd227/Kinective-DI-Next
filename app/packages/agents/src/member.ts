@@ -196,7 +196,8 @@ export function member360(p: MemberProfile, runId?: string, take?: DiTake): Memb
   const dd = p.directDeposit;
   const pending = p.applications.items.filter((a) => a.status === 'Pending');
   const alerts = [
-    ...p.alerts.map((a) => ({ id: a.code, label: a.label, tone: a.tone })),
+    // DI's read says its alert already: it is not shown a second time above it.
+    ...p.alerts.filter((a) => !take?.headline.startsWith(`${a.label}.`)).map((a) => ({ id: a.code, label: a.label, tone: a.tone })),
     ...pending.map((a, i) => ({ id: `app_pending_${i + 1}`, label: `${a.product} application pending`, tone: 'info' as const })),
     ...p.notes.filter((n) => n.kind === 'Warning').map((n, i) => ({ id: `warn_${i + 1}`, label: `${n.code ?? 'Warning'}: ${n.text}`.slice(0, 120), tone: 'danger' as const })),
   ].slice(0, 12);
@@ -222,7 +223,7 @@ export function member360(p: MemberProfile, runId?: string, take?: DiTake): Memb
             { label: 'Loans', value: p.totals.loans, unit: 'currency' },
             { label: 'Products', value: p.totals.products, unit: 'count' },
             { label: 'Interactions', value: p.interactions.total, unit: 'count', detail: 'Last 12 months' },
-            ...(p.profit ? [{ label: `Profit, ${p.profit.months} months`, value: p.profit.total, unit: 'currency' as const, detail: `${p.loans.some((l) => (l.daysPastDue ?? 0) >= 90) ? `Loans ${signedUsd(p.profit.loans)} (may include unpaid interest)` : `Before overhead: loans ${signedUsd(p.profit.loans)}`}, deposits ${signedUsd(p.profit.deposits)}` }] : []),
+            ...(p.profit ? [{ label: `Profit, ${p.profit.months} months`, value: p.profit.total, unit: 'currency' as const, detail: `${p.profit.loans > 0 && p.loans.some((l) => (l.daysPastDue ?? 0) >= 90) ? `Loans ${signedUsd(p.profit.loans)} (may include unpaid interest)` : `Before overhead: loans ${signedUsd(p.profit.loans)}`}, deposits ${signedUsd(p.profit.deposits)}` }] : []),
           ],
           scores: scores(p),
           facts: [
@@ -280,6 +281,7 @@ export function member360(p: MemberProfile, runId?: string, take?: DiTake): Memb
         {
           kind: 'opportunities',
           threshold: OPPORTUNITY_THRESHOLD,
+          ...(p.creditHold ? { held: p.creditHold } : {}),
           items: p.opportunities.slice(0, 10).map((o) => ({ suggestionId: o.suggestionId, product: o.product, likelihood: o.likelihood, reason: o.reason, referralTypeId: o.referralTypeId })),
           declined: p.declined.slice(0, 10),
         },
