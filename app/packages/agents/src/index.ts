@@ -94,3 +94,4 @@ export { COLLECTIONS_RESULT, RENEWAL_RESULT, followThroughModule } from './follo
 export { MONEY_LEAVING_REQUEST, MONEY_TRAIL, MORNING_REQUEST, appointmentList, moneyTrailModule, morningList, morningModule, morningSummary, openingLine, pace, readMorning, type Morning, type MorningDeps } from './morning.ts';
 export { stuckModule, queueList, queueSentence, nextActions, advice, draft, followUp, STUCK_REQUEST, STUCK_AGENT, type StuckDeps } from './stuck.ts';
 export { netWorthModule, netWorthWatch, scenarioIn, NET_WORTH_REQUEST, NET_WORTH_AGENT, type NetWorthDeps } from './netWorth.ts';
+export { peersModule, PEERS_REQUEST, readFilter, readNames } from './peers.ts';

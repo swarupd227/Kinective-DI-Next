@@ -4,7 +4,7 @@
 // the Board report and the Executive dashboard lead with how the institution is doing against plan.
 import type { Block, DiTake, TableBlock } from '@dinext/block-schemas';
 import type { SemanticService } from '@dinext/semantic';
-import { ncuaPeersBeaten, type Pool } from '@dinext/tenant-db';
+import { groupBeaten, isDefaultPeers, ncuaPeersBeaten, peerLabel, peerMembers, savedPeers, type Pool } from '@dinext/tenant-db';
 import { askLink, moduleTable, withRowActions } from './moduleAgent.ts';
 import type { ReportAnalyses } from './report.ts';
 
@@ -86,6 +86,8 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   const end = svc.build.latestMonthEnd;
   const time = { grain: 'quarter' as const, from: quarterStart(end, 4), to: end.slice(0, 7) };
   const ctx = { canViewSql: false };
+  const saved = institutionType === 'bank' ? {} : (await savedPeers(pool)).definition;
+  const group = isDefaultPeers(saved) ? null : peerMembers(saved);
   const rows: ScorecardRow[] = [];
   for (const l of lines) {
     let trend: (number | null)[] = [];
@@ -112,7 +114,8 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
     const q = versus(actual, peer, l.good, l.places);
     // A rank only beside a median that came from NCUA's files; a target has no better direction.
     const ranked = actual !== null && l.good !== 'target' && bench.some((x) => x.kind === 'peer' && x.metric === l.key && /NCUA 5300/.test(x.source));
-    const beats = ranked ? ncuaPeersBeaten(l.key, Number(actual!.toFixed(l.places)), l.good as 'up' | 'down') : null;
+    const shown = ranked ? Number(actual!.toFixed(l.places)) : 0;
+    const beats = !ranked ? null : group ? groupBeaten(group, l.key, shown, l.good as 'up' | 'down') : ncuaPeersBeaten(l.key, shown, l.good as 'up' | 'down');
     rows.push({ beats, key: l.key, good: l.good, label: l.label, actual, plan, peer, trend, places: l.places, vsPlan: actual === null || plan === null ? '—' : p > 0 ? 'Ahead' : p < 0 ? 'Behind' : 'On plan', vsPeer: actual === null || peer === null ? '—' : l.good === 'target' ? (q === 0 ? 'In line' : actual > peer ? 'Higher' : 'Lower') : q > 0 ? 'Better' : q < 0 ? 'Worse' : 'In line' });
   }
   const ahead = rows.filter((r) => r.vsPlan === 'Ahead' || r.vsPlan === 'On plan').length;
@@ -121,7 +124,7 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   const peered = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line' || r.vsPeer === 'Worse').length;
   const behind = rows.filter((r) => r.vsPlan === 'Behind');
   const headline = `On or ahead of plan on ${ahead} of ${judged} measures, and in line with or better than peers on ${better} of ${peered}.${behind.length ? ` Behind plan: ${behind.slice(0, 4).map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} against ${fmt(b.plan, b.places)})`).join('; ')}${behind.length > 4 ? `; and ${behind.length - 4} more` : ''}.` : ''}`;
-  return { rows, headline, behind, asOf: end };
+  return { rows, headline, behind, asOf: end, peers: peerLabel(saved) };
 }
 
 /** What drives each board measure (E5): the answers to open when it is behind plan. */
@@ -164,7 +167,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
       // A measure behind plan opens what drives it (E5).
       const acted = withRowActions(block, s.rows.map((r) => (r.vsPlan === 'Behind' && DRIVERS[r.key] ? { actions: DRIVERS[r.key]!.map((d) => ({ label: d.label, link: askLink(d.ask) })) } : undefined)));
       return {
-        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative).' : 'Plan: the 2026 budget. Peers: medians of credit unions over $1B in assets, Q2 2026, computed by DI from NCUA 5300 data. Our figures are demo data.' } as Block,
+        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative).' : `Plan: the 2026 budget. Peers: medians of ${s.peers}, Q2 2026, computed by DI from NCUA 5300 data. Our figures are demo data.` } as Block,
         take: { headline: s.headline, action: first ? { label: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?`, ask: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?` } : { label: 'What changed since last quarter?', ask: 'What changed since last quarter-end?' } },
       };
     },

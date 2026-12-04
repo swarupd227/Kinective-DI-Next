@@ -1,0 +1,80 @@
+// @vitest-environment node
+// Choosing peers by size, state or name from NCUA's files, and saving the choice by approval.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Block, TableBlock } from '@dinext/block-schemas';
+import { ApprovalStore } from '@dinext/di-core';
+import { SemanticService } from '@dinext/semantic';
+import { savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
+import { ModuleGateway, PEERS_REQUEST, peersModule, readFilter, readNames, runModuleOffline, type ModuleSpec, type RunSink } from '../src/index.ts';
+import { boardScorecard } from '../src/scorecard.ts';
+
+describe('reading a peer request', () => {
+  it('takes size and state from the words', () => {
+    expect(readFilter('Compare us with credit unions from $1B to $3B')).toEqual({ min: 1e9, max: 3e9 });
+    expect(readFilter('Compare us with credit unions between 2 and 5 billion')).toEqual({ min: 2e9, max: 5e9 });
+    expect(readFilter('How do we look against Washington credit unions over $1B?')).toEqual({ state: 'WA' });
+    expect(readFilter('Compare us with West Virginia credit unions')).toEqual({ state: 'WV' });
+    expect(readFilter('Make credit unions from $1B to $2B our peer group')).toEqual({ min: 1e9, max: 2e9 });
+  });
+  it('tells named credit unions from a described group', () => {
+    expect(readNames('Compare us with BECU, Gesa and Numerica.')).toEqual(['BECU', 'Gesa', 'Numerica']);
+    expect(readNames('Compare us with credit unions over $5B')).toEqual([]);
+    expect(readNames('Compare us with plan and peers')).toEqual([]);
+  });
+  it('leaves other questions about peers to their own agents', () => {
+    for (const q of ['How do we compare with peers on net worth, and are they seeing the same pattern?', 'How does our net charge-off ratio compare with plan and peers?', 'How are we doing against plan?']) expect(PEERS_REQUEST.test(q), q).toBe(false);
+  });
+});
+
+const up = await warehouseAvailable('dinext_t_test_cu').then((ok) => ok && tenantPool('dinext_t_test_cu').query('SELECT 1 FROM fin_peer_group LIMIT 1').then(() => true, () => false));
+
+describe.skipIf(!up)('peer comparisons on the warehouse', () => {
+  let pool: Pool;
+  let spec: ModuleSpec;
+  let gateway: ModuleGateway;
+  let card: () => ReturnType<typeof boardScorecard>;
+  const ask = async (said: string) => {
+    const texts: string[] = [];
+    const blocks: Block[] = [];
+    const sink: RunSink = { signal: new AbortController().signal, routing: () => {}, plan: () => 'blk_plan00000000', step: () => {}, text: async (m) => void texts.push(m), block: async (b) => void blocks.push(b), suggestion: () => {} };
+    const out = await runModuleOffline(spec, { runId: 'R-peers', threadId: `thr_${Math.random().toString(36).slice(2, 10)}`, text: said, user: { id: 'user:9229', name: 'Dana Lee', title: 'President and CEO' }, tenant: { name: 'Test' }, modules: ['peers'] }, { gateway }, sink);
+    return { text: texts.join(' '), blocks, out };
+  };
+  beforeAll(async () => {
+    pool = tenantPool('dinext_t_test_cu');
+    const semantic = await SemanticService.create(pool, 'test_cu', 'credit_union');
+    card = () => boardScorecard(semantic, pool, 'credit_union');
+    spec = peersModule({ pool, scorecard: async () => (await card()).rows, assets: async () => 1.9e9 });
+    gateway = new ModuleGateway(new ApprovalStore(pool), [spec]);
+  });
+  afterAll(async () => {
+    await savePeerGroup(pool, {}, { by: 'test', approvalId: 'test' });
+    await pool.query('DELETE FROM fin_peer_group').catch(() => {});
+  });
+
+  it('compares with a size group and a state, naming the count', async () => {
+    const size = await ask('Compare us with credit unions from $1B to $3B');
+    expect(size.text).toMatch(/Against \*\*302 credit unions from \$1B to \$3B in assets\*\* \(Q2 2026\)/);
+    expect((size.blocks[0] as TableBlock).data.rows).toHaveLength(10);
+    expect((await ask('How do we look against Washington credit unions?')).text).toMatch(/18 Washington credit unions/);
+  });
+  it('shows a small group and named ones side by side, and asks when a name is unclear', async () => {
+    const closest = await ask('Which credit unions are closest to our size?');
+    expect((closest.blocks[0] as TableBlock).data.columns).toHaveLength(7);
+    const names = await ask('Compare us with Boeing Employees and Navy');
+    expect(names.text).toMatch(/BOEING EMPLOYEES|could be|found no/i);
+    expect((await ask('Compare us with Zzyzx Savers')).text).toMatch(/found no credit union/);
+  });
+  it('proposes a saved group by approval, and saving it moves the scorecard', async () => {
+    const card0 = await card();
+    const asked = await ask('Make credit unions from $1B to $2B our peer group');
+    expect(asked.out.outcome).toBe('approval');
+    expect((await savedPeers(pool)).definition).toEqual({});
+    await savePeerGroup(pool, { min: 1e9, max: 2e9 }, { by: 'Dana Lee', approvalId: 'test' });
+    const card1 = await card();
+    expect(card1.peers).toBe('credit unions from $1B to $2B in assets');
+    expect(card1.rows.map((r) => r.peer)).not.toEqual(card0.rows.map((r) => r.peer));
+    await savePeerGroup(pool, {}, { by: 'Dana Lee', approvalId: 'test' });
+    expect((await card()).rows.map((r) => r.peer)).toEqual(card0.rows.map((r) => r.peer));
+  });
+});

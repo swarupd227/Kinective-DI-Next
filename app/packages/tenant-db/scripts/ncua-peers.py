@@ -12,10 +12,11 @@ like: earnings are annualized and divided by period-end total assets (NCUA's own
 charge-offs by average loans as NCUA does, and growth is on the same quarter a year earlier. Only the
 latest quarter is kept for them, with the cut at each percentile so DI can say where a figure ranks.
 """
-import csv, glob, io, os, re, statistics, sys, zipfile
+import csv, glob, io, json, os, re, statistics, sys, zipfile
 from datetime import date
 
 FIRST = '2023-12'
+MEASURES = ['return_on_assets', 'net_interest_margin', 'efficiency_ratio', 'net_charge_off_ratio', 'delinquency_ratio_60_plus', 'loan_to_share_ratio', 'loan_growth', 'deposit_growth', 'member_growth', 'net_worth_ratio']
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'ncuaPeers.ts')
 
 
@@ -96,6 +97,35 @@ def measures(paths):
     return out
 
 
+def members(paths):
+    """Every federally insured credit union over $1B in the latest quarter: who it is, each scorecard
+    measure, and its net worth ratio in each quarter loaded."""
+    latest = paths[-1]
+    year, month = re.search(r'(\d{4})-(\d{2})\.zip$', latest).groups()
+    beside = lambda quarter: accounts(os.path.join(os.path.dirname(latest), f'call-report-data-{quarter}.zip'))
+    now, year_ago, year_end = accounts(latest), beside(f'{int(year) - 1}-{month}'), beside(f'{int(year) - 1}-12')
+    by_quarter = [accounts(p) for p in paths if p[-11:-4] >= FIRST]
+    group = [c for c, r in now.items() if r.get('CU_TYPE') in ('1', '2') and (number(r, '010') or 0) > 1e9]
+    out = []
+    for c in sorted(group, key=lambda c: -number(now[c], '010')):
+        ratios = ratios_of(now[c], year_ago.get(c), year_end.get(c), int(month))
+        history = [None if number(q.get(c), '998') is None else round(number(q[c], '998') / 100, 2) for q in by_quarter]
+        values = [None if k not in ratios else round(ratios[k], 3) for k in MEASURES]
+        out.append([c, now[c]['CU_NAME'].strip(), now[c]['CITY'].strip(), now[c]['STATE'].strip(), round(number(now[c], '010')), values, history])
+    return out
+
+
+def write_members(paths):
+    rows = ''.join(f'  {json.dumps(m, separators=(",", ":"))},\n' for m in members(paths))
+    with open(os.path.join(os.path.dirname(OUT), 'ncuaMembers.ts'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(
+            '// Written by scripts/ncua-peers.py from NCUA\u2019s quarterly 5300 files; do not edit by hand.\n'
+            f'export const NCUA_MEMBER_MEASURES = {json.dumps(MEASURES)} as const;\n'
+            'export type NcuaMember = [number: string, name: string, city: string, state: string, assets: number, values: (number | null)[], netWorthByQuarter: (number | null)[]];\n'
+            f'export const NCUA_MEMBERS = [\n{rows}] as unknown as NcuaMember[];\n'
+        )
+
+
 def main(folder):
     paths = sorted(p for p in glob.glob(os.path.join(folder, 'call-report-data-*.zip')) if p[-11:-4] >= FIRST)
     found = [quarter(p) for p in paths]
@@ -111,6 +141,7 @@ def main(folder):
             + ''.join(f"  {k}: {{ median: {m}, count: {n}, cuts: [{', '.join(str(x) for x in c)}] }},\n" for k, m, n, c in measures(paths))
             + '};\n'
         )
+    write_members(paths)
     for row in found:
         print(row)
 

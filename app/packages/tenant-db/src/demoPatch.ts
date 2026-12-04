@@ -105,6 +105,14 @@ async function ledgerTies(c: Conn, ends: string[], deltas: number[]) {
   }
 }
 
+/** Where a saved peer group is kept, and leave for the app to rewrite the peer figures from it. */
+async function peerGroupTable(c: Conn) {
+  await c.query('CREATE TABLE IF NOT EXISTS fin_peer_group (id TINYINT PRIMARY KEY, definition VARCHAR(500) NOT NULL, saved_by VARCHAR(80) NOT NULL, saved_at DATETIME NOT NULL, approval_id VARCHAR(48) NOT NULL)');
+  const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
+  for (const table of ['fin_peer_group', 'fin_peer_quarter', 'fin_benchmark']) await c.query(`GRANT INSERT, UPDATE ON \`${db!.d}\`.\`${table}\` TO 'dinext'@'%'`);
+  return 'peer group can be saved';
+}
+
 async function once(c: Conn, id: string, step: () => Promise<string>) {
   const [done] = await q<{ n: number }>(c, 'SELECT COUNT(*) AS n FROM meta_patch WHERE patch_id = ?', [id]);
   if (Number(done?.n)) return console.log(`  ${id}: already applied`);
@@ -435,6 +443,7 @@ for (const t of TENANTS) {
       if (await has(c, 'cr_value')) await once(c, 'nw-demo-data', () => netWorthDemoData(c));
       if (await has(c, 'fin_benchmark')) await once(c, 'nw-ncua-peers-2026-06', () => netWorthPeers(c));
       if (await has(c, 'fin_benchmark')) await once(c, 'ncua-scorecard-peers-2026-06', () => scorecardPeers(c));
+      if (await has(c, 'fin_peer_quarter')) await once(c, 'peer-group', () => peerGroupTable(c));
       if ((await has(c, 'cr_value')) && (await has(c, 'gl_balance_month'))) await once(c, 'gl-borrowing-interest', () => borrowingInterest(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-recent', () => sofiaRecent(c));
