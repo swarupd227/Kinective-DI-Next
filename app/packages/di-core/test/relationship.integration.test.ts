@@ -3,7 +3,8 @@
 // tested for every way a person can be looked up (AI-TRG-021).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPool, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
-import { memberToken, partyFromToken, RelationshipService } from '../src/index.ts';
+import { memberToken, partyFromToken, PredictiveService, RelationshipService } from '../src/index.ts';
+import { behindSql, CREDIT_PRODUCTS } from '../src/creditHold.ts';
 
 const available = await warehouseAvailable('dinext_t_test_cu');
 let pool: Pool;
@@ -109,6 +110,18 @@ describe.skipIf(!available)('relationship.profile.get (FE-RM-001, BE-RM-001)', (
     const e = rm.explain(await rm.profile(1, westport), 'attrition');
     expect(e).toMatchObject({ value: '6 of 10 (Medium)', model: 'attrition_v4', runDate: '2026-10-25' });
     expect(e.factors[0]).toEqual({ label: 'Deposit balances down 18% in 30 days', effect: 'raises the score by 2' });
+  });
+});
+
+describe.skipIf(!available)('no credit is offered to someone who is behind', () => {
+  it('leaves credit products out of the record and the product lists, and keeps them for others', async () => {
+    const [found] = await admin.query(`SELECT x.party_id, x.product FROM cdm_suggestion x WHERE x.likelihood >= 6 AND x.product IN (?) AND ${behindSql('x.party_id')} LIMIT 1`, [[...CREDIT_PRODUCTS]]);
+    const one = (found as { party_id: number; product: string }[])[0]!;
+    const p = await rm.profile(one.party_id, {});
+    expect(p.opportunities.filter((o) => CREDIT_PRODUCTS.includes(o.product))).toEqual([]);
+    const listed = await new PredictiveService(pool).people(one.product, null, {}, 100_000);
+    expect(listed.items.map((x) => x.partyId)).not.toContain(one.party_id);
+    expect(listed.total).toBeGreaterThan(0);
   });
 });
 

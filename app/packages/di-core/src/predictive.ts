@@ -3,6 +3,7 @@
 // one count, and whether earlier suggestions were taken up (DI's "Successful Suggestions"). Everything
 // is limited to the user's purview. A suggestion a person declined is left out while it is suppressed.
 import type { Pool } from '@dinext/tenant-db';
+import { NOT_HELD_CREDIT } from './creditHold.ts';
 import { CoreError, type CoreContext } from './referrals.ts';
 
 /** Deposit balance bands, as DI's Products to Suggest report splits them. */
@@ -31,6 +32,9 @@ const last4 = (partyId: number) => String(10_004_520 + partyId).slice(-4);
 
 export class PredictiveService {
   constructor(private readonly pool: Pool) {}
+
+  /** For other queries over cdm_suggestion (aliased x): no credit for someone who is behind. */
+  static readonly NOT_HELD_CREDIT = NOT_HELD_CREDIT;
 
   /**
    * Why people are at risk of leaving, rolled up across them: each attrition factor, how many people in
@@ -72,7 +76,7 @@ export class PredictiveService {
     const [rows] = await this.pool.query(
       `SELECT x.product, ${BAND_SQL} AS band, COUNT(*) AS n, MAX(x.run_date) AS run, MAX(x.model_version) AS model
          FROM cdm_suggestion x JOIN cdm_party p ON p.party_id = x.party_id JOIN cdm_location b ON b.int_id = p.primary_branch_id LEFT JOIN ${BALANCES} d ON d.party_id = x.party_id
-        WHERE x.likelihood >= ? AND NOT EXISTS (SELECT 1 FROM mod_suggestion_decline m WHERE m.suggestion_id = x.suggestion_id AND m.reversed_at IS NULL AND m.suppressed_until >= CURDATE()) AND ${NOT_DECEASED}${s.sql}
+        WHERE x.likelihood >= ? AND NOT EXISTS (SELECT 1 FROM mod_suggestion_decline m WHERE m.suggestion_id = x.suggestion_id AND m.reversed_at IS NULL AND m.suppressed_until >= CURDATE()) AND ${NOT_DECEASED} AND ${NOT_HELD_CREDIT}${s.sql}
         GROUP BY x.product, band`,
       [minLikelihood, ...s.params],
     );
@@ -92,7 +96,7 @@ export class PredictiveService {
     const [rows] = await this.pool.query(
       `SELECT x.party_id, p.first_name, p.last_name, b.name AS branch, x.likelihood, COALESCE(d.bal, 0) AS bal, x.reason, ${BAND_SQL} AS band
          FROM cdm_suggestion x JOIN cdm_party p ON p.party_id = x.party_id JOIN cdm_location b ON b.int_id = p.primary_branch_id LEFT JOIN ${BALANCES} d ON d.party_id = x.party_id
-        WHERE x.product = ? AND x.likelihood >= ? AND NOT EXISTS (SELECT 1 FROM mod_suggestion_decline m WHERE m.suggestion_id = x.suggestion_id AND m.reversed_at IS NULL AND m.suppressed_until >= CURDATE()) AND ${NOT_DECEASED}${s.sql}
+        WHERE x.product = ? AND x.likelihood >= ? AND NOT EXISTS (SELECT 1 FROM mod_suggestion_decline m WHERE m.suggestion_id = x.suggestion_id AND m.reversed_at IS NULL AND m.suppressed_until >= CURDATE()) AND ${NOT_DECEASED} AND ${NOT_HELD_CREDIT}${s.sql}
         ${band ? 'HAVING band = ?' : ''} ORDER BY x.likelihood DESC, bal DESC, x.party_id`,
       [product, minLikelihood, ...s.params, ...(band ? [band] : [])],
     );
