@@ -1,7 +1,7 @@
 // @vitest-environment node
 // Choosing peers by size, state or name from NCUA's files, and saving the choice by approval.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Block, TableBlock } from '@dinext/block-schemas';
+import { validateBlock, type Block, type TableBlock } from '@dinext/block-schemas';
 import { ApprovalStore } from '@dinext/di-core';
 import { SemanticService } from '@dinext/semantic';
 import { savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
@@ -36,7 +36,12 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
   const ask = async (said: string) => {
     const texts: string[] = [];
     const blocks: Block[] = [];
-    const sink: RunSink = { signal: new AbortController().signal, routing: () => {}, plan: () => 'blk_plan00000000', step: () => {}, text: async (m) => void texts.push(m), block: async (b) => void blocks.push(b), suggestion: () => {} };
+    const sink: RunSink = { signal: new AbortController().signal, routing: () => {}, plan: () => 'blk_plan00000000', step: () => {}, text: async (m) => void texts.push(m), block: async (b) => {
+      // What the screen would refuse to show must fail here too.
+      const checked = validateBlock(b);
+      expect(checked.ok, JSON.stringify(checked)).toBe(true);
+      blocks.push(b);
+    }, suggestion: () => {} };
     const out = await runModuleOffline(spec, { runId: 'R-peers', threadId: `thr_${Math.random().toString(36).slice(2, 10)}`, text: said, user: { id: 'user:9229', name: 'Dana Lee', title: 'President and CEO' }, tenant: { name: 'Test' }, modules: ['peers'] }, { gateway }, sink);
     return { text: texts.join(' '), blocks, out };
   };

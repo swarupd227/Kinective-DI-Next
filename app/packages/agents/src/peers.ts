@@ -8,6 +8,11 @@ import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.
 import type { ScorecardRow } from './scorecard.ts';
 
 const NAMED_LIMIT = 5;
+/** The last day of the peers' quarter: a table says what date its figures are for. */
+const peersAsOf = () => {
+  const [q, year] = peerQuarter().split(' ');
+  return `${year}-${['03-31', '06-30', '09-30', '12-31'][Number(q!.slice(1)) - 1]}`;
+};
 
 const pct = (v: number | null, places: number) => (v === null ? '—' : `${v.toFixed(places)}%`);
 const size = (v: number) => `$${(v / 1e9).toFixed(2)}B`;
@@ -84,8 +89,8 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       }
       return { measure: r.label, ours: pct(r.actual, r.places), median: pct(s?.median ?? null, r.places), beats: beats === null ? '—' : `${beats}% of them`, count: s ? String(s.count) : '—' };
     });
-    const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('beats', 'We do better than'), text('count', 'Filed')], found, peerQuarter());
-    const list = moduleTable(spec, members.length > 20 ? 'The 20 largest in the group' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', 'Credit union'), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peerQuarter());
+    const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('beats', 'We do better than'), text('count', 'Filed')], found, peersAsOf());
+    const list = moduleTable(spec, members.length > 20 ? 'The 20 largest in the group' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', 'Credit union'), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
     const saved = await savedPeers(deps.pool);
     const same = JSON.stringify(saved.definition) === JSON.stringify(d);
     return {
@@ -109,7 +114,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
         ...rows.map((r) => ({ measure: r.label, ours: pct(r.actual, r.places), ...Object.fromEntries(shown.map((m, i) => [`c${i}`, pct(peerValue(m, r.key), r.places)])) })),
         { measure: 'Total assets', ours: '—', ...Object.fromEntries(shown.map((m, i) => [`c${i}`, size(m[4])])) },
       ],
-      peerQuarter(),
+      peersAsOf(),
     );
     return { text: `${lead} ${shown.map(named).join('; ')}. ${peerQuarter()} filings. ${DEMO}`, blocks: [table], suggestions: ['What is our peer group?'] };
   };
