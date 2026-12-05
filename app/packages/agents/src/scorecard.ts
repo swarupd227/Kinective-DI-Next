@@ -162,7 +162,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
         { field: 'peer', headerName: 'Peer median', type: 'text' },
         { field: 'vsPeer', headerName: 'Against peers', type: 'text' },
         ...(s.rows.some((r) => r.beats != null) ? [{ field: 'beats', headerName: 'Better than', type: 'text' as const }] : []),
-        { field: 'trend', headerName: 'Last five quarters', type: 'text' },
+        { field: 'trend', headerName: 'Trend', type: 'text' },
       ];
       const block = moduleTable(
         { agent: 'Report Builder', sources: [{ kind: 'table', label: institutionType === 'bank' ? 'The Call Report, month-end history and the 2026 plan' : 'The 5300, month-end history and the 2026 plan', ref: 'table:fin_benchmark' }] },
@@ -177,7 +177,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
       // A measure behind plan opens what drives it (E5).
       const acted = withRowActions(block, s.rows.map((r) => (r.vsPlan === 'Behind' && DRIVERS[r.key] ? { actions: DRIVERS[r.key]!.map((d) => ({ label: d.label, link: askLink(d.ask) })) } : undefined)));
       return {
-        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative).' : `Plan: the 2026 budget. Peers: medians of ${s.peers}, Q2 2026, computed by DI from NCUA 5300 data. Within ${PEER_HAIR} points reads In line. Our figures are demo data.` } as Block,
+        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative). Trend: the last five quarters.' : `Plan: the 2026 budget. Peers: medians of ${s.peers}, Q2 2026, computed by DI from NCUA 5300 data. Within ${PEER_HAIR} points reads In line. Our figures are demo data. Trend: the last five quarters.` } as Block,
         take: { headline: s.headline, action: first ? { label: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?`, ask: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?` } : { label: 'What changed since last quarter?', ask: 'What changed since last quarter-end?' } },
       };
     },
