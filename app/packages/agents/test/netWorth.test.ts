@@ -106,7 +106,7 @@ describe('asking about the net worth ratio', () => {
     const cases: [string, Record<string, unknown>][] = [
       ['Is our ROA high enough to keep the net worth ratio steady if assets grow 6% a year?', { need_roa: true, asset_growth_pct: 6 }],
       ['Is ROA high enough to keep the net worth ratio steady while assets grow at the planned rate?', { need_roa: true, planned: true }],
-      ['What return on assets do we need to hold our net worth ratio?', { need_roa: true }],
+      ['What return on assets do we need to hold our net worth ratio?', { need_roa: true, how_much: true }],
     ];
     for (const [text, args] of cases) {
       expect(NET_WORTH_REQUEST.test(text), text).toBe(true);
@@ -309,8 +309,11 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     expect(projectNetWorth(q.at(-1)!, { roaPct: need, growthPct: 6 }).at(-1)!.ratio).toBeCloseTo(q.at(-1)!.ratio, 1);
     for (const block of holds.blocks!) expect(blockSchema.safeParse(block).success).toBe(true);
     expect((await run('nw_outlook', { need_roa: true, asset_growth_pct: 30 })).text).toMatch(/^\*\*No\.\*\*[\s\S]*short of that/);
+    const much = await run('nw_outlook', { need_roa: true, how_much: true });
+    expect(much.text).toMatch(/^\*\*About [\d.]+%\*\*[\s\S]*You named no growth rate/);
+    expect(JSON.stringify(holds.blocks![0]!.data)).toContain('Assets +6.0% a year (asked)');
     const planned = await run('nw_outlook', { need_roa: true, planned: true });
-    expect(planned.text).toMatch(/share growth plan/);
+    expect(planned.text).toMatch(/plan grows shares 4\.5%[\s\S]*\*\*0\.47%\*\*/);
   });
 
   it('answers each follow-up from the accounts, loans and ledger', async () => {
