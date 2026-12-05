@@ -76,6 +76,16 @@ const versus = (actual: number | null, ref: number | null, good: Good, places: n
   return (good === 'up' ? gap > 0 : gap < 0) ? 1 : -1;
 };
 
+/** Within this many percentage points of a peer median reads "In line", whichever side it falls. */
+export const PEER_HAIR = 0.03;
+export const besidePeers = (actual: number | null, peer: number | null, good: 'up' | 'down', places: number) => {
+  if (actual === null || peer === null) return 0;
+  const gap = Number(actual.toFixed(places)) - Number(peer.toFixed(places));
+  // The small allowance keeps 0.73 against 0.70 inside the hair despite floating point.
+  if (Math.abs(gap) <= PEER_HAIR + 1e-9) return 0;
+  return (good === 'up' ? gap > 0 : gap < 0) ? 1 : -1;
+};
+
 export async function boardScorecard(svc: SemanticService, pool: Pool, institutionType: 'credit_union' | 'bank') {
   const lines = institutionType === 'bank' ? BANK : CU;
   const [bench] = (await pool.query('SELECT kind, metric, value, source FROM fin_benchmark').catch(() => [[]])) as [{ kind: string; metric: string; value: number; source: string }[]];
@@ -111,7 +121,7 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
     const plan = ref('plan', l.key);
     const peer = ref('peer', l.key);
     const p = versus(actual, plan, l.good, l.places);
-    const q = versus(actual, peer, l.good, l.places);
+    const q = l.good === 'target' ? versus(actual, peer, l.good, l.places) : besidePeers(actual, peer, l.good, l.places);
     // A rank only beside a median that came from NCUA's files; a target has no better direction.
     const ranked = actual !== null && l.good !== 'target' && bench.some((x) => x.kind === 'peer' && x.metric === l.key && /NCUA 5300/.test(x.source));
     const shown = ranked ? Number(actual!.toFixed(l.places)) : 0;
@@ -167,7 +177,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
       // A measure behind plan opens what drives it (E5).
       const acted = withRowActions(block, s.rows.map((r) => (r.vsPlan === 'Behind' && DRIVERS[r.key] ? { actions: DRIVERS[r.key]!.map((d) => ({ label: d.label, link: askLink(d.ask) })) } : undefined)));
       return {
-        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative).' : `Plan: the 2026 budget. Peers: medians of ${s.peers}, Q2 2026, computed by DI from NCUA 5300 data. Our figures are demo data.` } as Block,
+        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative).' : `Plan: the 2026 budget. Peers: medians of ${s.peers}, Q2 2026, computed by DI from NCUA 5300 data. Within ${PEER_HAIR} points reads In line. Our figures are demo data.` } as Block,
         take: { headline: s.headline, action: first ? { label: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?`, ask: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?` } : { label: 'What changed since last quarter?', ask: 'What changed since last quarter-end?' } },
       };
     },

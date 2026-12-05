@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { CoreError } from '@dinext/di-core';
 import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, PEER_GROUP_FLOOR, peerLabel, peerMembers, peerQuarter, peerStats, peerValue, savedPeers, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
-import type { ScorecardRow } from './scorecard.ts';
+import { besidePeers, type ScorecardRow } from './scorecard.ts';
 
 const NAMED_LIMIT = 5;
 /** The last day of the peers' quarter: a table says what date its figures are for. */
@@ -84,8 +84,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       const beats = ours === null || r.good === 'target' ? null : groupBeaten(members, r.key, ours, r.good);
       if (ours !== null && s && r.good !== 'target') {
         judged += 1;
-        const mid = Number(s.median.toFixed(r.places));
-        if (ours === mid || (r.good === 'up' ? ours > mid : ours < mid)) better += 1;
+        if (besidePeers(ours, s.median, r.good, r.places) >= 0) better += 1;
       }
       return { measure: r.label, ours: pct(r.actual, r.places), median: pct(s?.median ?? null, r.places), beats: beats === null ? '—' : `${beats}% of them`, count: s ? String(s.count) : '—' };
     });
