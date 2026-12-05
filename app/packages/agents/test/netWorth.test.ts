@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { blockSchema } from '@dinext/block-schemas';
 import { AlcoService, BudgetService, capitalOptions, depositRateMoves, holdingGrowthPct, IrrService, NetWorthDrillService, lossesToCross, NetWorthService, projectNetWorth, ratioBridge, recentPace, stressPace, TaskService, type CapitalQuarter } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
-import { netWorthModule, netWorthWatch, NET_WORTH_REQUEST, scenarioIn, type NetWorthDeps } from '../src/netWorth.ts';
+import { neededRoa, netWorthModule, netWorthWatch, NET_WORTH_REQUEST, scenarioIn, type NetWorthDeps } from '../src/netWorth.ts';
 import { stressIn } from '../src/netWorthAsks.ts';
 import { moveName } from '../src/netWorthWhatIf.ts';
 import { boardScorecard } from '../src/scorecard.ts';
@@ -100,6 +100,18 @@ describe('asking about the net worth ratio', () => {
     expect(spec.exact!.test('Is subordinated debt an option for us?')).toBe(true);
     expect(spec.exact!.test('How likely is our net worth ratio to fall below 7% under stress?')).toBe(false);
     expect(spec.exact!.test('What moved our net worth ratio?')).toBe(false);
+  });
+
+  it('reads whether the return on assets keeps up with growth', () => {
+    const cases: [string, Record<string, unknown>][] = [
+      ['Is our ROA high enough to keep the net worth ratio steady if assets grow 6% a year?', { need_roa: true, asset_growth_pct: 6 }],
+      ['Is ROA high enough to keep the net worth ratio steady while assets grow at the planned rate?', { need_roa: true, planned: true }],
+      ['What return on assets do we need to hold our net worth ratio?', { need_roa: true }],
+    ];
+    for (const [text, args] of cases) {
+      expect(NET_WORTH_REQUEST.test(text), text).toBe(true);
+      expect(toolFor(text), text).toEqual({ tool: 'nw_outlook', args });
+    }
   });
 
   it('reads a stress in plain words', () => {
@@ -286,6 +298,19 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     expect(note.change.apply.notes).toMatch(/358 bp above the 7% well-capitalized line.*earnings added 94 bp, asset growth took away 38 bp.*a thin margin/);
     // The saved task holds 500 characters: the whole note has to fit.
     expect(note.change.apply.notes.length).toBeLessThanOrEqual(500);
+  });
+
+  it('says whether the return on assets is enough at a growth rate, and what it would take', async () => {
+    const q = await deps.capital.quarters();
+    const holds = await run('nw_outlook', { need_roa: true, asset_growth_pct: 6 });
+    expect(holds.text).toMatch(/^\*\*(Yes|No)\.\*\* To hold the net worth ratio at [\d.]+% while total assets grow 6\.0% a year, we need a return on assets of about \*\*0\.6\d%\*\*/);
+    expect(holds.text).not.toMatch(/NaN|undefined|Infinity/);
+    const need = neededRoa(q.at(-1)!, 6);
+    expect(projectNetWorth(q.at(-1)!, { roaPct: need, growthPct: 6 }).at(-1)!.ratio).toBeCloseTo(q.at(-1)!.ratio, 1);
+    for (const block of holds.blocks!) expect(blockSchema.safeParse(block).success).toBe(true);
+    expect((await run('nw_outlook', { need_roa: true, asset_growth_pct: 30 })).text).toMatch(/^\*\*No\.\*\*[\s\S]*short of that/);
+    const planned = await run('nw_outlook', { need_roa: true, planned: true });
+    expect(planned.text).toMatch(/share growth plan/);
   });
 
   it('answers each follow-up from the accounts, loans and ledger', async () => {

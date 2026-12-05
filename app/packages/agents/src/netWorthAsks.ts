@@ -14,6 +14,17 @@ export const OPTIONS = re(String.raw`\b(?:how (?:can|do|could|should|would) (?:w
 const STRESSED = [String.raw`\bstress\w*\b[\s\S]*${NW}`, String.raw`${NW}[\s\S]*\bstress`, String.raw`\bif\b[^.?!]*\b(?:losses|charge[- ]offs|provisions?|rates)\b[^.?!]*${NW}`, String.raw`${NW}[^.?!]*\bif\b[^.?!]*\b(?:losses|charge[- ]offs|provisions?|rates)\b`];
 export const STRESS_ASK = re(...STRESSED);
 export const OUTLOOK = re(String.raw`${NW}[^.?!]*\b(?:if|heading|outlook|projected|projection|next year|next (?:four|eight|4|8) quarters)\b`, String.raw`\bproject(?: (?:our|the))? ${NW}`, String.raw`\bif\b[^.?!]*\b(?:shares?|deposits?|assets?|earnings|net income|roa|return on assets)\b[^.?!]*${NW}`, String.raw`\bwhen (?:would|could|will|does) [^.?!]*${NW}[^.?!]*\b(?:below|under|cross)`, ...STRESSED);
+/** Whether the return on assets keeps up with asset growth, or what return it would take. */
+const ROA = String.raw`(?:\broa\b|\breturn on assets\b)`;
+const KEEPS = String.raw`\b(?:enough|keep|keeps|hold|holds|maintain|sustain|steady)\b`;
+export const ENOUGH = re(String.raw`${ROA}[^?!]*${KEEPS}[^?!]*(?:${NW}|capital ratio)`, String.raw`${ROA}[^?!]*(?:${NW}|capital ratio)[^?!]*${KEEPS}`, String.raw`\b(?:what|how much) ${ROA}\b[^?!]*\b(?:need|require)\w*\b[^?!]*(?:${NW}|capital ratio)`);
+/** The growth a question about enough return names: a figure, the plan's, or neither (the recent pace). */
+export function growthAsked(text: string): { growth?: number; planned?: true } {
+  const n = /\bgrow\w*\b[^.?!%]{0,25}?(\d+(?:\.\d+)?)\s*%/i.exec(text) ?? /(\d+(?:\.\d+)?)\s*%(?: a year| annual(?:ly)?)? (?:asset |share |deposit )?growth\b/i.exec(text);
+  if (n) return { growth: Number(n[1]) };
+  return /\b(?:planned|plan|budget(?:ed)?)\b/i.test(text) ? { planned: true } : {};
+}
+
 /** The history on one chart. */
 export const TREND = re(String.raw`${NW}[^.?!]*\b(?:last|past|previous) (?:\d{1,2}|two|three|four|five|eight|twelve) (?:quarters|years)\b`, String.raw`\b(?:trend|history|chart|graph|plot)\b[^.?!]*\b(?:last|past|previous) (?:\d{1,2}|two|three|eight|twelve) (?:quarters|years)\b[^.?!]*${NW}`, String.raw`${NW}[^.?!]*\bon (?:a|one) chart\b`, String.raw`\b(?:trend|history) (?:of|in) (?:our |the )?${NW}`, String.raw`${NW} (?:trend|history)\b`);
 const MARKS = String.raw`(?:well[- ]capitali[sz]ed|\bcculr\b|board(?:['’]s)? floor|thresholds?|risk[- ]based)`;
@@ -92,7 +103,7 @@ export const limitIn = (text: string): Limit | null => (Object.keys(LIMITS) as L
 
 /** Odds belong to the simulation, which draws thousands of paths. */
 const NOT_ODDS = String.raw`^(?![^]*\b(?:how likely|chance|odds|probability)\b)`;
-const FOLLOW_UPS = [...Object.values(WHY), ...Object.values(MOVES), REPRICE, GROWTH_TARGET, FLOOR, AGENDA, REVIEW, ...Object.values(LIMITS)];
+const FOLLOW_UPS = [ENOUGH, ...Object.values(WHY), ...Object.values(MOVES), REPRICE, GROWTH_TARGET, FLOOR, AGENDA, REVIEW, ...Object.values(LIMITS)];
 const ANY = [DONE, SEND, NOTE, BRIEF, OPTIONS, OUTLOOK, TREND, TARGET, EARNED, GREW, MOVED, ...FOLLOW_UPS];
 const among = (all: RegExp[]) => new RegExp(String.raw`${NOT_ODDS}[^]*?(?:${all.map((r) => r.source.replace(/^\^/, '(?<![^])')).join('|')})`, 'i');
 export const NET_WORTH_REQUEST = among(ANY);

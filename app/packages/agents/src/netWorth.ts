@@ -7,7 +7,7 @@ import type { Block, ListBlock } from '@dinext/block-schemas';
 import { assetRoom, capitalOptions, CoreError, holdingGrowthPct, lossesToCross, NET_WORTH_FLOORS, OPTION_SIZES, periodBridge, projectNetWorth, ratioBridge, recentPace, shortDay, STRESS, stressPace, type CapitalOption, type CapitalQuarter, type NetWorthDrillService, type NetWorthService, type Projected, type RateCut, type RateShock, type Stress, type TaskService } from '@dinext/di-core';
 import { newBlockId } from './answer.ts';
 import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec, type ModuleView } from './moduleAgent.ts';
-import { AGENDA, BRIEF, DONE, EARNED, FLOOR, GREW, GROWTH_TARGET, limitIn, moveIn, NET_WORTH_EXACT, NET_WORTH_REQUEST, NOTE, OPTIONS, OUTLOOK, REPRICE, REVIEW, SEND, sizesIn, stressIn, TARGET, TREND, whyIn, type Limit } from './netWorthAsks.ts';
+import { AGENDA, BRIEF, DONE, EARNED, ENOUGH, FLOOR, growthAsked, GREW, GROWTH_TARGET, limitIn, moveIn, NET_WORTH_EXACT, NET_WORTH_REQUEST, NOTE, OPTIONS, OUTLOOK, REPRICE, REVIEW, SEND, sizesIn, stressIn, TARGET, TREND, whyIn, type Limit } from './netWorthAsks.ts';
 import { bp, capital1, FROM, gap, money, p2, signed, type NwKit, type Scorecard } from './netWorthKit.ts';
 import { moveFrom, whatIfTools, type WhatIfDeps } from './netWorthWhatIf.ts';
 import { whyTools } from './netWorthWhy.ts';
@@ -63,6 +63,20 @@ const illustrative = (q: CapitalQuarter[]) => {
   return q.some((x) => x.filed === false) && first ? `Quarters before ${first.label} are DI’s illustrative history, not filed 5300s.` : '';
 };
 const quarters = (n: number) => `${n} ${n === 1 ? 'quarter' : 'quarters'}`;
+
+/** The return on assets at which the ratio ends a year where it started, at the given asset growth. */
+export function neededRoa(from: Parameters<typeof projectNetWorth>[0], growthPct: number) {
+  const now = from.netWorth / from.assets;
+  let low = -20;
+  let high = 40;
+  for (let i = 0; i < 60; i += 1) {
+    const mid = (low + high) / 2;
+    const end = projectNetWorth(from, { roaPct: mid, growthPct }).at(-1)!;
+    if (end.netWorth / end.assets > now) high = mid;
+    else low = mid;
+  }
+  return Math.round(high * 100) / 100;
+}
 
 /** The pace a question asks about, over the recent one. */
 export function scenarioIn(text: string, pace: { roaPct: number; growthPct: number }) {
@@ -331,6 +345,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
 - nw_earnings (quarter, such as "Q3 2026"): what earned the net worth, line by line against the quarter before.
 - nw_assets (quarter): what grew total assets and what funded them.
 - nw_trend (asked_quarters): the filed ratio on one chart.
+- nw_outlook with need_roa true (and asset_growth_pct, or planned true for the planned rate): whether return on assets is enough to keep the ratio steady as assets grow, and the return it would take.
 - nw_outlook (asset_growth_pct, roa_pct, losses_up_pct, rates_bp, all optional; of: shares, deposits or assets, the word the question used for what grows): where the ratio is heading over eight quarters, a what-if, and a stress case (losses_up_pct 100 and rates_bp 200 unless the question gives others).
 - nw_target (lines, peer_trend): the ratio against the board's plan, peers and NCUA's lines.
 - nw_options: standard moves sized in basis points, largest first. "How can we improve it?"
@@ -369,6 +384,10 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       if (review) return { tool: 'nw_review', args: { portfolio: review[1]!.trim() } };
       // A one-line request for the lot comes before any single question within it.
       if (!(BRIEF.test(t) && /\bline[- ]by[- ]line\b/i.test(t))) {
+        if (ENOUGH.test(t)) {
+          const g = growthAsked(t);
+          return { tool: 'nw_outlook', args: { need_roa: true, ...(g.growth !== undefined ? { asset_growth_pct: g.growth } : {}), ...(g.planned ? { planned: true } : {}) } };
+        }
         if (REPRICE.test(t)) return { tool: 'nw_reprice', args: {} };
         if (GROWTH_TARGET.test(t)) return { tool: 'nw_growth', args: {} };
         const move = moveIn(t);
@@ -574,11 +593,28 @@ Projections and option sizes are DI's estimates, not forecasts or advice.`,
       {
         name: 'nw_outlook',
         description: 'Where the net worth ratio is heading over eight quarters at the recent pace, the asset growth that would hold it level, a what-if for asset growth or return on assets, and a stress case for loan losses and a rate move.',
-        input: z.object({ asset_growth_pct: z.number().min(-30).max(60).optional(), roa_pct: z.number().min(-3).max(5).optional(), of: z.enum(['shares', 'deposits', 'assets']).optional(), question: z.string().max(200).optional(), losses_up_pct: z.number().min(0).max(1000).optional(), rates_bp: z.number().int().min(-400).max(400).optional() }).strict(),
-        run: async (a: { asset_growth_pct?: number; roa_pct?: number; of?: 'shares' | 'deposits' | 'assets'; question?: string; losses_up_pct?: number; rates_bp?: number }, ctx) => {
+        input: z.object({ asset_growth_pct: z.number().min(-30).max(60).optional(), roa_pct: z.number().min(-3).max(5).optional(), of: z.enum(['shares', 'deposits', 'assets']).optional(), question: z.string().max(200).optional(), losses_up_pct: z.number().min(0).max(1000).optional(), rates_bp: z.number().int().min(-400).max(400).optional(), need_roa: z.boolean().optional(), planned: z.boolean().optional() }).strict(),
+        run: async (a: { need_roa?: boolean; planned?: boolean; asset_growth_pct?: number; roa_pct?: number; of?: 'shares' | 'deposits' | 'assets'; question?: string; losses_up_pct?: number; rates_bp?: number }, ctx) => {
           guard(ctx);
           const { q, now, bench, pace } = await load();
           if (!pace) throw new CoreError('NOT_FOUND', 'DI needs a year’s income figures to project the ratio.');
+          if (a.need_roa) {
+            const THIS_YEAR = 2026;
+            const plannedLine = a.asset_growth_pct === undefined && a.planned && deps.budgetLines ? (await deps.budgetLines(THIS_YEAR).catch(() => [])).find((l) => l.metric === 'deposit_growth') : undefined;
+            const rate = a.asset_growth_pct ?? plannedLine?.value ?? pace.growthPct;
+            const source = a.asset_growth_pct !== undefined ? '' : plannedLine ? `, this year’s share growth plan (the budget plans shares, so DI assumes total assets grow with them)` : `, the last year’s pace${a.planned ? ' (no planned growth rate is on file)' : ''}`;
+            const need = neededRoa(now, rate);
+            const enough = pace.roaPct >= need;
+            const gapBp = Math.round(Math.abs(pace.roaPct - need) * 100);
+            const path = projectNetWorth(now, { growthPct: rate, roaPct: pace.roaPct }, 8);
+            const rates = [...new Set([3, 6, 9, Math.round(rate * 10) / 10])].sort((x, y) => x - y);
+            const needs = tableOf('Return on assets needed to hold the ratio', ctx.runId, 'networth.needed', [{ field: 'growth', headerName: 'Asset growth a year', type: 'text' }, { field: 'need', headerName: 'Return needed', type: 'text' }, { field: 'spare', headerName: 'Ours against it', type: 'text' }], rates.map((g) => { const r = neededRoa(now, g); const d = Math.round((pace.roaPct - r) * 100); return { growth: `${g.toFixed(1)}%`, need: p2(r), spare: `${Math.abs(d)} bp ${d >= 0 ? 'above' : 'short'}` }; }));
+            return {
+              text: `**${enough ? 'Yes' : 'No'}.** To hold the net worth ratio at ${p2(now.ratio)} while total assets grow ${rate.toFixed(1)}% a year${source}, we need a return on assets of about **${p2(need)}**. Over the last four quarters it was **${p2(pace.roaPct)}**, ${gapBp} bp ${enough ? 'more than' : 'short of'} that. At that return and growth the ratio goes from ${p2(now.ratio)} to ${p2(path[3]!.ratio)} by ${path[3]!.label}. DI’s estimate: it keeps the rate of return steady.`,
+              blocks: [needs, chart(ctx.runId, q, [{ name: `Assets +${rate.toFixed(1)}%`, path }], bench.plan?.value, bench.peer)],
+              suggestions: ['What happens to our net worth ratio under a stress case?', 'How can we improve our net worth ratio?'],
+            };
+          }
           const asked = a.question ? scenarioIn(a.question, pace) : null;
           const growth = a.asset_growth_pct ?? asked?.growthPct;
           const roa = a.roa_pct ?? asked?.roaPct;
