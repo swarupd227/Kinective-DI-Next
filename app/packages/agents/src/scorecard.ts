@@ -86,6 +86,9 @@ export const besidePeers = (actual: number | null, peer: number | null, good: 'u
   return (good === 'up' ? gap > 0 : gap < 0) ? 1 : -1;
 };
 
+/** Under the scorecard's title. A block's subtitle holds 200 characters, whichever peer group is named. */
+export const scorecardNote = (peers: string) => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 medians from NCUA data. Within ${PEER_HAIR} points is In line. Trend: five quarters. Ours is demo data.`;
+
 export async function boardScorecard(svc: SemanticService, pool: Pool, institutionType: 'credit_union' | 'bank') {
   const lines = institutionType === 'bank' ? BANK : CU;
   const [bench] = (await pool.query('SELECT kind, metric, value, source FROM fin_benchmark').catch(() => [[]])) as [{ kind: string; metric: string; value: number; source: string }[]];
@@ -177,7 +180,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
       // A measure behind plan opens what drives it (E5).
       const acted = withRowActions(block, s.rows.map((r) => (r.vsPlan === 'Behind' && DRIVERS[r.key] ? { actions: DRIVERS[r.key]!.map((d) => ({ label: d.label, link: askLink(d.ask) })) } : undefined)));
       return {
-        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative). Trend: the last five quarters.' : `Plan: the 2026 budget. Peers: medians of ${s.peers}, Q2 2026, computed by DI from NCUA 5300 data. Within ${PEER_HAIR} points reads In line. Our figures are demo data. Trend: the last five quarters.` } as Block,
+        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: the 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians (illustrative). Trend: the last five quarters.' : scorecardNote(s.peers) } as Block,
         take: { headline: s.headline, action: first ? { label: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?`, ask: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?` } : { label: 'What changed since last quarter?', ask: 'What changed since last quarter-end?' } },
       };
     },

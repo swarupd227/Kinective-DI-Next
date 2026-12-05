@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { besidePeers } from '../src/scorecard.ts';
+import { peerLabel, STATES } from '@dinext/tenant-db';
+import { besidePeers, scorecardNote } from '../src/scorecard.ts';
 
 describe('scorecard against peers', () => {
   it('reads a difference of up to 0.03 points as in line, either side', () => {
@@ -12,5 +13,11 @@ describe('scorecard against peers', () => {
     expect(besidePeers(3.18, 3.37, 'up', 2)).toBe(-1);
     expect(besidePeers(0.92, 0.81, 'up', 2)).toBe(1);
     expect(besidePeers(67.8, 71.2, 'down', 1)).toBe(1);
+  });
+});
+
+describe('the note under the scorecard', () => {
+  it('fits a block subtitle with the longest peer group', () => {
+    for (const state of Object.keys(STATES)) expect(scorecardNote(peerLabel({ state, min: 12.25e9, max: 99.75e9 })).length, state).toBeLessThanOrEqual(200);
   });
 });
