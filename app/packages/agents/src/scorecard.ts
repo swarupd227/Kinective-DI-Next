@@ -170,7 +170,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
         runId,
         'board.scorecard',
         cols,
-        s.rows.map((r) => ({ measure: r.label, actual: fmt(r.actual, r.places), plan: fmt(r.plan, r.places), vsPlan: r.vsPlan, peer: fmt(r.peer, r.places), vsPeer: r.vsPeer, beats: r.beats == null ? '—' : `${r.beats}% of peers`, trend: r.trend.length ? r.trend.map((v) => (v === null ? '—' : v.toFixed(r.places))).join(' → ') : '—' })),
+        s.rows.map((r) => ({ measure: r.label, actual: fmt(r.actual, r.places), plan: fmt(r.plan, r.places), vsPlan: r.vsPlan, peer: fmt(r.peer, r.places), vsPeer: r.vsPeer, beats: r.beats == null ? '—' : `${r.beats}% of peers`, trend: r.trend.length ? r.trend.map((v) => (v === null ? '—' : v.toFixed(r.places))).join('→') : '—' })),
         `${s.asOf.slice(0, 10)}`,
       );
       const first = s.behind[0];

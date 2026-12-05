@@ -89,7 +89,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       return { measure: r.label, ours: pct(r.actual, r.places), median: pct(s?.median ?? null, r.places), beats: beats === null ? '—' : `${beats}% of them`, count: s ? String(s.count) : '—' };
     });
     const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('beats', 'We do better than'), text('count', 'Filed')], found, peersAsOf());
-    const list = moduleTable(spec, members.length > 20 ? 'The 20 largest in the group' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', 'Credit union'), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
+    const list = moduleTable(spec, members.length > 20 ? 'Group’s 20 largest' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', 'Credit union'), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
     const saved = await savedPeers(deps.pool);
     const same = JSON.stringify(saved.definition) === JSON.stringify(d);
     return {
