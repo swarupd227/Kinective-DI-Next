@@ -308,6 +308,7 @@ describe.skipIf(!up)('Dana’s net worth ratio', () => {
     const need = neededRoa(q.at(-1)!, 6);
     expect(projectNetWorth(q.at(-1)!, { roaPct: need, growthPct: 6 }).at(-1)!.ratio).toBeCloseTo(q.at(-1)!.ratio, 1);
     for (const block of holds.blocks!) expect(blockSchema.safeParse(block).success).toBe(true);
+    expect((holds.blocks![1]!.data.markLines as { tone?: string }[]).map((m) => m.tone)).toEqual(['neutral', 'neutral']);
     expect((await run('nw_outlook', { need_roa: true, asset_growth_pct: 30 })).text).toMatch(/^\*\*No\.\*\*[\s\S]*short of that/);
     const much = await run('nw_outlook', { need_roa: true, how_much: true });
     expect(much.text).toMatch(/^\*\*About [\d.]+%\*\*[\s\S]*You named no growth rate/);

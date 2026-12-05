@@ -197,7 +197,7 @@ export function netWorthModule(deps: NetWorthDeps): ModuleSpec {
   /** The filed ratio, and where each path takes it from the latest quarter. */
   const chart = (runId: string, q: CapitalQuarter[], paths: { name: string; path: Projected[] }[], plan: number | undefined, peer?: { value: number; source: string } | null, peers: { label: string; ratio: number; source?: string }[] = []): Block => {
     const asOf = peer?.source.match(/Q[1-4] \d{4}/)?.[0];
-    const lines = [...(plan !== undefined ? [{ value: plan, label: `Plan ${p2(plan)}` }] : []), ...(peer && !peers.length ? [{ value: peer.value, label: `Peer median ${p2(peer.value)}${asOf ? ` (${asOf})` : ''}` }] : [])];
+    const lines = [...(plan !== undefined ? [{ value: plan, label: `Plan ${p2(plan)}`, tone: 'neutral' as const }] : []), ...(peer && !peers.length ? [{ value: peer.value, label: `Peer median ${p2(peer.value)}${asOf ? ` (${asOf})` : ''}`, tone: 'neutral' as const }] : [])];
     const now = q.at(-1)!;
     const keys = paths.map((_, i) => `p${i}`);
     const peerAt = (label: string) => peers.find((x) => x.label === label)?.ratio ?? null;

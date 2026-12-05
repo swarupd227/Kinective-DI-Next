@@ -520,6 +520,12 @@
               "label": {
                 "type": "string",
                 "maxLength": 40
+              },
+              "tone": {
+                "type": "string",
+                "enum": [
+                  "neutral"
+                ]
               }
             },
             "required": [

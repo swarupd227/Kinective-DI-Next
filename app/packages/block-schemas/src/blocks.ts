@@ -76,7 +76,7 @@ export const chartData = z.strictObject({
     })
     .optional(),
   legend: z.boolean().optional(),
-  markLines: z.array(z.strictObject({ value: z.number(), label: z.string().max(40) })).max(4).optional(),
+  markLines: z.array(z.strictObject({ value: z.number(), label: z.string().max(40), tone: z.enum(['neutral']).optional() })).max(4).optional(),
   sampled: z.boolean().optional(),
   /**
    * What clicking a bar or point offers: each becomes a follow-up question in the conversation, with

@@ -265,7 +265,8 @@ export function buildOption(block: ChartBlock, theme: ChartTheme, reducedMotion:
                 // At the start of the line, on the chart's own background: the latest points sit at the
                 // end, often near the watch level, and would run through the label there.
                 label: { formatter: '{b}', color: theme.danger, fontFamily: theme.fontFamily, position: 'insideStartTop', backgroundColor: theme.surface, padding: [2, 4], borderRadius: 3 },
-                data: markLines.map((m) => ({ yAxis: m.value, name: m.label })),
+                // A benchmark to compare with (a plan, a peer median) is neutral; red is for a level not to cross.
+                data: markLines.map((m) => ({ yAxis: m.value, name: m.label, ...(m.tone === 'neutral' ? { lineStyle: { color: theme.muted }, label: { color: theme.muted } } : {}) })),
               }
             : undefined,
       };
