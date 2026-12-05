@@ -279,7 +279,8 @@ export function moduleCard(spec: Pick<ModuleSpec, 'agent' | 'sources'>, d: Modul
       riskTier: d.approval.riskTier,
       operation: d.approval.operation,
       requestedBy: { kind: 'agent_run', runId: input.runId, agent: spec.agent, onBehalfOf: input.user.id, onBehalfOfName: input.user.name },
-      preview: { kind: 'diff', changes: d.payload.changes.slice(0, 8) },
+      // Every change the approver is agreeing to, up to what the card can hold.
+      preview: { kind: 'diff', changes: d.payload.changes.slice(0, 40) },
       affected: { records: d.payload.records ?? 1, users: 0, external: d.payload.external ?? 0 },
       confirmation: { methods: high ? ['click', 'keyboard'] : ['click', 'keyboard', 'voice'], typedValue: d.payload.typed ?? null, stepUp: Boolean(d.payload.stepUp), secondApprover: d.payload.secondApprover ?? null, noteRequired: false },
       editablePlan: false,

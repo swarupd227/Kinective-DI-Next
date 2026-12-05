@@ -74,6 +74,9 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     const card0 = await card();
     const asked = await ask('Make credit unions from $1B to $2B our peer group');
     expect(asked.out.outcome).toBe('approval');
+    // The approver sees the group and all ten medians that saving rewrites.
+    const approval = asked.blocks.find((b) => b.type === 'approval_card') as unknown as { data: { preview: { changes: unknown[] } } };
+    expect(approval.data.preview.changes).toHaveLength(11);
     expect((await savedPeers(pool)).definition).toEqual({});
     await savePeerGroup(pool, { min: 1e9, max: 2e9 }, { by: 'Dana Lee', approvalId: 'test' });
     const card1 = await card();
