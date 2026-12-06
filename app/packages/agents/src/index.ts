@@ -89,6 +89,7 @@ export { SALES_OVERRIDE_REQUEST, salesOverridesModule } from './salesOverrides.t
 export { NEXT_PRODUCT_REQUEST, modelProductIn, nextProductModule } from './nextProductAgent.ts';
 export { DECISION_RULES_REQUEST, caseIn, decisionRulesModule, editsIn, tableIn } from './decisionRulesAgent.ts';
 export { SURVIVAL_REQUEST, survivalModule } from './survivalAgent.ts';
+export { LOAN_LOSS_REQUEST, loanLossModule } from './loanLossAgent.ts';
 export { ACTIVITY_REQUEST, activityModule } from './activity.ts';
 export { COLLECTIONS_RESULT, RENEWAL_RESULT, followThroughModule } from './followThrough.ts';
 export { MONEY_LEAVING_REQUEST, MONEY_TRAIL, MORNING_REQUEST, appointmentList, moneyTrailModule, morningList, morningModule, morningSummary, openingLine, pace, readMorning, type Morning, type MorningDeps } from './morning.ts';
