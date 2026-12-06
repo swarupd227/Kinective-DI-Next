@@ -87,7 +87,7 @@ export const besidePeers = (actual: number | null, peer: number | null, good: 'u
 };
 
 /** Under the scorecard's title. A block's subtitle holds 200 characters, whichever peer group is named. */
-export const scorecardNote = (peers: string) => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 medians from NCUA data. Within ${PEER_HAIR} points is In line. Trend: five quarters. Ours is demo data.`;
+export const scorecardNote = (peers: string) => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 NCUA medians. Within ${PEER_HAIR} points is In line. Trend: 5 quarters, oldest first. Ours: demo data.`;
 
 export async function boardScorecard(svc: SemanticService, pool: Pool, institutionType: 'credit_union' | 'bank') {
   const lines = institutionType === 'bank' ? BANK : CU;
@@ -173,7 +173,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
         runId,
         'board.scorecard',
         cols,
-        s.rows.map((r) => ({ measure: r.label, actual: fmt(r.actual, r.places), plan: fmt(r.plan, r.places), vsPlan: r.vsPlan, peer: fmt(r.peer, r.places), vsPeer: r.beats == null ? r.vsPeer : `${r.vsPeer} (${r.beats}%)`, trend: r.trend.length ? r.trend.map((v) => (v === null ? '—' : v.toFixed(r.places))).join('→') : '—' })),
+        s.rows.map((r) => ({ measure: r.label, actual: fmt(r.actual, r.places), plan: fmt(r.plan, r.places), vsPlan: r.vsPlan, peer: fmt(r.peer, r.places), vsPeer: r.beats == null ? r.vsPeer : `${r.vsPeer} (${r.beats}%)`, trend: r.trend.length ? r.trend.map((v) => (v === null ? '—' : v.toFixed(r.places))).join(' ') : '—' })),
         `${s.asOf.slice(0, 10)}`,
       );
       const first = s.behind[0];
