@@ -13,6 +13,9 @@ describe('scorecard against peers', () => {
     expect(besidePeers(3.18, 3.37, 'up', 2)).toBe(-1);
     expect(besidePeers(0.92, 0.81, 'up', 2)).toBe(1);
     expect(besidePeers(67.8, 71.2, 'down', 1)).toBe(1);
+    // One-decimal measures get a band of 0.3: growth 5.0 against 5.2 is in line, 5.0 against 5.5 is not.
+    expect(besidePeers(5.0, 5.2, 'up', 1)).toBe(0);
+    expect(besidePeers(5.0, 5.5, 'up', 1)).toBe(-1);
   });
 });
 

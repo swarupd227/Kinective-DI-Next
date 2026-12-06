@@ -76,18 +76,19 @@ const versus = (actual: number | null, ref: number | null, good: Good, places: n
   return (good === 'up' ? gap > 0 : gap < 0) ? 1 : -1;
 };
 
-/** Within this many percentage points of a peer median reads "In line", whichever side it falls. */
+/** Within 3 in the last digit shown (0.03 for two decimals, 0.3 for one) of a peer median reads "In line", whichever side it falls. */
 export const PEER_HAIR = 0.03;
+export const peerHair = (places: number) => (places >= 2 ? PEER_HAIR : PEER_HAIR * 10);
 export const besidePeers = (actual: number | null, peer: number | null, good: 'up' | 'down', places: number) => {
   if (actual === null || peer === null) return 0;
   const gap = Number(actual.toFixed(places)) - Number(peer.toFixed(places));
   // The small allowance keeps 0.73 against 0.70 inside the hair despite floating point.
-  if (Math.abs(gap) <= PEER_HAIR + 1e-9) return 0;
+  if (Math.abs(gap) <= peerHair(places) + 1e-9) return 0;
   return (good === 'up' ? gap > 0 : gap < 0) ? 1 : -1;
 };
 
 /** Under the scorecard's title. A block's subtitle holds 200 characters, whichever peer group is named. */
-export const scorecardNote = (peers: string) => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 NCUA medians. Within ${PEER_HAIR} points is In line. Trend: 5 quarters, oldest first. Ours: demo data.`;
+export const scorecardNote = (peers: string) => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 NCUA medians. ±3 in the last digit is In line. Trend: 5 quarters, oldest first. Ours: demo data.`;
 
 export async function boardScorecard(svc: SemanticService, pool: Pool, institutionType: 'credit_union' | 'bank') {
   const lines = institutionType === 'bank' ? BANK : CU;
@@ -136,14 +137,14 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   const better = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line').length;
   const peered = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line' || r.vsPeer === 'Worse').length;
   const behind = rows.filter((r) => r.vsPlan === 'Behind');
-  const headline = `On or ahead of plan on ${ahead} of ${judged} measures, and in line with or better than peers on ${better} of ${peered}.${behind.length ? ` Behind plan: ${behind.slice(0, 4).map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} against ${fmt(b.plan, b.places)})`).join('; ')}${behind.length > 4 ? `; and ${behind.length - 4} more` : ''}.` : ''}`;
+  const headline = `On or ahead of plan on ${ahead} of ${judged} measures, and in line with or better than peers on ${better} of ${peered}.${behind.length ? ` Behind plan: ${behind.slice(0, 6).map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} against ${fmt(b.plan, b.places)})`).join('; ')}${behind.length > 6 ? `; and ${behind.length - 6} more` : ''}.` : ''}`;
   return { rows, headline, behind, asOf: end, peers: peerLabel(saved) };
 }
 
 /** What drives each board measure (E5): the answers to open when it is behind plan. */
 const DRIVERS: Record<string, { label: string; ask: string }[]> = {
   return_on_assets: [{ label: 'Profit by product', ask: 'Which products are most profitable?' }, { label: 'Short of plan in dollars', ask: 'Are we short of plan in dollars?' }],
-  net_interest_margin: [{ label: 'Why NII changed', ask: 'Why did net interest income change?' }, { label: 'Rates to change', ask: 'Which deposit rates should we change?' }],
+  net_interest_margin: [{ label: 'Why interest income changed', ask: 'Why did net interest income change?' }, { label: 'Rates to change', ask: 'Which deposit rates should we change?' }],
   efficiency_ratio: [{ label: 'Profit by branch', ask: 'Which branches contribute the most?' }],
   loan_growth: [{ label: 'What will close', ask: 'What will close in the next 30 days?' }, { label: 'Loans by category', ask: 'Show loan balances by category' }],
   deposit_growth: [{ label: 'Certificates at risk', ask: 'Which certificates mature in the next 30 days and are at risk?' }, { label: 'Rates to change', ask: 'Which deposit rates should we change?' }],
