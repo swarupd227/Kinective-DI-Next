@@ -359,12 +359,9 @@ function Preview({ preview }: { preview: ApprovalPreview }) {
             {preview.changes.map((c) => (
               <tr key={c.label}>
                 <th scope="row">{c.label}</th>
-                <td>
-                  <del>{c.before}</del>
-                </td>
-                <td>
-                  <ins>{c.after}</ins>
-                </td>
+                {/* An unchanged value is not struck through or marked as new. */}
+                <td>{c.before === c.after ? c.before : <del>{c.before}</del>}</td>
+                <td>{c.before === c.after ? 'No change' : <ins>{c.after}</ins>}</td>
               </tr>
             ))}
           </tbody>

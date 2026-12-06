@@ -6,7 +6,7 @@ import { ApprovalStore } from '@dinext/di-core';
 import { SemanticService } from '@dinext/semantic';
 import { savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { ModuleGateway, PEERS_REQUEST, peersModule, readFilter, readNames, runModuleOffline, type ModuleSpec, type RunSink } from '../src/index.ts';
-import { boardScorecard } from '../src/scorecard.ts';
+import { boardAnalyses, boardScorecard } from '../src/scorecard.ts';
 
 describe('reading a peer request', () => {
   it('takes size and state from the words', () => {
@@ -61,14 +61,24 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     const size = await ask('Compare us with credit unions from $1B to $3B');
     expect(size.text).toMatch(/Against \*\*302 credit unions from \$1B to \$3B in assets\*\* \(Q2 2026\)/);
     expect((size.blocks[0] as TableBlock).data.rows).toHaveLength(10);
-    expect((await ask('How do we look against Washington credit unions?')).text).toMatch(/18 Washington credit unions/);
+    const state = await ask('How do we look against Washington credit unions?');
+    expect(state.text).toMatch(/18 Washington credit unions/);
+    expect(state.text).toMatch(/in line with or better than .*\. (Ahead|Behind) on /);
+    expect((state.blocks[0] as TableBlock).data.rows![0]!.against).toMatch(/^(Better|Worse|In line) \(\d+%\)$/);
   });
   it('shows a small group and named ones side by side, and asks when a name is unclear', async () => {
     const closest = await ask('Which credit unions are closest to our size?');
-    expect((closest.blocks[0] as TableBlock).data.columns).toHaveLength(7);
+    expect((closest.blocks[0] as TableBlock).data.columns).toHaveLength(6);
     const names = await ask('Compare us with Boeing Employees and Navy');
     expect(names.text).toMatch(/BOEING EMPLOYEES|could be|found no/i);
     expect((await ask('Compare us with Zzyzx Savers')).text).toMatch(/found no credit union/);
+  });
+  it('builds a scorecard block the screen accepts', async () => {
+    const semantic = await SemanticService.create(pool, 'test_cu', 'credit_union');
+    const { block } = await boardAnalyses(semantic, pool, 'credit_union').run('board.scorecard', 'R-board');
+    const checked = validateBlock(block);
+    expect(checked.ok, JSON.stringify(checked)).toBe(true);
+    expect((block as TableBlock).data.columns.map((c) => c.headerName)).toContain('Peers (% beaten)');
   });
   it('proposes a saved group by approval, and saving it moves the scorecard', async () => {
     const card0 = await card();

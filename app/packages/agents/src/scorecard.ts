@@ -163,8 +163,8 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
         { field: 'plan', headerName: 'Plan', type: 'text' },
         { field: 'vsPlan', headerName: 'Against plan', type: 'text' },
         { field: 'peer', headerName: 'Peer median', type: 'text' },
-        { field: 'vsPeer', headerName: 'Against peers', type: 'text' },
-        ...(s.rows.some((r) => r.beats != null) ? [{ field: 'beats', headerName: 'Better than', type: 'text' as const }] : []),
+        // The rank sits with the verdict: a column of its own pushed the table off a desktop screen.
+        { field: 'vsPeer', headerName: s.rows.some((r) => r.beats != null) ? 'Peers (% beaten)' : 'Against peers', type: 'text' },
         { field: 'trend', headerName: 'Trend', type: 'text' },
       ];
       const block = moduleTable(
@@ -173,7 +173,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
         runId,
         'board.scorecard',
         cols,
-        s.rows.map((r) => ({ measure: r.label, actual: fmt(r.actual, r.places), plan: fmt(r.plan, r.places), vsPlan: r.vsPlan, peer: fmt(r.peer, r.places), vsPeer: r.vsPeer, beats: r.beats == null ? '—' : `${r.beats}% of peers`, trend: r.trend.length ? r.trend.map((v) => (v === null ? '—' : v.toFixed(r.places))).join('→') : '—' })),
+        s.rows.map((r) => ({ measure: r.label, actual: fmt(r.actual, r.places), plan: fmt(r.plan, r.places), vsPlan: r.vsPlan, peer: fmt(r.peer, r.places), vsPeer: r.beats == null ? r.vsPeer : `${r.vsPeer} (${r.beats}%)`, trend: r.trend.length ? r.trend.map((v) => (v === null ? '—' : v.toFixed(r.places))).join('→') : '—' })),
         `${s.asOf.slice(0, 10)}`,
       );
       const first = s.behind[0];

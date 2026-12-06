@@ -18,6 +18,17 @@ const pct = (v: number | null, places: number) => (v === null ? '—' : `${v.toF
 const size = (v: number) => `$${(v / 1e9).toFixed(2)}B`;
 const text = (field: string, headerName: string) => ({ field, headerName, type: 'text' as const });
 const named = (m: NcuaMember) => `${m[1]} (${m[2]}, ${m[3]})`;
+const inWords = (label: string) => label.toLowerCase().replace(/, 12 months$/, '');
+const some = (items: string[]) => (items.length > 2 ? `${items.slice(0, 2).join(', ')} and ${items.length - 2} more` : items.join(' and '));
+
+/** How many scorecard measures are in line with or better than the medians given, of those that can be judged. */
+const standing = (rows: ScorecardRow[], median: (r: ScorecardRow) => number | null) => {
+  const judged = rows.flatMap((r) => {
+    const mid = median(r);
+    return r.good === 'target' || r.actual === null || mid === null ? [] : [besidePeers(r.actual, mid, r.good, r.places)];
+  });
+  return { better: judged.filter((v) => v >= 0).length, judged: judged.length };
+};
 
 const SAVE = /\b(?:make|save|set|use)\b.*\b(?:our|my|the) peer group\b|\bas (?:our|my) peer group\b|\breset (?:our|the) peer group\b/i;
 const SHOW = /\b(?:what|which|who)(?:'s| is| are)? (?:in )?(?:our|my) peer group\b|\bwho are our peers\b|\bshow (?:our|my|the) peer group\b/i;
@@ -76,24 +87,29 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     if (!members.length) return { text: `No federally insured credit union over $1B matches “${label}” in ${peerQuarter()}. DI holds only those over $1B.`, suggestions: ['What is our peer group?'] };
     if (members.length < PEER_GROUP_FLOOR) return side(spec, ctx, members, `There are only **${members.length}** ${label}, too few for a median or rank, so here they are side by side${members.length > NAMED_LIMIT ? ` (the ${NAMED_LIMIT} largest)` : ''}.`);
     const rows = await deps.scorecard();
-    let better = 0;
-    let judged = 0;
+    const ahead: string[] = [];
+    const behind: string[] = [];
     const found = rows.map((r) => {
       const s = peerStats(members, r.key);
       const ours = r.actual === null ? null : Number(r.actual.toFixed(r.places));
       const beats = ours === null || r.good === 'target' ? null : groupBeaten(members, r.key, ours, r.good);
-      if (ours !== null && s && r.good !== 'target') {
-        judged += 1;
-        if (besidePeers(ours, s.median, r.good, r.places) >= 0) better += 1;
+      let verdict = '—';
+      if (ours !== null && s && r.good === 'target') verdict = Math.abs(ours - s.median) <= 2 ? 'In line' : ours > s.median ? 'Higher' : 'Lower';
+      else if (ours !== null && s && r.good !== 'target') {
+        const q = besidePeers(ours, s.median, r.good, r.places);
+        verdict = q > 0 ? 'Better' : q < 0 ? 'Worse' : 'In line';
+        if (q) (q > 0 ? ahead : behind).push(`${inWords(r.label)} (${pct(ours, r.places)} against ${pct(s.median, r.places)})`);
       }
-      return { measure: r.label, ours: pct(r.actual, r.places), median: pct(s?.median ?? null, r.places), beats: beats === null ? '—' : `${beats}% of them`, count: s ? String(s.count) : '—' };
+      return { measure: r.label, ours: pct(r.actual, r.places), median: pct(s?.median ?? null, r.places), against: beats === null ? verdict : `${verdict} (${beats}%)`, count: s ? String(s.count) : '—' };
     });
-    const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('beats', 'We do better than'), text('count', 'Filed')], found, peersAsOf());
+    const { better, judged } = standing(rows, (r) => peerStats(members, r.key)?.median ?? null);
+    const standouts = [ahead.length ? `ahead on ${some(ahead)}` : '', behind.length ? `behind on ${some(behind)}` : ''].filter(Boolean).join('; ').replace(/^./, (c) => c.toUpperCase());
+    const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('against', 'Us (% beaten)'), text('count', 'Filed')], found, peersAsOf());
     const list = moduleTable(spec, members.length > 20 ? 'Group’s 20 largest' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', 'Credit union'), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
     const saved = await savedPeers(deps.pool);
     const same = JSON.stringify(saved.definition) === JSON.stringify(d);
     return {
-      text: `Against **${members.length} ${label}** (${peerQuarter()}), we are level with or better than the median on **${better} of ${judged}** measures. ${DEMO}`,
+      text: `Against **${members.length} ${label}** (${peerQuarter()}), we are in line with or better than the median on **${better} of ${judged}** measures.${standouts ? ` ${standouts}.` : ''} ${DEMO}`,
       blocks: [table, list],
       suggestions: same ? ['What is our peer group?'] : [isDefaultPeers(d) ? 'Reset our peer group' : `Make ${phrase(d)} our peer group`, 'What is our peer group?'],
     };
@@ -103,6 +119,22 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
   const side = async (spec: ModuleSpec, ctx: ModuleContext, members: NcuaMember[], lead: string) => {
     const shown = members.slice(0, NAMED_LIMIT);
     const rows = await deps.scorecard();
+    const assets = await deps.assets();
+    // The takeaway: where we do better than every one of them, and where worse than every one.
+    const against = (way: 1 | -1) =>
+      rows.flatMap((r) => {
+        const { good, actual, places } = r;
+        if (good === 'target' || actual === null) return [];
+        return shown.every((m) => {
+          const v = peerValue(m, r.key);
+          return v !== null && besidePeers(actual, v, good, places) === way;
+        })
+          ? [inWords(r.label)]
+          : [];
+      });
+    const them = shown.length === 1 ? 'it' : 'all of them';
+    const [ahead, behind] = [against(1), against(-1)];
+    const takeaway = [ahead.length ? `ahead of ${them} on ${some(ahead)}` : '', behind.length ? `behind ${them} on ${some(behind)}` : ''].filter(Boolean).join(', and ');
     const table = moduleTable(
       spec,
       'Side by side',
@@ -111,11 +143,11 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       [text('measure', 'Measure'), text('ours', 'Ours (demo)'), ...shown.map((m, i) => text(`c${i}`, m[1]))],
       [
         ...rows.map((r) => ({ measure: r.label, ours: pct(r.actual, r.places), ...Object.fromEntries(shown.map((m, i) => [`c${i}`, pct(peerValue(m, r.key), r.places)])) })),
-        { measure: 'Total assets', ours: '—', ...Object.fromEntries(shown.map((m, i) => [`c${i}`, size(m[4])])) },
+        { measure: 'Total assets', ours: assets ? size(assets) : '—', ...Object.fromEntries(shown.map((m, i) => [`c${i}`, size(m[4])])) },
       ],
       peersAsOf(),
     );
-    return { text: `${lead} ${shown.map(named).join('; ')}. ${peerQuarter()} filings. ${DEMO}`, blocks: [table], suggestions: ['What is our peer group?'] };
+    return { text: `${lead} ${shown.map(named).join('; ')}. ${takeaway ? `We are ${takeaway}. ` : ''}${peerQuarter()} filings. ${DEMO}`, blocks: [table], suggestions: ['What is our peer group?'] };
   };
 
   const spec: ModuleSpec = {
@@ -172,7 +204,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
           need(ctx);
           const assets = await deps.assets();
           if (!assets) return { text: 'DI has no filed total assets for us to measure size against.' };
-          return side(spec, ctx, closestInSize(assets, NAMED_LIMIT), `Nearest our ${size(assets)} of assets:`);
+          return side(spec, ctx, closestInSize(assets, 4), `Nearest our ${size(assets)} of assets:`);
         },
       },
       {
@@ -201,6 +233,8 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
           if (JSON.stringify(saved.definition) === JSON.stringify(a)) return { text: `That is already our peer group: ${members.length} ${peerLabel(a)}.` };
           const now = peerMembers(saved.definition);
           const rows = await deps.scorecard();
+          const today = standing(rows, (r) => r.peer);
+          const then = standing(rows, (r) => peerStats(members, r.key)?.median ?? null);
           return {
             change: {
               summary: `Make ${members.length} ${peerLabel(a)} our peer group`,
@@ -208,7 +242,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
                 { label: 'Peer group', before: `${now.length} ${peerLabel(saved.definition)}`, after: `${members.length} ${peerLabel(a)}` },
                 ...rows.map((r) => ({ label: `${r.label}, peer median`, before: pct(r.peer, r.places), after: pct(peerStats(members, r.key)?.median ?? null, r.places) })),
               ],
-              text: `This would measure us against **${members.length} ${peerLabel(a)}** everywhere DI compares with peers: the scorecard, net worth, charge-off, CAMELS and budget answers. ${groupSource(a, members.length)}.`,
+              text: `This would measure us against **${members.length} ${peerLabel(a)}** everywhere DI compares with peers: the scorecard, net worth, charge-off, CAMELS and budget answers. Today we are in line with or better than peers on **${today.better} of ${today.judged}** measures; against this group it would be **${then.better} of ${then.judged}**. ${groupSource(a, members.length)}.`,
               done: `Saved. Our peers are now ${members.length} ${peerLabel(a)}.`,
               risk: 'medium',
               apply: a,
