@@ -90,6 +90,17 @@ export const besidePeers = (actual: number | null, peer: number | null, good: 'u
 /** Under the scorecard's title. A block's subtitle holds 200 characters, whichever peer group is named. */
 export const scorecardNote = (peers: string) => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 NCUA medians. ±3 in the last digit is In line. Trend: 5 quarters, oldest first. Ours: demo data.`;
 
+/** The take's headline holds 300 characters: name as many behind-plan measures as fit, then count the rest. */
+export const scorecardHeadline = (ahead: number, judged: number, better: number, peered: number, behind: string[]) => {
+  const lead = `On or ahead of plan on ${ahead} of ${judged} measures, and in line with or better than peers on ${better} of ${peered}.`;
+  if (!behind.length) return lead;
+  for (let n = Math.min(behind.length, 6); n >= 1; n--) {
+    const text = `${lead} Behind plan: ${behind.slice(0, n).join('; ')}${behind.length > n ? `; and ${behind.length - n} more` : ''}.`;
+    if (text.length <= 300) return text;
+  }
+  return `${lead} Behind plan on ${behind.length} measures.`;
+};
+
 export async function boardScorecard(svc: SemanticService, pool: Pool, institutionType: 'credit_union' | 'bank') {
   const lines = institutionType === 'bank' ? BANK : CU;
   const [bench] = (await pool.query('SELECT kind, metric, value, source FROM fin_benchmark').catch(() => [[]])) as [{ kind: string; metric: string; value: number; source: string }[]];
@@ -137,7 +148,7 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   const better = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line').length;
   const peered = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line' || r.vsPeer === 'Worse').length;
   const behind = rows.filter((r) => r.vsPlan === 'Behind');
-  const headline = `On or ahead of plan on ${ahead} of ${judged} measures, and in line with or better than peers on ${better} of ${peered}.${behind.length ? ` Behind plan: ${behind.slice(0, 6).map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} against ${fmt(b.plan, b.places)})`).join('; ')}${behind.length > 6 ? `; and ${behind.length - 6} more` : ''}.` : ''}`;
+  const headline = scorecardHeadline(ahead, judged, better, peered, behind.map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} against ${fmt(b.plan, b.places)})`));
   return { rows, headline, behind, asOf: end, peers: peerLabel(saved) };
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { peerLabel, STATES } from '@dinext/tenant-db';
-import { besidePeers, scorecardNote } from '../src/scorecard.ts';
+import { besidePeers, scorecardHeadline, scorecardNote } from '../src/scorecard.ts';
 
 describe('scorecard against peers', () => {
   it('reads a difference of up to 0.03 points as in line, either side', () => {
@@ -16,6 +16,13 @@ describe('scorecard against peers', () => {
     // One-decimal measures get a band of 0.3: growth 5.0 against 5.2 is in line, 5.0 against 5.5 is not.
     expect(besidePeers(5.0, 5.2, 'up', 1)).toBe(0);
     expect(besidePeers(5.0, 5.5, 'up', 1)).toBe(-1);
+  });
+});
+
+describe('the scorecard headline', () => {
+  it('fits 300 characters however many measures are behind plan', () => {
+    const behind = ['net interest margin (3.34% against 3.40%)', 'return on assets (0.99% against 1.00%)', 'loan growth (3.0% against 5.0%)', 'loan-to-deposit (76.3% against 80.0%)', 'net charge-offs (0.35% against 0.30%)', 'efficiency ratio (67.8% against 66.0%)', 'deposit growth (1.0% against 4.0%)'];
+    for (let n = 0; n <= behind.length; n++) expect(scorecardHeadline(5, 10, 4, 9, behind.slice(0, n)).length, String(n)).toBeLessThanOrEqual(300);
   });
 });
 
