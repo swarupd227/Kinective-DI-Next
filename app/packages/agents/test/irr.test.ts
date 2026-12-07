@@ -92,7 +92,7 @@ describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s E
       expect(r.text).toMatch(/gradually over a year/);
       expect(r.text).toMatch(/\*\*\$\d\.\d\d a share\*\* off tangible book value/);
       expect(r.text).not.toMatch(/\bNEV\b/);
-      expect(r.text).toMatch(/net interest margin (?:down|up) about \*\*\d+(?:\.\d)? bp\*\*|margin about where it is/);
+      expect(r.text).toMatch(/net interest margin (?:down|up) about \*\*\d+(?:\.\d)? bp\*\* on earning assets of \$[\d.]+[BM]\.|margin about where it is/);
       expect(r.blocks.map((b) => b.title)).toEqual(['If rates rise 200 bp', 'What drives the change in EVE at +200 bp']);
       const sum = (await tool('irr_summary').run({} as never, ctx)) as { text: string; blocks: unknown[] };
       expect(sum.text).toMatch(/economic value of equity \(EVE\)/);
