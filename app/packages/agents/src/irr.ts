@@ -94,7 +94,8 @@ const PRODUCT_WORD = /\b(certificates?|money market|savings|checking|share savin
 const RAMP = /\bgradual\w*|\bramps?\b|\bover (?:the next |a |one )?(?:12 months|year)\b|\bstep by step\b|\bslowly\b|\bsecond year\b|\byear two\b|\b24 months\b|\btwo years\b/i;
 
 export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShareService | null, margins?: Margins): ModuleSpec {
-  const history = async (asked?: boolean) => (asked && margins ? marginHistory(await margins().catch(() => [])) : '');
+  const MARGIN = /\bnim\b|\bnet interest margin\b/i;
+  const history = async (asked: boolean | undefined, question = '') => ((asked || MARGIN.test(question)) && margins ? marginHistory(await margins().catch(() => [])) : '');
   const rampTable = (a: Analysis, runId: string) => moduleTable(spec, 'Net interest income over two years: rates moving at once or over a year', runId, 'irr.ramps', RAMP_COLUMNS, rampRows(a));
   const spec: ModuleSpec = {
     id: 'irr',
@@ -225,7 +226,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
         run: async (a1: { margin?: boolean }, ctx) => {
           guard(ctx);
           const a = await irr.analysis();
-          const was = await history(a1.margin);
+          const was = await history(a1.margin, ctx.question);
           const ev = a.ev;
           const worstNii = [...a.scenarios].sort((x, y) => x.niiPct - y.niiPct)[0]!;
           const worstNev = [...a.scenarios].sort((x, y) => x.nevPct - y.nevPct)[0]!;
@@ -261,7 +262,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
           const a = await irr.analysis();
           const s = a.scenarios.find((x) => x.shockBp === a0.shock_bp) ?? a.scenarios.find((x) => x.shockBp === 300)!;
           const dir = s.shockBp > 0 ? 'rise' : 'fall';
-          const was = await history(a0.margin);
+          const was = await history(a0.margin, ctx.question);
           if (!a.bank) {
             return {
               text: `${was ? `${was} ` : ''}If rates ${dir} ${Math.abs(s.shockBp)} bp at once, net interest income over the next 12 months ${s.niiChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.niiChange))}** (${pc(s.niiPct)}) to ${m(s.nii)}. ${marginPart(a, s.niiChange)} NEV ${s.nevChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.nevChange))}** (${pc(s.nevPct)}) to ${m(s.nev)}, an NEV ratio of ${s.nevRatio.toFixed(1)}%. That is ${s.withinLimits ? 'within' : '**outside**'} the board’s limits.`,

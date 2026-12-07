@@ -36,6 +36,15 @@ describe('the rate shock in a question', () => {
     expect(spec.request.test('How has our net interest margin changed, and why?')).toBe(false);
   });
 
+  it('says where the margin stands when the question names it, whatever settings the model sends', async () => {
+    const analysis = { bank: false, totalAssets: 1e9, drivers: [], scenarios: [{ shockBp: 100, niiChange: 1e5, niiPct: 0.1, nii: 5e7, nevChange: -1e7, nevPct: -4, nev: 3e8, nevRatio: 19, withinLimits: true }] };
+    const spec = irrModule({ analysis: async () => analysis } as unknown as IrrService, undefined, null, async () => [{ period: '2026-06-30', value: 3.16 }, { period: '2026-09-30', value: 3.18 }]);
+    const ctx = { user: { id: 'u', name: 'Dana Lee' }, modules: ['irr'], runId: 'r', threadId: 't' };
+    const run = async (question: string) => ((await spec.tools.find((x) => x.name === 'irr_scenario')!.run({ shock_bp: 100 } as never, { ...ctx, question })) as { text: string }).text;
+    expect(await run('How is our net interest margin trending, and what happens if rates rise 1%?')).toMatch(/^Net interest margin was \*\*3\.18%\*\* in Q3 2026, up 2 bp from Q2 2026\. If rates rise 100 bp/);
+    expect(await run('What happens to NII if rates rise 100 bp?')).toMatch(/^If rates rise 100 bp/);
+  });
+
   it('hears a bank CFO’s Fed questions, at once or gradually', () => {
     const spec = irrModule({} as IrrService);
     const plan = (t: string) => spec.plan!(t, {} as never);

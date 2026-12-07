@@ -25,6 +25,8 @@ export interface ModuleContext {
   leads?: boolean;
   runId: string;
   threadId: string;
+  /** What the person typed, for a part of the answer that must not depend on the model's tool settings. */
+  question?: string;
 }
 
 /** What a read shows. Code writes all of it; the model only chooses the tool. */
@@ -299,7 +301,7 @@ const jsonSchema = (schema: z.ZodType) => {
   return s as Anthropic.Beta.BetaTool['input_schema'];
 };
 
-const contextOf = (t: ModuleTurn): ModuleContext => ({ user: t.user, purviewBranches: t.purviewBranches, employeeId: t.employeeId, modules: t.modules, leads: t.leads, runId: t.runId, threadId: t.threadId });
+const contextOf = (t: ModuleTurn): ModuleContext => ({ user: t.user, purviewBranches: t.purviewBranches, employeeId: t.employeeId, modules: t.modules, leads: t.leads, runId: t.runId, threadId: t.threadId, question: t.text });
 
 async function show(spec: ModuleSpec, s: { view?: ModuleView; draft?: ModuleDraft }, message: string, input: ModuleTurn, sink: RunSink, base: Pick<ModuleOutcome, 'toolCalls' | 'usage'>): Promise<ModuleOutcome> {
   const extra = message && !spec.complete && !s.view?.complete ? ` ${message}` : '';
