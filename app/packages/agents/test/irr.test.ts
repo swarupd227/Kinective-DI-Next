@@ -37,12 +37,22 @@ describe('the rate shock in a question', () => {
   });
 
   it('says where the margin stands when the question names it, whatever settings the model sends', async () => {
-    const analysis = { bank: false, totalAssets: 1e9, drivers: [], scenarios: [{ shockBp: 100, niiChange: 1e5, niiPct: 0.1, nii: 5e7, nevChange: -1e7, nevPct: -4, nev: 3e8, nevRatio: 19, withinLimits: true }] };
+    const scenario = { shockBp: 100, niiChange: 1e5, niiPct: 0.1, nii: 5e7, nevChange: -1e7, nevPct: -4, nev: 3e8, nevRatio: 19, withinLimits: true };
+    const analysis = { bank: false, totalAssets: 1e9, drivers: [], base: { nii: 4.99e7, nev: 3.1e8, nevRatio: 19.5 }, limits: { niiDeclinePct: 15, nevDeclinePct: 25, nevRatioMinPct: 7 }, scenarios: [scenario] };
     const spec = irrModule({ analysis: async () => analysis } as unknown as IrrService, undefined, null, async () => [{ period: '2026-06-30', value: 3.16 }, { period: '2026-09-30', value: 3.18 }]);
     const ctx = { user: { id: 'u', name: 'Dana Lee' }, modules: ['irr'], runId: 'r', threadId: 't' };
-    const run = async (question: string) => ((await spec.tools.find((x) => x.name === 'irr_scenario')!.run({ shock_bp: 100 } as never, { ...ctx, question })) as { text: string }).text;
-    expect(await run('How is our net interest margin trending, and what happens if rates rise 1%?')).toMatch(/^Net interest margin was \*\*3\.18%\*\* in Q3 2026, up 2 bp from Q2 2026\. If rates rise 100 bp/);
-    expect(await run('What happens to NII if rates rise 100 bp?')).toMatch(/^If rates rise 100 bp/);
+    type Out = { text: string; blocks: { title: string; data: { rows: Record<string, string>[] } }[] };
+    const run = async (question: string, tool = 'irr_scenario') => (await spec.tools.find((x) => x.name === tool)!.run({ shock_bp: 100 } as never, { ...ctx, question })) as Out;
+    const trend = await run('How is our net interest margin trending, and what happens if rates rise 1%?');
+    expect(trend.text).toMatch(/^Net interest margin was \*\*3\.18%\*\* in Q3 2026, up 2 bp from Q2 2026\.\n\nIf rates rise 100 bp \(1 point\) at once, /);
+    expect(trend.text).toMatch(/That lifts the margin by about \*\*1\.0 bp\*\*\.\n\nNet economic value \(NEV\) falls \*\*\$10\.0M \(−4\.0%\)\*\*[^\n]*limit of −25%/);
+    expect(trend.blocks[0]!.data.rows.map((r) => r.measure)).toEqual(['Net interest income, next 12 months', 'Net interest margin', 'Net economic value (NEV)', 'NEV ratio']);
+    expect(trend.blocks[0]!.data.rows[1]).toMatchObject({ today: '3.18%', after: '3.19%', change: '+1.0 bp' });
+    expect((await run('What happens to NII if rates rise 100 bp?')).text).toMatch(/^If rates rise 100 bp/);
+    // A sensitivity question leads with the effect, whichever tool the model picked.
+    for (const tool of ['irr_scenario', 'irr_summary']) {
+      expect((await run('How sensitive is our net interest margin to a rate change?', tool)).text).toMatch(/^A 100 bp \(1 point\) rise in rates barely moves our margin: up about \*\*1\.0 bp\*\* \(net interest income \+\$0\.1M, \+0\.1%\)\. The margin is \*\*3\.18%\*\*, up 2 bp on the quarter\./);
+    }
   });
 
   it('hears a bank CFO’s Fed questions, at once or gradually', () => {
@@ -98,12 +108,16 @@ describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s E
       const ctx = { user: { id: 'u', name: 'Elena Ortiz' }, modules: ['irr'], runId: 'r', threadId: 't' };
       const tool = (n: string) => spec.tools.find((t) => t.name === n)!;
       const r = (await tool('irr_scenario').run({ shock_bp: 200 } as never, ctx)) as { text: string; blocks: { title: string }[] };
-      expect(r.text).toMatch(/^If the Fed raised rates 200 bp at once, the bank’s economic value of equity \(EVE\) falls \*\*\$\d+\.\dM \(−\d+\.\d%\)\*\*/);
+      expect(r.text).toMatch(/^If rates rise 200 bp \(2 points\) at once, net interest income over the next 12 months falls/);
+      expect(r.text).toMatch(/\n\nThe bank’s economic value of equity \(EVE\) falls \*\*\$\d+\.\dM \(−\d+\.\d%\)\*\*/);
+      expect(r.text).not.toMatch(/\bNII\b/);
+      const value = (await tool('irr_scenario').run({ shock_bp: 200 } as never, { ...ctx, question: 'What happens to our value if the Fed hikes 200 bp?' })) as { text: string };
+      expect(value.text).toMatch(/^If rates rise 200 bp \(2 points\) at once, the bank’s economic value of equity/);
       expect(r.text).toMatch(/against the board’s limit of −20% at ±200 bp/);
       expect(r.text).toMatch(/gradually over a year/);
-      expect(r.text).toMatch(/\*\*\$\d\.\d\d a share\*\* off tangible book value/);
+      expect(r.text).toMatch(/tangible book value \*\*\$\d\.\d\d a share\*\*/);
       expect(r.text).not.toMatch(/\bNEV\b/);
-      expect(r.text).toMatch(/net interest margin (?:down|up) about \*\*\d+(?:\.\d)? bp\*\* on earning assets of \$[\d.]+[BM]\.|margin about where it is/);
+      expect(r.text).toMatch(/That (?:trims|lifts) the margin by about \*\*\d+(?:\.\d)? bp\*\*\.|margin about where it is/);
       expect(r.blocks.map((b) => b.title)).toEqual(['If rates rise 200 bp', 'What drives the change in EVE at +200 bp']);
       const sum = (await tool('irr_summary').run({} as never, ctx)) as { text: string; blocks: unknown[] };
       expect(sum.text).toMatch(/economic value of equity \(EVE\)/);
