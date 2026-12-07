@@ -26,6 +26,14 @@ describe('the scorecard headline', () => {
   });
 });
 
+describe('the bank read', () => {
+  it('names all five measures the demo bank is behind on', () => {
+    const text = scorecardHeadline(5, 10, 4, 9, ['return on assets (0.99% vs 1.00%)', 'net interest margin (3.34% vs 3.40%)', 'loan growth (3.0% vs 5.0%)', 'loan-to-deposit (76.3% vs 80.0%)', 'net charge-offs to average loans (0.35% vs 0.30%)']);
+    expect(text).toContain('net charge-offs to average loans');
+    expect(text).not.toContain('more');
+  });
+});
+
 describe('the note under the scorecard', () => {
   it('fits a block subtitle with the longest peer group', () => {
     for (const state of Object.keys(STATES)) expect(scorecardNote(peerLabel({ state, min: 12.25e9, max: 99.75e9 })).length, state).toBeLessThanOrEqual(200);

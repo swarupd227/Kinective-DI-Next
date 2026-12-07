@@ -148,7 +148,7 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   const better = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line').length;
   const peered = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line' || r.vsPeer === 'Worse').length;
   const behind = rows.filter((r) => r.vsPlan === 'Behind');
-  const headline = scorecardHeadline(ahead, judged, better, peered, behind.map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} against ${fmt(b.plan, b.places)})`));
+  const headline = scorecardHeadline(ahead, judged, better, peered, behind.map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} vs ${fmt(b.plan, b.places)})`));
   return { rows, headline, behind, asOf: end, peers: peerLabel(saved) };
 }
 
