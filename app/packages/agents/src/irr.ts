@@ -31,12 +31,15 @@ const marginPart = (a: Analysis, niiChange: number) => {
   return `That ${x < 0 ? 'trims' : 'lifts'} the margin by about **${bpSize(x)} bp**.`;
 };
 const moveSize = (shock: number) => `${Math.abs(shock)} bp (${Math.abs(shock) / 100} point${Math.abs(shock) === 100 ? '' : 's'})`;
+/** An income change as the table shows it, so the sentence and the row agree. */
+const incomeMove = (a: Analysis, s: Analysis['scenarios'][number]) => moneyCells(a.base.nii, s.nii, s.niiPct).change.replace(/^[+−]| \(.*$/g, '');
+const marginMove = (x: number) => (Math.abs(x) < 0.05 ? 'unchanged' : `${x > 0 ? 'up' : 'down'} about **${bpSize(x)} bp**`);
 /** The answer to "how sensitive is the margin?": the effect of the move itself, before anything else. */
 const sensitivityLead = (a: Analysis, s: Analysis['scenarios'][number]) => {
   const x = marginBp(a, s.niiChange) ?? 0;
   const year = a.bank ? ' in the first year' : '';
   const move = `A ${moveSize(s.shockBp)} ${s.shockBp > 0 ? 'rise' : 'fall'} in rates`;
-  const income = `(net interest income ${s.niiChange < 0 ? '−' : '+'}${m(Math.abs(s.niiChange))}, ${pc(s.niiPct)})`;
+  const income = `(net interest income ${s.niiChange < 0 ? '−' : '+'}${incomeMove(a, s)}, ${pc(s.niiPct)})`;
   if (Math.abs(x) < 0.05) return `${move} leaves our margin about where it is${year} ${income}.`;
   const way = x > 0 ? 'up' : 'down';
   return Math.abs(x) < 2
@@ -135,7 +138,7 @@ export const FUNDING_COST = /\b(?:members?|customers?|depositors?|money|deposits
 const RAMP = /\bgradual\w*|\bramps?\b|\bover (?:the next |a |one )?(?:12 months|year)\b|\bstep by step\b|\bslowly\b|\bsecond year\b|\byear two\b|\b24 months\b|\btwo years\b/i;
 
 export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShareService | null, margins?: Margins, costs?: Margins): ModuleSpec {
-  const MARGIN = /\bnim\b|\bnet interest margin\b/i;
+  const MARGIN = /\bnim\b|\b(?:net interest|our|the) margin\b/i;
   const filed = async () => (margins ? margins().catch(() => []) : []);
   const history = async (asked: boolean | undefined, question = '') => (asked || MARGIN.test(question) ? marginHistory(await filed()) : '');
   const asksSensitivity = (q = '') => MARGIN.test(q) && /\bsensitiv/i.test(q) && !/\btrend|\bchang(?:ed|ing)\b|\bhistory\b/i.test(q);
@@ -205,32 +208,41 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
                 const then = certs ? shareThen(certs.balanceThen) : 0;
                 const now = certs ? shareNow(certs.balance) : 0;
                 const { mixBp, repricingBp } = pr.total;
-                const moved = `${pct1(then)} of ${funds} in ${when(pr.start)}, ${pct1(now)} in ${when(pr.end)}`;
+                const moved = `${pct1(then)} of ${funds} in ${when(pr.start)}, before rates began to move, and ${pct1(now)} in ${when(pr.end)}`;
+                const yes = /^\s*why\b/i.test(ctx.question ?? '') ? '' : 'Yes. ';
                 const headline =
                   mixBp > 0 && now - then >= 0.5
-                    ? `Yes. ${who} are moving into certificates (${moved}), and that is raising what we pay and holding the margin down.`
+                    ? `${yes}${who} are moving into certificates: ${moved}.`
                     : mixBp > 0
-                      ? `The mix has moved toward higher-rate products, which is raising what we pay, though certificates are about where they were (${moved}).`
-                      : `No. Certificates were ${moved}, and the change in mix has not raised what we pay.`;
+                      ? `The mix has moved toward higher-rate products, though certificates are about where they were: ${moved}.`
+                      : `No. The change in mix has not raised what we pay. Certificates were ${moved}.`;
                 const net = repricingBp + mixBp;
-                const rates = repricingBp === 0 ? 'Our rates are about unchanged.' : `The change in our own rates would on its own have ${repricingBp < 0 ? 'lowered' : 'raised'} the cost of ${funds} **${Math.abs(repricingBp)} bp**.`;
-                const mix = mixBp === 0 ? 'The mix made no difference' : `The shift in mix ${mixBp < 0 ? 'took off' : repricingBp < 0 ? 'added back' : 'added'} **${Math.abs(mixBp)} bp**`;
-                const result = `${net === 0 ? 'so the cost is unchanged at' : `so the cost ${net < 0 ? 'fell' : 'rose'} ${Math.abs(net)} bp, to`} ${pr.total.rateNow.toFixed(2)}%`;
+                const to = `${pr.total.rateNow.toFixed(2)}%`;
+                const ended = net === 0 ? `so it is unchanged at ${to}` : `so it ${net < 0 ? 'fell only' : 'rose'} ${Math.abs(net)} bp, to ${to}`;
+                const story =
+                  repricingBp < 0 && mixBp > 0
+                    ? `Our rate cuts would have lowered the cost of ${funds} **${-repricingBp} bp**; the shift ${net < 0 ? `gave back **${mixBp} bp** of that` : `added **${mixBp} bp**`}, ${ended}.`
+                    : `Our own rate changes moved the cost of ${funds} ${repricingBp > 0 ? '+' : repricingBp < 0 ? '−' : ''}${Math.abs(repricingBp)} bp and the mix ${mixBp > 0 ? '+' : mixBp < 0 ? '−' : ''}${Math.abs(mixBp)} bp, to ${to}.`;
                 const quarters = await filed();
                 const yearly = mixBp > 0 ? (mixBp / 1e4) * all : 0;
                 const x = yearly ? marginBp(a, yearly) : null;
-                const squeeze = yearly ? `At today’s balances the shift costs about **${m(yearly)} a year**${x === null ? '' : `, roughly **${bpSize(x)} bp** of margin`}.` : '';
+                const squeeze = yearly ? `The shift costs about **${m(yearly)} a year** at today’s balances${x === null ? '' : `, roughly **${bpSize(x)} bp** of margin`}.` : '';
                 const cost = costs ? await costs().catch(() => []) : [];
                 const last = cost.at(-1);
                 const before = cost.length >= 5 ? cost.at(-5) : undefined;
                 const change = last && before ? Math.round((last.value - before.value) * 100) : null;
                 const reported = last
-                  ? `The filed cost of funds is **${last.value.toFixed(2)}%** for ${quarterOf(last.period)}${change === null ? '' : change === 0 ? `, unchanged in a year` : `, ${change > 0 ? 'up' : 'down'} ${Math.abs(change)} bp in a year`}. It is measured differently: the call report’s expense for the year to date, annualized, over ${funds} and borrowings. The ${pr.total.rateNow.toFixed(2)}% above is the rate being paid at the ${when(pr.end)} month-end, so the two need not move together.`
+                  ? `The call report’s cost of funds, ${last.value.toFixed(2)}%${change === null ? '' : change === 0 ? ' (unchanged in a year)' : ` (${change > 0 ? 'up' : 'down'} ${Math.abs(change)} bp in a year)`}, is a year-to-date average that includes borrowings, so it can move differently.`
                   : '';
                 return {
-                  text: paragraphs(headline, `${rates} ${mix}, ${result}.`, `${squeeze} ${marginStanding(quarters)}`, reported),
+                  text: paragraphs(headline, story, `${squeeze} ${marginStanding(quarters)}`, reported),
                   blocks: [
-                    moduleTable(spec, 'Where the money moved', ctx.runId, 'irr.funding_cost', [{ field: 'product', headerName: 'Product', type: 'text' }, { field: 'shareThen', headerName: `Share, ${when(pr.start)}`, type: 'text' }, { field: 'shareNow', headerName: `Share, ${when(pr.end)}`, type: 'text' }, { field: 'rateThen', headerName: `Rate, ${when(pr.start)}`, type: 'text' }, { field: 'rateNow', headerName: `Rate, ${when(pr.end)}`, type: 'text' }], pr.products.map((p) => ({ product: p.category, shareThen: pct1(shareThen(p.balanceThen)), shareNow: pct1(shareNow(p.balance)), rateThen: `${p.rateThen.toFixed(2)}%`, rateNow: `${p.rateNow.toFixed(2)}%` }))),
+                    moduleTable(spec, `Where the money moved, ${when(pr.start)} to ${when(pr.end)}`, ctx.runId, 'irr.funding_cost', [{ field: 'product', headerName: 'Product', type: 'text' }, { field: 'mixThen', headerName: 'Mix then', type: 'text' }, { field: 'mixNow', headerName: 'Mix now', type: 'text' }, { field: 'moved', headerName: 'Change', type: 'text' }, { field: 'rateThen', headerName: 'Rate then', type: 'text' }, { field: 'rateNow', headerName: 'Rate now', type: 'text' }], pr.products.map((p) => {
+                      const points = Number(shareNow(p.balance).toFixed(1)) - Number(shareThen(p.balanceThen).toFixed(1));
+                      // Core names in one case: "Money market", with IRA and HSA left as they are.
+                      const product = cap(p.category.replace(/\b[A-Z][a-z]+\b/g, (w) => w.toLowerCase()));
+                      return { product, mixThen: pct1(shareThen(p.balanceThen)), mixNow: pct1(shareNow(p.balance)), moved: `${points > 0.05 ? '+' : points < -0.05 ? '−' : ''}${Math.abs(points).toFixed(1)} pts`, rateThen: `${p.rateThen.toFixed(2)}%`, rateNow: `${p.rateNow.toFixed(2)}%` };
+                    })),
                   ],
                   suggestions: ['Which deposit rates should we change?', 'Which certificates mature in the next 90 days and are at risk?'],
                 };
@@ -370,25 +382,26 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
           const was = !sensitivity && (a0.margin || MARGIN.test(ctx.question ?? '')) ? marginHistory(quarters) : '';
           const marginNow = quarters.at(-1)?.value;
           const x = marginBp(a, s.niiChange);
-          const marginRow = marginNow === undefined || x === null ? [] : [{ measure: 'NIM', today: `${marginNow.toFixed(2)}%`, after: `${(marginNow + x / 100).toFixed(2) === marginNow.toFixed(2) && Math.abs(x) >= 0.05 ? '≈ ' : ''}${(marginNow + x / 100).toFixed(2)}%`, change: `${Math.abs(x) < 0.05 ? '' : x > 0 ? '+' : '−'}${bpSize(x)} bp`, limit: '', status: '' }];
+          const marginRow = marginNow === undefined || x === null ? [] : [{ measure: a.bank ? 'NIM' : 'Margin', today: `${marginNow.toFixed(2)}%`, after: `${(marginNow + x / 100).toFixed(2) === marginNow.toFixed(2) && Math.abs(x) >= 0.05 ? '≈ ' : ''}${(marginNow + x / 100).toFixed(2)}%`, change: `${Math.abs(x) < 0.05 ? '' : x > 0 ? '+' : '−'}${bpSize(x)} bp`, limit: '', status: '' }];
           const lead = `If rates ${dir} ${moveSize(s.shockBp)} at once, `;
-          const income = `net interest income over the next 12 months ${s.niiChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.niiChange))} (${pc(s.niiPct)})** to ${m(s.nii)}`;
+          const income = `net interest income over the next 12 months ${s.niiChange < 0 ? 'falls' : 'rises'} **${incomeMove(a, s)} (${pc(s.niiPct)})** to ${m(s.nii)}`;
           // A question about value hears value first; every other one hears income and margin first.
           const valueFirst = !a0.ramp && !sensitivity && !MARGIN.test(ctx.question ?? '') && /\bvalue\b|\b[en]ev\b/i.test(ctx.question ?? '');
           const col = (field: string, headerName: string) => ({ field, headerName, type: 'text' as const });
           const moveTable = (rows: Record<string, string>[]) => moduleTable(spec, `If rates ${dir} ${Math.abs(s.shockBp)} bp${a.bank && a0.ramp ? ' gradually' : ''}`, ctx.runId, 'irr.scenario', [col('measure', 'Measure'), col('today', 'Today'), col('after', `At ${bp(s.shockBp)}`), col('change', 'Change'), col('limit', 'Board limit'), col('status', 'Status')], rows);
           if (!a.bank) {
             const hit = [...(a.driversByShock?.[s.shockBp] ?? a.drivers)].sort((p, q) => p.nevChange - q.nevChange).filter((v) => v.nevChange < 0).slice(0, 2);
-            const why = s.shockBp > 0 && hit.length ? ` NEV falls mostly through ${hit.map((v) => `${v.name.toLowerCase()} (${m(v.nevChange)})`).join(' and ')}.` : '';
+            const offset = (a.driversByShock?.[s.shockBp] ?? a.drivers).filter((v) => v.side !== 'asset' && v.nevChange > 0).reduce((t, v) => t + v.nevChange, 0);
+            const why = s.shockBp > 0 && hit.length ? ` NEV falls mostly through ${hit.map((v) => `${v.name.toLowerCase()} (${m(v.nevChange)})`).join(' and ')}${offset ? `; deposits and other funding are worth more to us, offsetting ${m(offset)}` : ''}.` : '';
             const nev = `${valueFirst ? `${lead}net` : 'Net'} economic value (NEV) ${s.nevChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.nevChange))} (${pc(s.nevPct)})** to ${m(s.nev)} (limit −${a.limits.nevDeclinePct}%), leaving an NEV ratio of ${s.nevRatio.toFixed(1)}% (limit: at least ${a.limits.nevRatioMinPct}%). ${s.withinLimits ? 'Both are within' : 'That is **outside**'} the board’s limits.${why}`;
             const ratioMove = Number(s.nevRatio.toFixed(1)) - Number(a.base.nevRatio.toFixed(1));
             return {
               text: paragraphs(was, ...(valueFirst ? [nev, `${cap(income)}. ${marginPart(a, s.niiChange)}`] : [sensitivity ? `${sensitivityLead(a, s)} ${marginStanding(quarters)}` : `${lead}${income}. ${marginPart(a, s.niiChange)}`, nev]), CAVEAT),
               blocks: [
                 moveTable([
-                  { measure: 'NII, 12 months', ...moneyCells(a.base.nii, s.nii, s.niiPct), limit: `−${a.limits.niiDeclinePct}%`, status: s.niiPct < -a.limits.niiDeclinePct ? 'Breach' : 'Within' },
+                  { measure: 'Net int. income', ...moneyCells(a.base.nii, s.nii, s.niiPct), limit: `−${a.limits.niiDeclinePct}%`, status: s.niiPct < -a.limits.niiDeclinePct ? 'Breach' : 'Within' },
                   ...marginRow,
-                  { measure: 'NEV', ...moneyCells(a.base.nev, s.nev, s.nevPct), limit: `−${a.limits.nevDeclinePct}%`, status: s.nevPct < -a.limits.nevDeclinePct ? 'Breach' : 'Within' },
+                  { measure: 'Net econ. value', ...moneyCells(a.base.nev, s.nev, s.nevPct), limit: `−${a.limits.nevDeclinePct}%`, status: s.nevPct < -a.limits.nevDeclinePct ? 'Breach' : 'Within' },
                   { measure: 'NEV ratio', today: `${a.base.nevRatio.toFixed(1)}%`, after: `${s.nevRatio.toFixed(1)}%`, change: `${ratioMove > 0 ? '+' : ratioMove < 0 ? '−' : ''}${Math.abs(ratioMove).toFixed(1)} points`, limit: `min ${a.limits.nevRatioMinPct}%`, status: s.nevRatio < a.limits.nevRatioMinPct ? 'Breach' : 'Within' },
                 ]),
               ],
@@ -425,27 +438,36 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
           // The drop is taken from the two figures as shown, so they subtract to it.
           const drop = tbv && f && f.now.tbvps !== null && tbv.tbvps !== null ? (Math.round(f.now.tbvps * 100) - Math.round(tbv.tbvps * 100)) / 100 : null;
           const bookPart = tbv && f && drop !== null ? `Higher rates cut the value of our available-for-sale bonds: AOCI falls ${m(Math.abs(tbv.aociChange))} after tax, and tangible book value **${usd(drop)} a share** (${usd(f.now.tbvps)} to ${usd(tbv.tbvps)}). Regulatory capital is unaffected (AOCI opt-out).` : '';
+          // A gradual move asked about the margin: the margin on that path leads, and the trend follows it.
+          const g1 = a0.ramp && ramp ? marginBp(a, ramp.year1 - a.niiFlat.year1) : null;
+          const g2 = a0.ramp && ramp ? marginBp(a, ramp.year2 - a.niiFlat.year2) : null;
+          const marginAsked = !sensitivity && (a0.margin || MARGIN.test(ctx.question ?? ''));
+          const gradualLead = marginAsked && g1 !== null && g2 !== null ? `If the Fed ${s.shockBp > 0 ? 'raised' : 'cut'} rates ${moveSize(s.shockBp)} gradually over a year, our margin would be ${marginMove(g1)} in the first year and ${marginMove(g2)} in the second, compared with rates staying where they are.` : '';
+          const atOnceText = income.replace(/ (falls|rises) /, (_, v: string) => ` would ${v.slice(0, -1)} `);
           const incomePart = sensitivity
             ? `${sensitivityLead(a, s)} ${secondYear()} ${marginStanding(quarters)}`
             : a0.ramp && ramp
-              ? `${rampFirst} If it all came at once instead, ${income.replace(/ (falls|rises) /, (_, v: string) => ` would ${v.slice(0, -1)} `)}${niiLimit}. ${marginPart(a, s.niiChange).replace(/^That (trim|lift|leave)s/, 'That would $1')}`
+              ? `${gradualLead ? rampFirst.replace(/^If the Fed .*? over a year, net/, 'Net') : rampFirst} If it all came at once instead, ${atOnceText}${niiLimit}. ${gradualLead ? '' : marginPart(a, s.niiChange).replace(/^That (trim|lift|leave)s/, 'That would $1')}`
               : `${valueFirst ? cap(income) : `${lead}${income}`}${niiLimit}. ${marginPart(a, s.niiChange)} ${secondYear()} ${gradualNote}`;
           const valuePart = `${valueFirst ? `${lead}${evePart}` : a0.ramp && ramp ? `Value moves at once whatever the pace: ${evePart}` : cap(evePart)}. ${driverPart}`;
+          const marginAt = (measure: string, bps: number | null) => (marginNow === undefined || bps === null ? [] : [{ measure, today: `${marginNow.toFixed(2)}%`, after: `${(marginNow + bps / 100).toFixed(2)}%`, change: `${Math.abs(bps) < 0.05 ? '' : bps > 0 ? '+' : '−'}${bpSize(bps)} bp`, limit: '', status: '' }]);
           const gradual: Record<string, string>[] = ramp ? [
-            { measure: 'Gradual, year 1', ...moneyCells(a.niiFlat.year1, ramp.year1, ramp.year1Pct), limit: '', status: '' },
-            { measure: 'Gradual, year 2', ...moneyCells(a.niiFlat.year2, ramp.year2, ramp.year2Pct), limit: '', status: '' },
+            { measure: 'NII gradual, y1', ...moneyCells(a.niiFlat.year1, ramp.year1, ramp.year1Pct), limit: '', status: '' },
+            { measure: 'NII gradual, y2', ...moneyCells(a.niiFlat.year2, ramp.year2, ramp.year2Pct), limit: '', status: '' },
+            ...(a0.ramp ? [...marginAt('NIM gradual, y1', marginBp(a, ramp.year1 - a.niiFlat.year1)), ...marginAt('NIM gradual, y2', marginBp(a, ramp.year2 - a.niiFlat.year2))] : []),
           ] : [];
           const atOnce: Record<string, string>[] = [
-            { measure: 'NII, 12 months', ...moneyCells(a.base.nii, s.nii, s.niiPct), limit: `−${s.niiLimitPct}%`, status: s.niiPct < -s.niiLimitPct ? 'Breach' : -s.niiPct >= s.niiLimitPct * 0.85 ? 'Watch' : 'Within' },
-            ...marginRow,
-            ...(instant ? [{ measure: 'NII, year 2', ...moneyCells(a.niiFlat.year2, instant.year2, instant.year2Pct), limit: '', status: '' }] : []),
+            { measure: a0.ramp ? 'NII at once' : 'NII, 12 months', ...moneyCells(a.base.nii, s.nii, s.niiPct), limit: `−${s.niiLimitPct}%`, status: s.niiPct < -s.niiLimitPct ? 'Breach' : -s.niiPct >= s.niiLimitPct * 0.85 ? 'Watch' : 'Within' },
+            ...marginRow.map((r) => (a0.ramp ? { ...r, measure: 'NIM at once' } : r)),
+            // By the second year a gradual move and an immediate one are the same figure: shown once.
+            ...(instant && !(a0.ramp && sameByYearTwo) ? [{ measure: 'NII, year 2', ...moneyCells(a.niiFlat.year2, instant.year2, instant.year2Pct), limit: '', status: '' }] : []),
           ];
           const value = { measure: 'EVE', ...moneyCells(a.base.nev, s.nev, s.nevPct), limit: `−${s.nevLimitPct}%`, status: s.status };
-          const book = tbv && f && drop !== null ? [{ measure: 'TBV a share', today: usd(f.now.tbvps), after: usd(tbv.tbvps), change: `${usd(-drop)} (${pc(tbv.pct)})`, limit: '', status: '' }] : [];
+          const book = tbv && f && drop !== null ? [{ measure: 'Tang. book/share', today: usd(f.now.tbvps), after: usd(tbv.tbvps), change: `${usd(-drop)} (${pc(tbv.pct)})`, limit: '', status: '' }] : [];
           const income2 = a0.ramp ? [...gradual, ...atOnce] : [...atOnce, ...gradual];
           const rows: Record<string, string>[] = valueFirst ? [value, ...income2, ...book] : [...income2, value, ...book];
           return {
-            text: paragraphs(was, ...(valueFirst ? [valuePart, incomePart] : [incomePart, valuePart]), bookPart, CAVEAT),
+            text: paragraphs(...(gradualLead ? [gradualLead, was] : [was]), ...(valueFirst ? [valuePart, incomePart] : [incomePart, valuePart]), bookPart, CAVEAT),
             blocks: [
               moveTable(rows),
               moduleTable(spec, `What drives the change in EVE at ${bp(s.shockBp)}`, ctx.runId, 'irr.drivers', [{ field: 'name', headerName: 'Product', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'rate', headerName: 'Rate', type: 'text' }, { field: 'nii', headerName: 'NII change', type: 'text' }, { field: 'nev', headerName: 'EVE change', type: 'text' }], [...(a.driversByShock[s.shockBp] ?? a.drivers)].sort((x, y) => Math.abs(y.nevChange) - Math.abs(x.nevChange)).map((x) => ({ name: x.name, balance: Math.round(x.balance), rate: `${x.rate.toFixed(2)}%`, nii: driverMoney(x.niiChange), nev: driverMoney(x.nevChange) }))),

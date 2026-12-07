@@ -47,7 +47,7 @@ describe('the rate shock in a question', () => {
     expect(trend.text).toMatch(/^Net interest margin was \*\*3\.18%\*\* in Q3 2026, up 2 bp from Q2 2026\.\n\nIf rates rise 100 bp \(1 point\) at once, /);
     expect(trend.text).toMatch(/That lifts the margin by about \*\*1\.0 bp\*\*\.\n\nNet economic value \(NEV\) falls \*\*\$10\.0M \(−4\.0%\)\*\*[^\n]*\(limit −25%\), leaving an NEV ratio of 19\.0% \(limit: at least 7%\)\. Both are within/);
     expect(trend.blocks[0]!.data.rows[0]).toMatchObject({ today: '$49.9M', after: '$50.0M', change: '+$0.1M (+0.1%)' });
-    expect(trend.blocks[0]!.data.rows.map((r) => r.measure)).toEqual(['NII, 12 months', 'NIM', 'NEV', 'NEV ratio']);
+    expect(trend.blocks[0]!.data.rows.map((r) => r.measure)).toEqual(['Net int. income', 'Margin', 'Net econ. value', 'NEV ratio']);
     expect(trend.blocks[0]!.data.rows[1]).toMatchObject({ today: '3.18%', after: '3.19%', change: '+1.0 bp' });
     expect((await run('What happens to NII if rates rise 100 bp?')).text).toMatch(/^If rates rise 100 bp/);
     // A sensitivity question leads with the effect, whichever tool the model picked.
@@ -72,10 +72,10 @@ describe('the rate shock in a question', () => {
     const ctx = { user: { id: 'u', name: 'Dana Lee' }, modules: ['irr'], runId: 'r', threadId: 't', question: asked };
     for (const tool of ['irr_funding_cost', 'irr_pricing', 'irr_summary']) {
       const r = (await spec.tools.find((x) => x.name === tool)!.run({} as never, ctx)) as { text: string };
-      expect(r.text).toMatch(/^Yes\. Members are moving into certificates \(26\.7% of shares in August 2025, 32\.5% in September 2026\)/);
-      expect(r.text).toMatch(/lowered the cost of shares \*\*26 bp\*\*\. The shift in mix added back \*\*16 bp\*\*, so the cost fell 10 bp, to 2\.29%\./);
-      expect(r.text).toMatch(/costs about \*\*\$2\.6M a year\*\*, roughly \*\*14 bp\*\* of margin\. The margin is \*\*3\.18%\*\*, down 8 bp in a year\./);
-      expect(r.text).toMatch(/filed cost of funds is \*\*2\.24%\*\* for Q3 2026, up 9 bp in a year\. It is measured differently/);
+      expect(r.text).toMatch(/^Yes\. Members are moving into certificates: 26\.7% of shares in August 2025, before rates began to move, and 32\.5% in September 2026\./);
+      expect(r.text).toMatch(/lowered the cost of shares \*\*26 bp\*\*; the shift gave back \*\*16 bp\*\* of that, so it fell only 10 bp, to 2\.29%\./);
+      expect(r.text).toMatch(/costs about \*\*\$2\.6M a year\*\* at today’s balances, roughly \*\*14 bp\*\* of margin\. The margin is \*\*3\.18%\*\*, down 8 bp in a year\./);
+      expect(r.text).toMatch(/call report’s cost of funds, 2\.24% \(up 9 bp in a year\), is a year-to-date average/);
     }
   });
 
@@ -143,6 +143,9 @@ describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s E
       expect(r.text).not.toMatch(/\bNEV\b/);
       expect(r.text).toMatch(/That (?:trims|lifts) the margin by about \*\*\d+(?:\.\d)? bp\*\*\.|margin about where it is/);
       expect(r.blocks.map((b) => b.title)).toEqual(['If rates rise 200 bp', 'What drives the change in EVE at +200 bp']);
+      const slow = (await irrModule(svc, undefined, null, async () => [{ period: '2026-09-30', value: 3.34 }]).tools.find((x) => x.name === 'irr_scenario')!.run({ shock_bp: 200, ramp: true } as never, { ...ctx, question: 'What happens to our margin if rates rise 200 bp gradually over a year?' })) as { text: string; blocks: { data: { rows: Record<string, string>[] } }[] };
+      expect(slow.text).toMatch(/^If the Fed raised rates 200 bp \(2 points\) gradually over a year, our margin would be (?:up|down) about \*\*[\d.]+ bp\*\* in the first year and (?:up|down) about \*\*[\d.]+ bp\*\* in the second/);
+      expect(slow.blocks[0]!.data.rows.map((x) => x.measure)).toEqual(['NII gradual, y1', 'NII gradual, y2', 'NIM gradual, y1', 'NIM gradual, y2', 'NII at once', 'NIM at once', 'EVE']);
       const sum = (await tool('irr_summary').run({} as never, ctx)) as { text: string; blocks: unknown[] };
       expect(sum.text).toMatch(/economic value of equity \(EVE\)/);
       expect(sum.text).not.toMatch(/NEV ratio/);
