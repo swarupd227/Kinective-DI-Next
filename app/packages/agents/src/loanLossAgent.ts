@@ -88,19 +88,20 @@ export function loanLossModule(svc: LoanLossModelService, dq: DelinquencyService
           const { approved } = await current();
           const a = await svc.assess();
           if (!a) throw new CoreError('NOT_FOUND', 'There is no loan-loss model yet.');
-          const booked = (await dq?.allowanceQuarters().catch(() => []))?.at(-1) ?? null;
+          const booked = await svc.bookedAllowance(a.asOf);
           const rule = dq ? await dq.allowanceEstimate().catch(() => null) : null;
           const ruleBy = new Map((rule?.pools ?? []).map((p) => [p.category, p.estimate]));
           const vs = booked ? a.lifetime / booked.allowance : null;
           const side = vs === null ? '' : vs > 1.05 ? `, **${pct(vs - 1)} more** than the ${m(booked!.allowance)} booked` : vs < 0.95 ? `, **${pct(1 - vs)} less** than the ${m(booked!.allowance)} booked` : `, **close to** the ${m(booked!.allowance)} booked`;
           return {
-            text: `At the ${modelMonthLabel(a.asOf)} month-end the loan-loss model (${standing(approved, a.model.version)}) puts the **next twelve months’ losses at ${m(a.twelveMonth)}** on ${m(a.balance)} of loans (${n(a.loans)} open loans, an average ${pct(a.chance, 2)} chance of charge-off in a year, applied to each loan’s balance and the share of a charged-off balance DI has not recovered). Over the loans’ remaining life it adds up to **${m(a.lifetime)}**${side}${rule ? `, and ${m(rule.total)} on DI’s rule-based estimate` : ''}. ${a.pools.some((p) => p.lossGivenFromAll) ? `${list(a.pools.filter((p) => p.lossGivenFromAll).map((p) => inWords(p.category)))} ${a.pools.filter((p) => p.lossGivenFromAll).length > 1 ? 'have' : 'has'} too few older charge-offs for DI to measure recoveries, so they use the overall share not recovered, which likely overstates a secured loan’s loss. ` : ''}Where the model and the booked allowance differ most is the place to look first. Lifetime losses assume each loan’s chance repeats every year on the balance still owed, which is rough; the allowance your books follow is your own CECL model’s.${approved ? '' : ' The model is a candidate no one has approved yet.'}`,
+            text: `At the ${modelMonthLabel(a.asOf)} month-end the loan-loss model (${standing(approved, a.model.version)}) puts the **next twelve months’ losses at ${m(a.twelveMonth)}** on ${m(a.balance)} of loans (${n(a.loans)} open loans, an average ${pct(a.chance, 2)} chance of charge-off in a year, applied to each loan’s balance and the share of a charged-off balance DI has not recovered). Over the loans’ remaining life it adds up to **${m(a.lifetime)}**${side}${rule ? `, and ${m(rule.total)} on DI’s rule-based estimate` : ''}. ${a.pools.some((p) => p.lossGivenFromAll) ? `${list(a.pools.filter((p) => p.lossGivenFromAll).map((p) => inWords(p.category)))} ${a.pools.filter((p) => p.lossGivenFromAll).length > 1 ? 'have' : 'has'} too few older charge-offs for DI to measure recoveries, so they use the overall share not recovered, which likely overstates a secured loan’s loss. ` : ''}${rule ? 'The loan types where the model and the rule-based estimate differ most are the ones to look at first. ' : ''}Lifetime losses assume each loan’s chance repeats every year on the balance still owed, which is rough; the allowance your books follow is your own CECL model’s.${approved ? '' : ' The model is a candidate no one has approved yet.'}`,
             blocks: [
               moduleTable(spec, 'Loan-loss model by loan type', ctx.runId, 'll.pools', [text('type', 'Loan type'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('chance', 'Chance of charge-off, 12 months'), { field: 'twelve', headerName: 'Expected loss, 12 months', type: 'currency' }, { field: 'life', headerName: 'Expected loss, remaining life', type: 'currency' }, { field: 'rule', headerName: 'DI’s rule-based estimate', type: 'currency' }], [
                 ...a.pools.map((p) => ({ type: typeName(p.category), balance: p.balance, chance: pct(p.chance, 2), twelve: p.twelveMonth, life: p.lifetime, rule: ruleBy.get(p.category) ?? 0 })),
                 { type: 'All loans', balance: a.balance, chance: pct(a.chance, 2), twelve: a.twelveMonth, life: a.lifetime, rule: rule?.total ?? 0 },
               ]),
             ],
+            ...(booked ? { sources: [...spec.sources, { kind: 'table' as const, label: 'Call Report values', ref: 'table:cr_value' }] } : {}),
             suggestions: ['Is our allowance enough?', 'How good is the loan-loss model?'],
           };
         },

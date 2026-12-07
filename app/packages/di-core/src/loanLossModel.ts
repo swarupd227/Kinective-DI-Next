@@ -306,6 +306,12 @@ export class LoanLossModelService {
     return { overall: clamp(all), by: new Map(list.filter((r) => Number(r.n) >= 20 && Number(r.off) > 0).map((r) => [String(r.c), clamp(1 - Number(r.back) / Number(r.off))])) };
   }
 
+  /** The allowance on loans as filed at the latest quarter end up to a date: the NCUA 5300’s for a credit union, the FFIEC’s for a bank. */
+  async bookedAllowance(asOf: string) {
+    const [r] = await rows<{ amount: number; q: unknown }>(this.pool, "SELECT amount, quarter_end AS q FROM cr_value WHERE code IN ('AS0048', 'RCON3123') AND amount > 0 AND quarter_end <= ? ORDER BY quarter_end DESC LIMIT 1", [asOf]).catch(() => []);
+    return r ? { quarterEnd: day(r.q), allowance: Number(r.amount) } : null;
+  }
+
   /** Every open loan at the latest month-end scored, added up by loan type in dollars. */
   async assess(modelId?: number) {
     const cur = modelId ? null : await this.current();

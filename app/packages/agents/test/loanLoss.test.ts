@@ -82,6 +82,19 @@ describe.skipIf(!hasHistory)('the loan-loss model on the warehouse', () => {
     expect(branch.blocks).toBeUndefined();
   });
 
+  it('sets the model beside the allowance as filed, a bank’s too', async () => {
+    expect((await run('ll_allowance')).text).toMatch(/\$\d+\.\d\dM booked/);
+    const bank = tenantPool('dinext_t_test_bank');
+    try {
+      const b = new LoanLossModelService(bank);
+      if (!(await b.current())) await b.train('test');
+      const v = (await loanLossModule(b, new DelinquencyService(bank)).tools.find((t) => t.name === 'll_allowance')!.run({} as never, ctx as never)) as View;
+      expect(v.text).toMatch(/\$\d+\.\d\dM booked/);
+    } finally {
+      await bank.end();
+    }
+  }, 600_000);
+
   it('needs Predictive Analytics in your access', async () => {
     await expect(run('ll_status', { ...ctx, modules: ['budget'] })).rejects.toThrow(/Predictive Analytics/);
   });
