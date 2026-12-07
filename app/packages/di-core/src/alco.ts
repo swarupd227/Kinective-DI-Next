@@ -88,7 +88,7 @@ export class AlcoService {
       .map((c) => {
         const then = at(start.me, c);
         const now = at(last.me, c);
-        return { category: c, balance: now.bal, rateThen: then.rate, rateNow: now.rate, changeBp: Math.round((now.rate - then.rate) * 100), beta: beta(then.rate, now.rate) };
+        return { category: c, balance: now.bal, balanceThen: then.bal, rateThen: then.rate, rateNow: now.rate, changeBp: Math.round((now.rate - then.rate) * 100), beta: beta(then.rate, now.rate) };
       })
       .sort((a, b) => b.balance - a.balance);
     const t0 = at(start.me);

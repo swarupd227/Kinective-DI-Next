@@ -45,13 +45,37 @@ describe('the rate shock in a question', () => {
     const run = async (question: string, tool = 'irr_scenario') => (await spec.tools.find((x) => x.name === tool)!.run({ shock_bp: 100 } as never, { ...ctx, question })) as Out;
     const trend = await run('How is our net interest margin trending, and what happens if rates rise 1%?');
     expect(trend.text).toMatch(/^Net interest margin was \*\*3\.18%\*\* in Q3 2026, up 2 bp from Q2 2026\.\n\nIf rates rise 100 bp \(1 point\) at once, /);
-    expect(trend.text).toMatch(/That lifts the margin by about \*\*1\.0 bp\*\*\.\n\nNet economic value \(NEV\) falls \*\*\$10\.0M \(−4\.0%\)\*\*[^\n]*limit of −25%/);
-    expect(trend.blocks[0]!.data.rows.map((r) => r.measure)).toEqual(['Net interest income, next 12 months', 'Net interest margin', 'Net economic value (NEV)', 'NEV ratio']);
+    expect(trend.text).toMatch(/That lifts the margin by about \*\*1\.0 bp\*\*\.\n\nNet economic value \(NEV\) falls \*\*\$10\.0M \(−4\.0%\)\*\*[^\n]*\(limit −25%\), leaving an NEV ratio of 19\.0% \(limit: at least 7%\)\. Both are within/);
+    expect(trend.blocks[0]!.data.rows[0]).toMatchObject({ today: '$49.9M', after: '$50.0M', change: '+$0.1M (+0.1%)' });
+    expect(trend.blocks[0]!.data.rows.map((r) => r.measure)).toEqual(['NII, 12 months', 'NIM', 'NEV', 'NEV ratio']);
     expect(trend.blocks[0]!.data.rows[1]).toMatchObject({ today: '3.18%', after: '3.19%', change: '+1.0 bp' });
     expect((await run('What happens to NII if rates rise 100 bp?')).text).toMatch(/^If rates rise 100 bp/);
     // A sensitivity question leads with the effect, whichever tool the model picked.
     for (const tool of ['irr_scenario', 'irr_summary']) {
       expect((await run('How sensitive is our net interest margin to a rate change?', tool)).text).toMatch(/^A 100 bp \(1 point\) rise in rates barely moves our margin: up about \*\*1\.0 bp\*\* \(net interest income \+\$0\.1M, \+0\.1%\)\. The margin is \*\*3\.18%\*\*, up 2 bp on the quarter\./);
+    }
+  });
+
+  it('answers whether money moving into certificates is squeezing the margin', async () => {
+    const product = (category: string, balanceThen: number, balance: number, rateThen: number, rateNow: number) => ({ category, balanceThen, balance, rateThen, rateNow, changeBp: 0, beta: null });
+    const pr = { start: '2025-08-31', end: '2026-09-30', products: [product('Certificates', 400e6, 520e6, 4.44, 4.05), product('Share Savings', 1100e6, 1080e6, 0.9, 0.7)], total: { repricingBp: -26, mixBp: 16, rateNow: 2.29 } };
+    const quarters = (values: number[]) => async () => ['2025-09-30', '2025-12-31', '2026-03-31', '2026-06-30', '2026-09-30'].map((period, i) => ({ period, value: values[i]! }));
+    const analysis = { bank: false, totalAssets: 1.86e9, drivers: [] };
+    const spec = irrModule({ analysis: async () => analysis } as unknown as IrrService, (async () => pr) as never, null, quarters([3.26, 3.24, 3.2, 3.16, 3.18]), quarters([2.15, 2.2, 2.25, 2.27, 2.24]));
+    const asked = 'Are members moving money into higher-rate certificates, and is that squeezing our margin?';
+    for (const q of [asked, 'Why did our cost of funds go up?', 'Is the shift to certificates raising our cost of funds?', 'Is our cost of funds rising because of rate or mix?']) {
+      expect(spec.exact!.test(q), q).toBe(true);
+      expect(spec.plan!(q, {} as never), q).toEqual({ tool: 'irr_funding_cost', args: {} });
+    }
+    // The plain figures stay with the analytics answer, and certificate renewals with retention.
+    for (const q of ['What is our cost of funds and how has it changed?', 'How has the cost of shares and deposits changed by share category?', 'How has our share mix shifted toward certificates?', 'Which certificates mature in the next 90 days and are at risk?']) expect(spec.exact!.test(q), q).toBe(false);
+    const ctx = { user: { id: 'u', name: 'Dana Lee' }, modules: ['irr'], runId: 'r', threadId: 't', question: asked };
+    for (const tool of ['irr_funding_cost', 'irr_pricing', 'irr_summary']) {
+      const r = (await spec.tools.find((x) => x.name === tool)!.run({} as never, ctx)) as { text: string };
+      expect(r.text).toMatch(/^Yes\. Members are moving into certificates \(26\.7% of shares in August 2025, 32\.5% in September 2026\)/);
+      expect(r.text).toMatch(/lowered the cost of shares \*\*26 bp\*\*\. The shift in mix added back \*\*16 bp\*\*, so the cost fell 10 bp, to 2\.29%\./);
+      expect(r.text).toMatch(/costs about \*\*\$2\.6M a year\*\*, roughly \*\*14 bp\*\* of margin\. The margin is \*\*3\.18%\*\*, down 8 bp in a year\./);
+      expect(r.text).toMatch(/filed cost of funds is \*\*2\.24%\*\* for Q3 2026, up 9 bp in a year\. It is measured differently/);
     }
   });
 
@@ -113,7 +137,7 @@ describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s E
       expect(r.text).not.toMatch(/\bNII\b/);
       const value = (await tool('irr_scenario').run({ shock_bp: 200 } as never, { ...ctx, question: 'What happens to our value if the Fed hikes 200 bp?' })) as { text: string };
       expect(value.text).toMatch(/^If rates rise 200 bp \(2 points\) at once, the bank’s economic value of equity/);
-      expect(r.text).toMatch(/against the board’s limit of −20% at ±200 bp/);
+      expect(r.text).toMatch(/within the board’s −20% limit/);
       expect(r.text).toMatch(/gradually over a year/);
       expect(r.text).toMatch(/tangible book value \*\*\$\d\.\d\d a share\*\*/);
       expect(r.text).not.toMatch(/\bNEV\b/);
