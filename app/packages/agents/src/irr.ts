@@ -30,6 +30,27 @@ const marginPart = (a: Analysis, niiChange: number) => {
 };
 const usd = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `${n < 0 ? '−' : ''}$${Math.abs(n).toFixed(2)}`);
 type Analysis = Awaited<ReturnType<IrrService['analysis']>>;
+/** The filed net interest margin by quarter, oldest first. */
+type Margins = () => Promise<{ period: string; value: number }[]>;
+const quarterOf = (p: string) => {
+  const d = /^(\d{4})-(\d{2})/.exec(p);
+  if (d) return `Q${Math.ceil(Number(d[2]) / 3)} ${d[1]}`;
+  const q = /^(\d{4})\D*Q([1-4])/.exec(p);
+  return q ? `Q${q[2]} ${q[1]}` : p;
+};
+/** Where the margin stands and how it moved, for a question that asks about the margin as well as a rate move. */
+export function marginHistory(rows: { period: string; value: number }[]) {
+  const now = rows.at(-1);
+  if (!now) return '';
+  const move = (from: { value: number }) => {
+    const x = Math.round((now.value - from.value) * 100);
+    return x === 0 ? 'level with' : `${x > 0 ? 'up' : 'down'} ${Math.abs(x)} bp from`;
+  };
+  const year = rows.length >= 5 ? rows.at(-5)! : null;
+  const prior = rows.at(-2);
+  const parts = [year ? `${move(year)} ${year.value.toFixed(2)}% in ${quarterOf(year.period)}` : '', prior ? `${move(prior)} ${quarterOf(prior.period)}` : ''].filter(Boolean);
+  return `Net interest margin was **${now.value.toFixed(2)}%** in ${quarterOf(now.period)}${parts.length ? `, ${parts.join(' and ')}` : ''}.`;
+}
 
 /** Net interest income over two years, with rates moving at once or gradually over a year. */
 export function rampRows(a: Analysis) {
@@ -72,7 +93,8 @@ const PRODUCT_WORD = /\b(certificates?|money market|savings|checking|share savin
 /** "Gradually", "over a year", "step by step", "next year": the shock as a ramp over 12 months, with NII for two years. */
 const RAMP = /\bgradual\w*|\bramps?\b|\bover (?:the next |a |one )?(?:12 months|year)\b|\bstep by step\b|\bslowly\b|\bsecond year\b|\byear two\b|\b24 months\b|\btwo years\b/i;
 
-export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShareService | null): ModuleSpec {
+export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShareService | null, margins?: Margins): ModuleSpec {
+  const history = async (asked?: boolean) => (asked && margins ? marginHistory(await margins().catch(() => [])) : '');
   const rampTable = (a: Analysis, runId: string) => moduleTable(spec, 'Net interest income over two years: rates moving at once or over a year', runId, 'irr.ramps', RAMP_COLUMNS, rampRows(a));
   const spec: ModuleSpec = {
     id: 'irr',
@@ -84,7 +106,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
     prompt: ({ tenant, user, title }) => `You are the Interest Rate Risk agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) reviews interest rate risk for the ALCO. DI estimates it from core data: 12-month net interest income (NII) at risk and economic value under parallel shocks of ${SHOCKS_BP.filter((s) => s).join(', ')} bp, gradual ramps over 12 months with NII for two years, and the repricing gap. A bank's economic value is EVE (economic value of equity), judged against a limit for each shock; a credit union's is NEV (net economic value) with the NEV ratio. The ALM vendor's model remains the one of record; say so when asked about filing or exams.
 
 - "What's our interest rate risk?", "are we within limits?", "IRR / EVE and NII sensitivity": irr_summary.
-- "How sensitive is our net interest margin to rates?" and "what happens to NIM if rates rise?": irr_scenario (with shock_bp 100 when none is named) or irr_summary; the answer states the margin change in basis points.
+- "How sensitive is our net interest margin to rates?" and "what happens to NIM if rates rise?": irr_scenario (with shock_bp 100 when none is named) or irr_summary; the answer states the margin change in basis points. Set margin true whenever the question names the margin, so the answer also says where the margin stands and how it has moved.
 - "What happens to our value if the Fed hikes 200 bp?", "NII if rates rise 200 bp?", "EVE at minus 100?": irr_scenario with shock_bp; ramp true when the move is gradual ("over a year").
 - "What drives our rate risk?", "why does EVE fall?": irr_drivers with shock_bp (default 300).
 - "Show the repricing gap": irr_gap.
@@ -108,9 +130,10 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
       if (/drive|driver|\bwhy\b|which products|what causes/.test(t)) return { tool: 'irr_drivers', args: { shock_bp: shockFrom(t) ?? 300 } };
       const s = shockFrom(t);
       const ramp = RAMP.test(t);
-      if (s !== null && /\d/.test(t)) return { tool: 'irr_scenario', args: { shock_bp: s, ...(ramp ? { ramp: true } : {}) } };
-      if (ramp) return { tool: 'irr_scenario', args: { shock_bp: /\b(fall|falls|drop|down|cut|cuts|lower|ease)\b/.test(t) ? -200 : 200, ramp: true } };
-      return { tool: 'irr_summary', args: {} };
+      const margin = /\bnim\b|\bnet interest margin\b/.test(t) ? { margin: true } : {};
+      if (s !== null && /\d/.test(t)) return { tool: 'irr_scenario', args: { shock_bp: s, ...(ramp ? { ramp: true } : {}), ...margin } };
+      if (ramp) return { tool: 'irr_scenario', args: { shock_bp: /\b(fall|falls|drop|down|cut|cuts|lower|ease)\b/.test(t) ? -200 : 200, ramp: true, ...margin } };
+      return { tool: 'irr_summary', args: margin };
     },
     tools: [
       ...(pricing
@@ -198,10 +221,11 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
       {
         name: 'irr_summary',
         description: 'NII at risk and economic value (EVE for a bank, NEV for a credit union) under every rate shock, against the board’s limits, with the worst case for each; for a bank, NII over two years with rates moving at once or gradually.',
-        input: z.object({}).strict(),
-        run: async (_: unknown, ctx) => {
+        input: z.object({ margin: z.boolean().optional() }).strict(),
+        run: async (a1: { margin?: boolean }, ctx) => {
           guard(ctx);
           const a = await irr.analysis();
+          const was = await history(a1.margin);
           const ev = a.ev;
           const worstNii = [...a.scenarios].sort((x, y) => x.niiPct - y.niiPct)[0]!;
           const worstNev = [...a.scenarios].sort((x, y) => x.nevPct - y.nevPct)[0]!;
@@ -213,7 +237,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
             const ramp2 = a.ramps.find((r) => r.shockBp === 200 && r.ramp);
             const limits = `${breaches.length ? `${shocks(breaches)} ${breaches.length === 1 ? 'breaches' : 'breach'} the board’s limits${breaches.map((b) => ` (EVE ${pc(b.nevPct)} against −${b.nevLimitPct}%)`).join('')}.` : 'Every shock is within the board’s limits.'}${watch.length ? ` ${shocks(watch)} ${watch.length === 1 ? 'is' : 'are'} close to ${watch.length === 1 ? 'its limit' : 'their limits'}.` : ''}`;
             return {
-              text: `Net interest income over the next 12 months is **${m(a.base.nii)}** at today’s rates, and the bank’s economic value of equity (EVE) is **${m(a.base.nev)}**. Both fall as rates rise: at +200 bp, NII falls **${pc(up2.niiPct)}** (limit −${up2.niiLimitPct}%) and EVE **${pc(up2.nevPct)}** (limit −${up2.nevLimitPct}%); the worst case is ${bp(worstNev.shockBp)}, EVE **${pc(worstNev.nevPct)}**. ${limits}${ramp2 ? ` If the Fed moved 200 bp gradually over a year instead, NII would be ${pc(ramp2.year1Pct)} in the first year and ${pc(ramp2.year2Pct)} in the second.` : ''} This is DI’s estimate from core data; the ALM vendor’s model is the one of record.`,
+              text: `${was ? `${was} ` : ''}Net interest income over the next 12 months is **${m(a.base.nii)}** at today’s rates, and the bank’s economic value of equity (EVE) is **${m(a.base.nev)}**. Both fall as rates rise: at +200 bp, NII falls **${pc(up2.niiPct)}** (limit −${up2.niiLimitPct}%) and EVE **${pc(up2.nevPct)}** (limit −${up2.nevLimitPct}%); the worst case is ${bp(worstNev.shockBp)}, EVE **${pc(worstNev.nevPct)}**. ${limits}${ramp2 ? ` If the Fed moved 200 bp gradually over a year instead, NII would be ${pc(ramp2.year1Pct)} in the first year and ${pc(ramp2.year2Pct)} in the second.` : ''} This is DI’s estimate from core data; the ALM vendor’s model is the one of record.`,
               blocks: [
                 moduleTable(spec, 'Rate shocks against the board’s limits', ctx.runId, 'irr.scenarios', [{ field: 'shock', headerName: 'Rate shock', type: 'text' }, { field: 'nii', headerName: 'NII, next 12 months', type: 'currency' }, { field: 'niiPct', headerName: 'NII change', type: 'text' }, { field: 'niiLimit', headerName: 'NII limit', type: 'text' }, { field: 'nev', headerName: 'EVE', type: 'currency' }, { field: 'nevPct', headerName: 'EVE change', type: 'text' }, { field: 'nevLimit', headerName: 'EVE limit', type: 'text' }, { field: 'limits', headerName: 'Status', type: 'text' }], a.scenarios.map((x) => ({ shock: x.shockBp ? bp(x.shockBp) : 'Base', nii: Math.round(x.nii), niiPct: x.shockBp ? pc(x.niiPct) : '', niiLimit: x.shockBp ? `−${x.niiLimitPct}%` : '', nev: Math.round(x.nev), nevPct: x.shockBp ? pc(x.nevPct) : '', nevLimit: x.shockBp ? `−${x.nevLimitPct}%` : '', limits: x.shockBp ? x.status : '' }))),
                 rampTable(a, ctx.runId),
@@ -222,7 +246,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
             };
           }
           return {
-            text: `Net interest income over the next 12 months is **${m(a.base.nii)}** at today’s rates. The worst case is ${bp(worstNii.shockBp)}, **${pc(worstNii.niiPct)}**. NEV is **${m(a.base.nev)}** (an NEV ratio of ${a.base.nevRatio.toFixed(1)}%); its worst case is ${bp(worstNev.shockBp)}, **${pc(worstNev.nevPct)}**, leaving an NEV ratio of ${worstNev.nevRatio.toFixed(1)}%. ${breaches.length ? `${shocks(breaches)} ${breaches.length === 1 ? 'breaches' : 'breach'} the board’s limits.` : `Every scenario is within the board’s limits (NII down at most ${a.limits.niiDeclinePct}%, NEV down at most ${a.limits.nevDeclinePct}%, NEV ratio at least ${a.limits.nevRatioMinPct}%).`} ${marginPart(a, worstNii.niiChange).replace('That change', 'At that worst case for income, the change')} This is DI’s estimate from core data; the ALM vendor’s model is the one of record.`,
+            text: `${was ? `${was} ` : ''}Net interest income over the next 12 months is **${m(a.base.nii)}** at today’s rates. The worst case is ${bp(worstNii.shockBp)}, **${pc(worstNii.niiPct)}**. NEV is **${m(a.base.nev)}** (an NEV ratio of ${a.base.nevRatio.toFixed(1)}%); its worst case is ${bp(worstNev.shockBp)}, **${pc(worstNev.nevPct)}**, leaving an NEV ratio of ${worstNev.nevRatio.toFixed(1)}%. ${breaches.length ? `${shocks(breaches)} ${breaches.length === 1 ? 'breaches' : 'breach'} the board’s limits.` : `Every scenario is within the board’s limits (NII down at most ${a.limits.niiDeclinePct}%, NEV down at most ${a.limits.nevDeclinePct}%, NEV ratio at least ${a.limits.nevRatioMinPct}%).`} ${marginPart(a, worstNii.niiChange).replace('That change', 'At that worst case for income, the change')} This is DI’s estimate from core data; the ALM vendor’s model is the one of record.`,
             blocks: [moduleTable(spec, 'Rate shocks', ctx.runId, 'irr.scenarios', [{ field: 'shock', headerName: 'Rate shock', type: 'text' }, { field: 'nii', headerName: 'NII, next 12 months', type: 'currency' }, { field: 'niiPct', headerName: 'NII change', type: 'text' }, { field: 'nev', headerName: ev, type: 'currency' }, { field: 'nevPct', headerName: `${ev} change`, type: 'text' }, { field: 'ratio', headerName: 'NEV ratio', type: 'text' }, { field: 'limits', headerName: 'Board limits', type: 'text' }], a.scenarios.map((x) => ({ shock: x.shockBp ? bp(x.shockBp) : 'Base', nii: Math.round(x.nii), niiPct: x.shockBp ? pc(x.niiPct) : '', nev: Math.round(x.nev), nevPct: x.shockBp ? pc(x.nevPct) : '', ratio: `${x.nevRatio.toFixed(2)}%`, limits: x.withinLimits ? 'Within' : 'Breach' })))],
             suggestions: ['What drives our interest rate risk at plus 300 basis points?', 'Show the repricing gap'],
           };
@@ -231,15 +255,16 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
       {
         name: 'irr_scenario',
         description: 'One rate move: the change in economic value (EVE for a bank, NEV for a credit union) and in NII over 12 months against the board’s limits; for a bank, NII in the second year, the same move made gradually over a year, what drives it, and what it does to tangible book value per share.',
-        input: z.object({ shock_bp: z.number().int().min(-400).max(400), ramp: z.boolean().optional() }).strict(),
-        run: async (a0: { shock_bp: number; ramp?: boolean }, ctx) => {
+        input: z.object({ shock_bp: z.number().int().min(-400).max(400), ramp: z.boolean().optional(), margin: z.boolean().optional() }).strict(),
+        run: async (a0: { shock_bp: number; ramp?: boolean; margin?: boolean }, ctx) => {
           guard(ctx);
           const a = await irr.analysis();
           const s = a.scenarios.find((x) => x.shockBp === a0.shock_bp) ?? a.scenarios.find((x) => x.shockBp === 300)!;
           const dir = s.shockBp > 0 ? 'rise' : 'fall';
+          const was = await history(a0.margin);
           if (!a.bank) {
             return {
-              text: `If rates ${dir} ${Math.abs(s.shockBp)} bp at once, net interest income over the next 12 months ${s.niiChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.niiChange))}** (${pc(s.niiPct)}) to ${m(s.nii)}. ${marginPart(a, s.niiChange)} NEV ${s.nevChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.nevChange))}** (${pc(s.nevPct)}) to ${m(s.nev)}, an NEV ratio of ${s.nevRatio.toFixed(1)}%. That is ${s.withinLimits ? 'within' : '**outside**'} the board’s limits.`,
+              text: `${was ? `${was} ` : ''}If rates ${dir} ${Math.abs(s.shockBp)} bp at once, net interest income over the next 12 months ${s.niiChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.niiChange))}** (${pc(s.niiPct)}) to ${m(s.nii)}. ${marginPart(a, s.niiChange)} NEV ${s.nevChange < 0 ? 'falls' : 'rises'} **${m(Math.abs(s.nevChange))}** (${pc(s.nevPct)}) to ${m(s.nev)}, an NEV ratio of ${s.nevRatio.toFixed(1)}%. That is ${s.withinLimits ? 'within' : '**outside**'} the board’s limits.`,
               suggestions: [`What drives our interest rate risk at ${s.shockBp > 0 ? 'plus' : 'minus'} ${Math.abs(s.shockBp)} basis points?`],
             };
           }
@@ -273,7 +298,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
           ];
           const col = (field: string, headerName: string) => ({ field, headerName, type: 'text' as const });
           return {
-            text: `${order.filter(Boolean).join(' ')} ${[driverPart, bookPart].filter(Boolean).join(' ')} DI’s figures are an estimate from core data; the ALM vendor’s model remains the one of record.`.replace(/\s+/g, ' ').trim(),
+            text: `${was} ${order.filter(Boolean).join(' ')} ${[driverPart, bookPart].filter(Boolean).join(' ')} DI’s figures are an estimate from core data; the ALM vendor’s model remains the one of record.`.replace(/\s+/g, ' ').trim(),
             blocks: [
               moduleTable(spec, `If rates ${dir} ${Math.abs(s.shockBp)} bp`, ctx.runId, 'irr.scenario', [col('measure', 'Measure'), col('today', 'Today'), col('after', `At ${bp(s.shockBp)}`), col('change', 'Change'), col('limit', 'Board limit'), col('status', 'Status')], rows),
               moduleTable(spec, `What drives the change in EVE at ${bp(s.shockBp)}`, ctx.runId, 'irr.drivers', [{ field: 'name', headerName: 'Product', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'rate', headerName: 'Rate', type: 'text' }, { field: 'nii', headerName: 'NII change', type: 'currency' }, { field: 'nev', headerName: 'EVE change', type: 'currency' }], [...(a.driversByShock[s.shockBp] ?? a.drivers)].sort((x, y) => Math.abs(y.nevChange) - Math.abs(x.nevChange)).map((x) => ({ name: x.name, balance: Math.round(x.balance), rate: `${x.rate.toFixed(2)}%`, nii: Math.round(x.niiChange), nev: Math.round(x.nevChange) }))),

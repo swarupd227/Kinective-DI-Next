@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IRR_LIMITS_BANK, IrrService, PerShareService } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
-import { irrModule, shockFrom } from '../src/irr.ts';
+import { irrModule, marginHistory, shockFrom } from '../src/irr.ts';
 
 describe('the rate shock in a question', () => {
   it('reads basis points, percent and direction words, to the nearest modelled shock', () => {
@@ -28,8 +28,10 @@ describe('the rate shock in a question', () => {
     const spec = irrModule({} as IrrService);
     const plan = (t: string) => spec.plan!(t, {} as never);
     for (const q of ['What is our net interest margin and how sensitive is it to a rate change?', 'How sensitive is NIM to rates?', 'What happens to our net interest margin if rates rise 1%?']) expect(spec.request.test(q), q).toBe(true);
-    expect(plan('What happens to our net interest margin if rates rise 1%?')).toEqual({ tool: 'irr_scenario', args: { shock_bp: 100 } });
-    expect(plan('How sensitive is our net interest margin to a rate change?')).toEqual({ tool: 'irr_summary', args: {} });
+    expect(plan('What happens to our net interest margin if rates rise 1%?')).toEqual({ tool: 'irr_scenario', args: { shock_bp: 100, margin: true } });
+    expect(plan('How sensitive is our net interest margin to a rate change?')).toEqual({ tool: 'irr_summary', args: { margin: true } });
+    const rows = [['2025-09-30', 3.26], ['2025-12-31', 3.24], ['2026-03-31', 3.2], ['2026-06-30', 3.16], ['2026-09-30', 3.18]].map(([period, value]) => ({ period: String(period), value: Number(value) }));
+    expect(marginHistory(rows)).toBe('Net interest margin was **3.18%** in Q3 2026, down 8 bp from 3.26% in Q3 2025 and up 2 bp from Q2 2026.');
     // A plain margin trend stays with the analytics answer.
     expect(spec.request.test('How has our net interest margin changed, and why?')).toBe(false);
   });
