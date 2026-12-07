@@ -24,6 +24,16 @@ describe('the rate shock in a question', () => {
     expect(plan('Are we within our rate risk limits?')).toEqual({ tool: 'irr_summary', args: {} });
   });
 
+  it('hears the margin’s sensitivity to rates and answers it from the rate-shock figures', () => {
+    const spec = irrModule({} as IrrService);
+    const plan = (t: string) => spec.plan!(t, {} as never);
+    for (const q of ['What is our net interest margin and how sensitive is it to a rate change?', 'How sensitive is NIM to rates?', 'What happens to our net interest margin if rates rise 1%?']) expect(spec.request.test(q), q).toBe(true);
+    expect(plan('What happens to our net interest margin if rates rise 1%?')).toEqual({ tool: 'irr_scenario', args: { shock_bp: 100 } });
+    expect(plan('How sensitive is our net interest margin to a rate change?')).toEqual({ tool: 'irr_summary', args: {} });
+    // A plain margin trend stays with the analytics answer.
+    expect(spec.request.test('How has our net interest margin changed, and why?')).toBe(false);
+  });
+
   it('hears a bank CFO’s Fed questions, at once or gradually', () => {
     const spec = irrModule({} as IrrService);
     const plan = (t: string) => spec.plan!(t, {} as never);
@@ -82,6 +92,7 @@ describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s E
       expect(r.text).toMatch(/gradually over a year/);
       expect(r.text).toMatch(/\*\*\$\d\.\d\d a share\*\* off tangible book value/);
       expect(r.text).not.toMatch(/\bNEV\b/);
+      expect(r.text).toMatch(/net interest margin (?:down|up) about \*\*\d+(?:\.\d)? bp\*\*|margin about where it is/);
       expect(r.blocks.map((b) => b.title)).toEqual(['If rates rise 200 bp', 'What drives the change in EVE at +200 bp']);
       const sum = (await tool('irr_summary').run({} as never, ctx)) as { text: string; blocks: unknown[] };
       expect(sum.text).toMatch(/economic value of equity \(EVE\)/);
