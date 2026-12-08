@@ -108,7 +108,8 @@ describe.skipIf(!hasHistory)('the loan-loss model on the warehouse', () => {
     const v = await run('ll_payoff');
     expect(v.text).toContain('No allowance figure has changed');
     const mortgage = v.blocks![0]!.data.rows!.find((r) => r.type === 'Mortgage')!;
-    expect(mortgage.assumed).toBe('14%');
+    expect(mortgage.assumed).toBe('14% (7 yrs)');
+    expect(String(mortgage.gap)).toMatch(/^[+−]?\d+ pts$/);
     expect(String(mortgage.now)).toMatch(/^\d+%$/);
     expect((await svc.assess())!.lifetime).toBeCloseTo(before, 4);
     expect((await run('ll_payoff', { ...ctx, modules: ['predictive'] })).blocks).toBeUndefined();

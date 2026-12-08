@@ -132,10 +132,20 @@ export function loanLossModule(svc: LoanLossModelService, dq: DelinquencyService
           const names = (xs: typeof s.types) => list(xs.map((t) => inWords(t.category)));
           const head = slow.length === s.types.length ? '**Every loan type paid down more slowly than DI assumes.**' : slow.length ? `**${names(slow)} paid down more slowly than DI assumes.**${fast.length ? ` ${names(fast)} paid down faster.` : ''}` : fast.length ? `**${names(fast)} paid down faster than DI assumes**; nothing was slower.` : '**Every loan type paid down about as DI assumes.**';
           const revolving = s.types.filter((t) => /card|heloc/i.test(t.category));
+          const from = modelMonthLabel(s.latest.from);
+          const to = modelMonthLabel(s.latest.to);
+          // Points between the figures as shown, so a row always adds up on screen.
+          const gap = (t: (typeof s.types)[number]) => {
+            const d = Math.round(t.paidDown * 100) - Math.round(t.assumed * 100);
+            return `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)} pts`;
+          };
+          const overlap = s.first && s.first.to > s.latest.from ? ` The two periods in the table overlap because loan records start in ${modelMonthLabel(s.first.from)}.` : '';
           return {
-            text: `${head} The biggest gap in dollars is ${inWords(furthest.category)}: ${pct(furthest.paidDown)} of the balance was paid down from ${modelMonthLabel(s.latest.from)} to ${modelMonthLabel(s.latest.to)}, against ${pct(furthest.assumed)} a year implied by a ${furthest.life}-year remaining life.${slow.length ? ' Loans that stay longer have more time to go bad, so lifetime losses in DI’s estimate and the loan-loss model may be too low for those types.' : ''} Treat this as a check, not a correction: it is two years of history${revolving.length ? `, and ${list(revolving.map((t) => inWords(t.category))).toLowerCase().replace('heloc', 'HELOC')} balances are net of new borrowing` : ''}. No allowance figure has changed.`,
+            text: `${head} The biggest gap in dollars is ${inWords(furthest.category)}: of the balances held in ${from}, ${pct(furthest.paidDown)} had been repaid by ${to}, while a ${furthest.life}-year remaining life means about ${pct(furthest.assumed)} a year.${slow.length ? ' Loans that stay longer have more time to go bad, so our lifetime loss estimates may be too low for those types.' : ''}
+
+No allowance figure has changed. Treat this as a check, not a correction: it is two years of history, following the loans held at the start of each year and leaving out charge-offs${revolving.length ? `; ${list(revolving.map((t) => inWords(t.category))).toLowerCase().replace('heloc', 'HELOC')} balances are net of new borrowing` : ''}.${overlap}`,
             blocks: [
-              moduleTable({ ...spec, sources: [{ kind: 'table', label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }] }, 'Share of balance paid down in a year', ctx.runId, 'll.payoff', [text('type', 'Loan type'), { field: 'balance', headerName: 'Balance a year ago', type: 'currency' }, text('now', `Year to ${modelMonthLabel(s.latest.to)}`), text('earlier', s.first ? `Year to ${modelMonthLabel(s.first.to)}` : 'Year before'), text('assumed', 'DI assumes'), text('life', 'Assumed remaining life'), text('read', 'Read')], s.types.map((t) => ({ type: typeName(t.category), balance: t.balance, now: pct(t.paidDown), earlier: t.earlier === null ? '—' : pct(t.earlier), assumed: pct(t.assumed), life: `${t.life} years`, read: read(t) }))),
+              moduleTable({ ...spec, sources: [{ kind: 'table', label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }] }, 'Share of balance paid down in a year', ctx.runId, 'll.payoff', [text('type', 'Loan type'), { field: 'balance', headerName: `Balance, ${from}`, type: 'currency' }, ...(s.first ? [text('earlier', `${modelMonthLabel(s.first.from)}–${modelMonthLabel(s.first.to)}`)] : []), text('now', `${from}–${to}`), text('assumed', 'DI assumes'), text('gap', 'Gap')], s.types.map((t) => ({ type: typeName(t.category), balance: t.balance, earlier: t.earlier === null ? '—' : pct(t.earlier), now: pct(t.paidDown), assumed: `${pct(t.assumed)} (${t.life} yrs)`, gap: gap(t) }))),
             ],
             sources: [{ kind: 'table' as const, label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }],
             suggestions: ['What does the loan-loss model say about our allowance?', 'Is our allowance enough?'],
