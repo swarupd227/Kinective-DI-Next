@@ -8,8 +8,14 @@ import { CoreError, LOAN_LOSS_MIN_AUC, modelMonthLabel, type DelinquencyService,
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import { trainOnDemand } from './modelTraining.ts';
 
-export const LOAN_LOSS_REQUEST =
+/** How fast loans pay down, against the remaining life DI assumes. Rate-risk prepayment assumptions stay with their own agent. */
+export const LOAN_PAYOFF =
+  /\bhow (?:fast|quickly) (?:do|are|have|did) (?:our |the )?(?:[a-z&]+ ){0,2}loans? (?:pay|paying|paid|run|running) (?:off|down)\b|\b(?:loan )?(?:pay[- ]?off|pay[- ]?down|run[- ]?off) speeds?\b|\b(?:measured|actual) (?:loan )?(?:remaining li(?:fe|ves)|pay[- ]?downs?|pay[- ]?offs? speeds?)\b|\b(?:assumed )?remaining (?:loan )?li(?:fe|ves)\b[^.?!]*\b(?:right|realistic|measured|actual|compare|check|hold)\w*|\b(?:check|compare|test)\b[^.?!]*\bremaining li(?:fe|ves)\b/i;
+
+const MODEL_QUESTIONS =
   /\b(?:loan|credit)[- ]loss(?:es)? (?:model|models|predictions?|forecast)\b|\bloss (?:prediction|forecasting) model\b|\bprobability[- ]of[- ]default\b|\b(?:default|charge-?off) (?:risk |probability )?model\b|\bexpected (?:credit |loan )?losses? (?:model|from the model|by the model)\b|\bwhat does (?:the|our|di['’]s) (?:loan[- ]loss|credit[- ]loss|default) model (?:say|says|think|thinks|predict|predicts)\b|\bretrain\b[^.?!]*\bloan[- ]loss\b|\b(?:promote|activate|approve|put)\b[^.?!]*\bloan[- ]loss model\b|\bmodel(?:ed|led)? (?:lifetime |expected )?(?:credit |loan )?losses\b/i;
+
+export const LOAN_LOSS_REQUEST = new RegExp(`${MODEL_QUESTIONS.source}|${LOAN_PAYOFF.source}`, 'i');
 
 const pct = (v: number, d = 0) => `${(v * 100).toFixed(d)}%`;
 const n = (v: number) => Math.round(v).toLocaleString('en-US');
@@ -52,10 +58,12 @@ export function loanLossModule(svc: LoanLossModelService, dq: DelinquencyService
     prompt: ({ tenant, user, title }) => `You are the Loan-Loss Model agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) works with the model DI trains on its own loan history to judge how likely each loan is to be charged off in the next twelve months.
 
 - "How good is the loan-loss model?": ll_status. "What does the loan-loss model say about our allowance?": ll_allowance.
+- "How fast do our loans pay down?", "are the assumed remaining lives right?": ll_payoff.
 - "Retrain the loan-loss model": ll_retrain. "Put loan-loss model version 2 to work": ll_promote; someone other than the requester approves it.
 - Say what the numbers are: chances from a model trained on DI's own history and checked on months it never saw; dollars use DI's own recoveries and assume each loan's chance repeats yearly on what is still owed. It is a second view beside the booked allowance, not the institution's CECL model.`,
     plan: (t) => {
       const v = /\b(?:v|version )(\d+)\b/i.exec(t)?.[1];
+      if (LOAN_PAYOFF.test(t)) return { tool: 'll_payoff', args: {} };
       if (/\bretrain\b|\btrain (?:a )?new\b/i.test(t)) return { tool: 'll_retrain', args: {} };
       if (/\b(?:promote|activate|approve|put)\b[^.?!]*\b(?:model|version)\b/i.test(t)) return { tool: 'll_promote', args: v ? { version: Number(v) } : {} };
       if (/\ballowance\b|\breserves?\b|\bbooked\b|\bcecl\b|\blifetime\b/i.test(t)) return { tool: 'll_allowance', args: {} };
@@ -103,6 +111,34 @@ export function loanLossModule(svc: LoanLossModelService, dq: DelinquencyService
             ],
             ...(booked ? { sources: [...spec.sources, { kind: 'table' as const, label: 'Call Report values', ref: 'table:cr_value' }] } : {}),
             suggestions: ['Is our allowance enough?', 'How good is the loan-loss model?'],
+          };
+        },
+      },
+      {
+        name: 'll_payoff',
+        description: 'How much of each loan type’s balance was paid down over the latest year and the first year held, beside what DI’s assumed remaining life implies for a year. A calculation, not a model; it changes no figure. Finance and executive only.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          need(ctx);
+          if (!planner(ctx)) return { text: 'The remaining-life assumptions behind DI’s loss estimates are only for finance and the executive team.', sources: [], suggestions: ['How good is the loan-loss model?'] };
+          if (ctx.purviewBranches) return { text: 'Payoff speeds are for the whole institution, so they aren’t shown for a branch.', sources: [], suggestions: ['How good is the loan-loss model?'] };
+          const s = await svc.payoffSpeed();
+          if (!s) throw new CoreError('NOT_FOUND', 'DI needs at least a year of loan month-ends to measure how fast loans pay down.');
+          // Within a fifth of the assumption either way reads as holding.
+          const read = (t: (typeof s.types)[number]) => (t.paidDown < t.assumed * 0.8 ? 'Slower than assumed' : t.paidDown > t.assumed * 1.2 ? 'Faster than assumed' : 'About as assumed');
+          const slow = s.types.filter((t) => read(t) === 'Slower than assumed');
+          const fast = s.types.filter((t) => read(t) === 'Faster than assumed');
+          const furthest = [...s.types].sort((a, b) => b.balance * Math.abs(b.paidDown - b.assumed) - a.balance * Math.abs(a.paidDown - a.assumed))[0]!;
+          const names = (xs: typeof s.types) => list(xs.map((t) => inWords(t.category)));
+          const head = slow.length === s.types.length ? '**Every loan type paid down more slowly than DI assumes.**' : slow.length ? `**${names(slow)} paid down more slowly than DI assumes.**${fast.length ? ` ${names(fast)} paid down faster.` : ''}` : fast.length ? `**${names(fast)} paid down faster than DI assumes**; nothing was slower.` : '**Every loan type paid down about as DI assumes.**';
+          const revolving = s.types.filter((t) => /card|heloc/i.test(t.category));
+          return {
+            text: `${head} The biggest gap in dollars is ${inWords(furthest.category)}: ${pct(furthest.paidDown)} of the balance was paid down from ${modelMonthLabel(s.latest.from)} to ${modelMonthLabel(s.latest.to)}, against ${pct(furthest.assumed)} a year implied by a ${furthest.life}-year remaining life.${slow.length ? ' Loans that stay longer have more time to go bad, so lifetime losses in DI’s estimate and the loan-loss model may be too low for those types.' : ''} Treat this as a check, not a correction: it is two years of history${revolving.length ? `, and ${list(revolving.map((t) => inWords(t.category))).toLowerCase().replace('heloc', 'HELOC')} balances are net of new borrowing` : ''}. No allowance figure has changed.`,
+            blocks: [
+              moduleTable({ ...spec, sources: [{ kind: 'table', label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }] }, 'Share of balance paid down in a year', ctx.runId, 'll.payoff', [text('type', 'Loan type'), { field: 'balance', headerName: 'Balance a year ago', type: 'currency' }, text('now', `Year to ${modelMonthLabel(s.latest.to)}`), text('earlier', s.first ? `Year to ${modelMonthLabel(s.first.to)}` : 'Year before'), text('assumed', 'DI assumes'), text('life', 'Assumed remaining life'), text('read', 'Read')], s.types.map((t) => ({ type: typeName(t.category), balance: t.balance, now: pct(t.paidDown), earlier: t.earlier === null ? '—' : pct(t.earlier), assumed: pct(t.assumed), life: `${t.life} years`, read: read(t) }))),
+            ],
+            sources: [{ kind: 'table' as const, label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }],
+            suggestions: ['What does the loan-loss model say about our allowance?', 'Is our allowance enough?'],
           };
         },
       },

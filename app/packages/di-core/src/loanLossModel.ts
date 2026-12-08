@@ -312,6 +312,40 @@ export class LoanLossModelService {
     return r ? { quarterEnd: day(r.q), allowance: Number(r.amount) } : null;
   }
 
+  /**
+   * How much of each loan type’s balance was paid down over the latest year and the first year held,
+   * beside what DI’s assumed remaining life implies for a first year (the balance running off straight
+   * line over it). Loans charged off in a year are left out; paying down includes payoffs.
+   */
+  async payoffSpeed() {
+    const months = await this.months();
+    if (months.length < 13) return null;
+    const year = async (from: string, to: string) =>
+      rows<{ c: string; start: number; end: number }>(
+        this.pool,
+        `SELECT l.loan_category AS c, SUM(a.balance) AS start, SUM(COALESCE(b.balance, 0)) AS end
+           FROM hist_loan_account_month a JOIN cdm_loan l ON l.loan_id = a.loan_id
+           LEFT JOIN hist_loan_account_month b ON b.loan_id = a.loan_id AND b.month_end = ?
+          WHERE a.month_end = ? AND a.balance > 0 AND (l.charge_off_date IS NULL OR l.charge_off_date > ?) GROUP BY l.loan_category`,
+        [to, from, to],
+      );
+    const latest = { from: months.at(-13)!, to: months.at(-1)! };
+    const first = { from: months[0]!, to: months[12]! };
+    const now = await year(latest.from, latest.to);
+    const before = months.length > 13 ? await year(first.from, first.to) : [];
+    const share = (r: { start: number; end: number } | undefined) => (r && Number(r.start) > 0 ? 1 - Number(r.end) / Number(r.start) : null);
+    return {
+      latest,
+      first: before.length ? first : null,
+      types: now
+        .map((r) => {
+          const life = LIFE_YEARS[r.c] ?? 2.5;
+          return { category: String(r.c), balance: Number(r.start), paidDown: share(r)!, earlier: share(before.find((x) => x.c === r.c)), life, assumed: Math.min(1, 1 / life) };
+        })
+        .sort((a, b) => b.balance - a.balance),
+    };
+  }
+
   /** Every open loan at the latest month-end scored, added up by loan type in dollars. */
   async assess(modelId?: number) {
     const cur = modelId ? null : await this.current();

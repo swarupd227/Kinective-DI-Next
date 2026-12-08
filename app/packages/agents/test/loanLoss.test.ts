@@ -30,6 +30,14 @@ describe('loan-loss model questions', () => {
     expect(ALLOWANCE.test('Is our allowance enough?')).toBe(true);
   });
 
+  it('answers payoff-speed questions, and leaves rate-risk prepayments alone', () => {
+    for (const q of ['How fast do our loans pay down?', 'How quickly are our auto loans paying off?', 'Show loan payoff speeds', 'Are our assumed remaining lives realistic?', 'Check the remaining life assumptions']) {
+      expect(spec.exact!.test(q), q).toBe(true);
+      expect(tool(q), q).toBe('ll_payoff');
+    }
+    for (const q of ['What prepayment assumptions does the rate risk model use?', 'Which loans were paid off this month?', 'What is the payoff amount on this loan?']) expect(LOAN_LOSS_REQUEST.test(q), q).toBe(false);
+  });
+
   it('spreads a loan’s chance of charge-off over its remaining life as it pays down', () => {
     expect(lifetimeLoss(0, 0.9, 5)).toBe(0);
     // One year of a 1% chance on a one-year loan is 1% of what isn’t recovered.
@@ -94,6 +102,17 @@ describe.skipIf(!hasHistory)('the loan-loss model on the warehouse', () => {
       await bank.end();
     }
   }, 600_000);
+
+  it('sets each loan type’s paydown beside the assumed remaining life, and changes no figure', async () => {
+    const before = (await svc.assess())!.lifetime;
+    const v = await run('ll_payoff');
+    expect(v.text).toContain('No allowance figure has changed');
+    const mortgage = v.blocks![0]!.data.rows!.find((r) => r.type === 'Mortgage')!;
+    expect(mortgage.assumed).toBe('14%');
+    expect(String(mortgage.now)).toMatch(/^\d+%$/);
+    expect((await svc.assess())!.lifetime).toBeCloseTo(before, 4);
+    expect((await run('ll_payoff', { ...ctx, modules: ['predictive'] })).blocks).toBeUndefined();
+  });
 
   it('needs Predictive Analytics in your access', async () => {
     await expect(run('ll_status', { ...ctx, modules: ['budget'] })).rejects.toThrow(/Predictive Analytics/);
