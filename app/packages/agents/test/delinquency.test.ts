@@ -1,7 +1,7 @@
 // Delinquency in depth: the questions it answers, and the history behaving like a real loan book.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CollectionsService, DelinquencyService, OperationsService } from '@dinext/di-core';
-import type { TableBlock } from '@dinext/block-schemas';
+import { validateBlock, type TableBlock } from '@dinext/block-schemas';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { delinquencyModule } from '../src/delinquency.ts';
 
@@ -53,7 +53,8 @@ describe('delinquency questions', () => {
     const people = { users: async (name: string) => (name.startsWith('Manager ') ? [{ name: 'Mia Ward', userClass: 'Manager', branch: 'East', status: 'Active' }] : [{ name, userClass: 'Lender', branch: 'East' }]) };
     const m = delinquencyModule(dq as never, { people: people as never, memberLink: (id: number) => `/members/${id}` });
     const out = (await m.tools.find((x) => x.name === 'dq_by_originator')!.run({ band: 'below_prime' } as never, { user: { id: 'u', name: 'Dana Lee' }, modules: ['delinquency', 'tasks', 'records-members'], runId: 'r', threadId: 't' })) as { text: string; blocks: TableBlock[] };
-    expect(out.blocks[0]!.data.rowActions!.map((a) => a.actions?.[0]?.label)).toEqual(['Ask Mia Ward to review', 'Open the $450K loan']);
+    expect(out.blocks[0]!.data.rowActions!.map((a) => a.actions?.[0]?.label)).toEqual(['Ask Mia Ward', 'A Member’s $450K']);
+    for (const block of out.blocks) expect(validateBlock(block)).toMatchObject({ ok: true });
     expect(out.text).toContain('Bo Chan looks high, but one mortgage is 90% of the late amount.');
   });
 
@@ -196,6 +197,7 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     const who = (await spec.tools.find((x) => x.name === 'dq_by_originator')!.run({ band: 'below_prime' } as never, { ...ctx, question: 'Who makes our below-prime loans?' })) as Out;
     expect(who.blocks[0]!.data.rowActions!.filter((a) => a.link).length).toBeGreaterThan(0);
     expect(who.blocks[1]!.data.rowActions!.every((a) => a.link)).toBe(true);
+    for (const block of who.blocks) expect(validateBlock(block)).toMatchObject({ ok: true });
     const officer = String(who.blocks[0]!.data.rows[0]!.key);
     const theirs = (await spec.tools.find((x) => x.name === 'dq_loans')!.run({ min_days: 60, limit: 20 } as never, { ...ctx, question: `Show the below-prime loans made by ${officer}` })) as Out;
     expect(theirs.text).toContain(`below-prime loans made by ${officer}`);
