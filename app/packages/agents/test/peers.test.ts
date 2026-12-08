@@ -82,14 +82,15 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
   });
   it('says where we gained or lost ground, and follows one measure by quarter', async () => {
     const all = await ask('Are we gaining or losing ground on peers?');
-    expect(all.text).toMatch(/From Q3 2025 to Q2 2026, against \*\*\d+ credit unions over \$1B/);
-    expect(all.text).toMatch(/\*\*(gained|lost) ground\*\*/);
+    expect(all.text).toMatch(/^\*\*(Mostly gaining|Mostly losing ground|Mixed)\.\*\* From Q3 2025 to Q2 2026 \(the latest NCUA filings\)/);
+    expect(all.text).toMatch(/we (gained ground|lost ground)/);
     expect((all.blocks[0] as TableBlock).data.rows).toHaveLength(10);
     const one = await ask('How has our margin moved against peers?');
-    expect(one.text).toMatch(/Our net interest margin was \*\*\d\.\d\d%\*\* in Q2 2026/);
+    expect(one.text).toMatch(/^Our net interest margin went from \d+ bp (above|below) the peer median in Q3 2025 to \*\*\d+ bp (above|below)\*\* it in Q2 2026/);
     expect(one.blocks.map((b) => b.type)).toEqual(['chart', 'table']);
     const growth = await ask('How has our loan growth moved against peers?');
-    expect(growth.text).toMatch(/no quarterly history of our loan growth/);
+    expect(growth.text).toMatch(/^Our loan growth is \*\*-?\d+\.\d%\*\* today against a peer median of/);
+    expect((growth.blocks[1] as TableBlock).data.columns).toHaveLength(2);
   });
   it('builds a scorecard block the screen accepts', async () => {
     const semantic = await SemanticService.create(pool, 'test_cu', 'credit_union');

@@ -205,37 +205,50 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     if (one) {
       const history = quarters.map((end) => ({ end, ours: ours(one, end), median: peerAt(members, one.key, end)?.median ?? null }));
       const words = inWords(one.label);
-      const first = history.find((h) => h.median !== null);
-      const last = history.at(-1)!;
-      const theirs = first ? `Their median went from ${pct(first.median, one.places)} in ${quarterOf(first.end)} to ${pct(last.median, one.places)} in ${quarterOf(last.end)}.` : '';
-      const m = moved(one);
-      const verdict = ground(one);
-      const lead =
-        ours(one, to) === null
-          ? `DI has no quarterly history of our ${words} yet, so only the peers’ path shows. Ours is ${pct(one.actual, one.places)} today.`
-          : `Our ${words} was **${pct(ours(one, to), one.places)}** in ${quarterOf(to)} against their median of ${pct(peerAt(members, one.key, to)?.median ?? null, one.places)}; in ${quarterOf(from)} it was ${pct(ours(one, from), one.places)} against ${pct(peerAt(members, one.key, from)?.median ?? null, one.places)}.${m === null ? '' : verdict === 'Held' ? ' We have **held** our ground.' : ` We have **${verdict.toLowerCase()} ground** by ${Math.abs(m).toFixed(one.places)} points.`}`;
+      const latest = peerAt(members, one.key, to)?.median ?? null;
+      // Two-decimal ratios are talked about in basis points, the others in points.
+      const size_ = (gap: number) => (one.places >= 2 ? `${Math.round(Math.abs(gap) * 100)} bp` : `${Math.abs(gap).toFixed(1)} points`);
+      const side_ = (gap: number) => (Math.abs(gap) < 1e-9 ? 'level with' : `${size_(gap)} ${gap > 0 ? 'above' : 'below'}`);
+      const went_ = (a: number, b: number) => (b - a > 1e-9 ? 'rose' : a - b > 1e-9 ? 'fell' : 'held');
+      const has = ours(one, to) !== null;
+      let lead: string;
+      if (!has) {
+        const now = one.actual === null ? null : Number(one.actual.toFixed(one.places));
+        const gap = now === null || latest === null ? null : now - latest;
+        lead = `Our ${words} is **${pct(now, one.places)}** today against a peer median of ${pct(latest, one.places)} (${quarterOf(to)})${gap === null ? '' : `, ${side_(gap)} it`}. DI has no quarterly history of ours yet, so it can’t say whether that gap is widening.`;
+      } else {
+        const [first, now, then] = [ours(one, from)!, ours(one, to)!, peerAt(members, one.key, from)?.median ?? null];
+        const verdict = ground(one);
+        lead =
+          then === null || latest === null
+            ? `Our ${words} was **${pct(now, one.places)}** in ${quarterOf(to)}.`
+            : `Our ${words} went from ${side_(first - then)} the peer median in ${quarterOf(from)} to **${side_(now - latest)}** it in ${quarterOf(to)}: their median ${went_(then, latest)} while ours ${went_(first, now)}.${verdict === '—' ? '' : verdict === 'Held' ? ' We have **held** our ground.' : ` We have **${verdict.toLowerCase()} ground**.`} Now ${pct(now, one.places)} against ${pct(latest, one.places)}.`;
+      }
       const chart: ChartBlock = {
         id: newBlockId('cht'),
         type: 'chart',
         version: '2.0.0',
-        title: `${one.label}: us and the peer median`,
+        title: has ? `${one.label}: us and the peer median` : `${one.label}: the peer median`,
         subtitle: `${members.length} ${label}`.slice(0, 200),
         provenance: { agent: spec.agent, runId: ctx.runId, operations: ['peers.trend'], sources: spec.sources },
         freshness: { kind: 'nightly_build', asOf: `${peersAsOf()}T00:00:00Z` },
-        a11y: { summary: `Line chart of ${words} by quarter, ours and the peer median. ${theirs}`.slice(0, 300) },
+        a11y: { summary: `Line chart of ${words} by quarter, ${has ? 'ours and ' : ''}the peer median.` },
         data: {
           chartType: 'line',
-          dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'us', displayName: 'Ours (demo)' }, { name: 'them', displayName: 'Peer median' }], source: history.map((h) => [quarterOf(h.end), h.ours, h.median]) },
-          series: [{ name: 'Ours (demo)', encode: { x: 'x', y: 'us' } }, { name: 'Peer median', encode: { x: 'x', y: 'them' } }],
+          dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, ...(has ? [{ name: 'us', displayName: 'Ours (demo)' }] : []), { name: 'them', displayName: 'Peer median' }], source: history.map((h) => [quarterOf(h.end), ...(has ? [h.ours] : []), h.median]) },
+          series: [...(has ? [{ name: 'Ours (demo)', encode: { x: 'x', y: 'us' } }] : []), { name: 'Peer median', encode: { x: 'x', y: 'them' } }],
           axes: { y: [{ unit: 'percent' }] },
-          legend: true,
+          legend: has,
         },
       };
-      const table = moduleTable(spec, `${one.label} by quarter`, ctx.runId, 'peers.trend_quarters', [text('quarter', 'Quarter'), text('ours', 'Ours'), text('median', 'Their median'), text('rank', 'Us (% beaten)')], [...history].reverse().map((h) => ({ quarter: quarterOf(h.end), ours: pct(h.ours, one.places), median: pct(h.median, one.places), rank: rank(one, h.end) })), peersAsOf());
-      return { text: `${lead} ${theirs} Peers: ${members.length} ${label}. ${DEMO}`, blocks: [chart, table], suggestions: ['Are we gaining or losing ground on peers?'] };
+      // The chart keeps the peers' longer path; the table covers the quarters we can compare.
+      const listed = [...history].reverse().filter((h) => !has || h.ours !== null);
+      const table = moduleTable(spec, `${one.label} by quarter`, ctx.runId, 'peers.trend_quarters', [text('quarter', 'Quarter'), ...(has ? [text('ours', 'Ours')] : []), text('median', 'Their median'), ...(has && one.good !== 'target' ? [text('rank', 'Us (% beaten)')] : [])], listed.map((h) => ({ quarter: quarterOf(h.end), ...(has ? { ours: pct(h.ours, one.places) } : {}), median: pct(h.median, one.places), ...(has && one.good !== 'target' ? { rank: rank(one, h.end) } : {}) })), peersAsOf());
+      return { text: `${lead} Peers: ${members.length} ${label}. ${DEMO}`, blocks: [chart, table], suggestions: ['Are we gaining or losing ground on peers?'] };
     }
 
     const pair = (a: string, b: string) => (a === '—' && b === '—' ? '—' : `${a} → ${b}`);
+    const noHistory = (r: ScorecardRow) => ours(r, from) === null && ours(r, to) === null;
     const table = moduleTable(
       spec,
       `${span} against ${members.length} peers`,
@@ -244,21 +257,30 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('rank', 'Us (% beaten)'), text('ground', 'Ground')],
       rows.map((r) => ({
         measure: r.label,
-        ours: pair(pct(ours(r, from), r.places), pct(ours(r, to), r.places)),
+        ours: noHistory(r) ? (r.actual === null ? '—' : `${pct(r.actual, r.places)} today`) : pair(pct(ours(r, from), r.places), pct(ours(r, to), r.places)),
         median: pair(pct(peerAt(members, r.key, from)?.median ?? null, r.places), pct(peerAt(members, r.key, to)?.median ?? null, r.places)),
         rank: pair(rank(r, from), rank(r, to)),
-        ground: ground(r),
+        ground: r.good === 'target' ? 'No better way' : noHistory(r) ? 'No history' : ground(r),
       })),
       peersAsOf(),
     );
-    const went = (way: string) => rows.filter((r) => ground(r) === way).map((r) => inWords(r.label));
+    const went = (way: string) => rows.filter((r) => ground(r) === way);
+    const all = (found: ScorecardRow[]) => {
+      const words = found.map((r) => inWords(r.label));
+      return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : (words[0] ?? '');
+    };
     const [gained, lost, held] = [went('Gained'), went('Lost'), went('Held')];
-    const found = [gained.length ? `we **gained ground** on ${some(gained)}` : '', lost.length ? `**lost ground** on ${some(lost)}` : '', held.length ? `held on ${some(held)}` : ''].filter(Boolean).join(', ');
-    const unjudged = rows.some((r) => r.good !== 'target' && ground(r) === '—') ? ' Where Ground shows a dash, DI has no quarterly history of ours.' : '';
+    const verdict = gained.length > lost.length ? 'Mostly gaining.' : lost.length > gained.length ? 'Mostly losing ground.' : gained.length ? 'Mixed.' : 'Holding.';
+    const ranks = lost.length === 1 && rank(lost[0]!, from) !== '—' ? ` (we beat ${rank(lost[0]!, from)} of peers then, ${rank(lost[0]!, to)} now)` : '';
+    const parts = [gained.length ? `gained ground on ${all(gained)}` : '', held.length ? `held on ${all(held)}` : '', lost.length ? `lost ground on ${all(lost)}${ranks}` : ''].filter(Boolean);
+    const sentence = parts.length > 1 ? `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}` : (parts[0] ?? '');
+    const stillBehind = gained.filter((r) => besidePeers(ours(r, to), peerAt(members, r.key, to)?.median ?? null, r.good as 'up' | 'down', r.places) < 0);
     return {
-      text: `From ${span}, against **${members.length} ${label}**, ${found || 'there is nothing to judge yet'}.${unjudged} ${DEMO}`,
+      text: sentence
+        ? `**${verdict}** From ${span} (the latest NCUA filings), against ${members.length} ${label}, we ${sentence}.${stillBehind.length ? ` We are still behind the median on ${all(stillBehind)}.` : ''} Held means our gap to the median moved by no more than 3 in the last digit. ${DEMO}`
+        : `There is nothing to judge yet from ${span}. ${DEMO}`,
       blocks: [table],
-      suggestions: [lost[0] ? `How has our ${lost[0]} moved against peers?` : 'How has our margin moved against peers?', 'What is our peer group?'],
+      suggestions: [lost[0] ? `How has our ${inWords(lost[0].label)} moved against peers?` : 'How has our margin moved against peers?', 'What is our peer group?'],
     };
   };
 
