@@ -72,7 +72,7 @@ describe('the rate shock in a question', () => {
     const ctx = { user: { id: 'u', name: 'Dana Lee' }, modules: ['irr'], runId: 'r', threadId: 't', question: asked };
     for (const tool of ['irr_funding_cost', 'irr_pricing', 'irr_summary']) {
       const r = (await spec.tools.find((x) => x.name === tool)!.run({} as never, ctx)) as { text: string };
-      expect(r.text).toMatch(/^Yes\. Members are moving into certificates: 26\.7% of shares in August 2025, before rates began to move, and 32\.5% in September 2026\./);
+      expect(r.text).toMatch(/^Yes\. Members are moving into certificates: 26\.7% of shares in August 2025, before the latest round of rate cuts, and 32\.5% in September 2026\./);
       expect(r.text).toMatch(/lowered the cost of shares \*\*26 bp\*\*; the shift gave back \*\*16 bp\*\* of that, so it fell only 10 bp, to 2\.29%\./);
       expect(r.text).toMatch(/costs about \*\*\$2\.6M a year\*\* at today’s balances, roughly \*\*14 bp\*\* of margin\. The margin is \*\*3\.18%\*\*, down 8 bp in a year\./);
       expect(r.text).toMatch(/call report’s cost of funds, 2\.24% \(up 9 bp in a year\), is a year-to-date average/);
@@ -145,7 +145,7 @@ describe.skipIf(!(await warehouseAvailable('dinext_t_test_bank')))('a bank’s E
       expect(r.blocks.map((b) => b.title)).toEqual(['If rates rise 200 bp', 'What drives the change in EVE at +200 bp']);
       const slow = (await irrModule(svc, undefined, null, async () => [{ period: '2026-09-30', value: 3.34 }]).tools.find((x) => x.name === 'irr_scenario')!.run({ shock_bp: 200, ramp: true } as never, { ...ctx, question: 'What happens to our margin if rates rise 200 bp gradually over a year?' })) as { text: string; blocks: { data: { rows: Record<string, string>[] } }[] };
       expect(slow.text).toMatch(/^If the Fed raised rates 200 bp \(2 points\) gradually over a year, our margin would be (?:up|down) about \*\*[\d.]+ bp\*\* in the first year and (?:up|down) about \*\*[\d.]+ bp\*\* in the second/);
-      expect(slow.blocks[0]!.data.rows.map((x) => x.measure)).toEqual(['NII gradual, y1', 'NII gradual, y2', 'NIM gradual, y1', 'NIM gradual, y2', 'NII at once', 'NIM at once', 'EVE']);
+      expect(slow.blocks[0]!.data.rows.map((x) => x.measure)).toEqual(['NII, gradual yr 1', 'NII, gradual yr 2', 'NIM, gradual yr 1', 'NIM, gradual yr 2', 'NII at once', 'NIM at once', 'EVE']);
       const sum = (await tool('irr_summary').run({} as never, ctx)) as { text: string; blocks: unknown[] };
       expect(sum.text).toMatch(/economic value of equity \(EVE\)/);
       expect(sum.text).not.toMatch(/NEV ratio/);

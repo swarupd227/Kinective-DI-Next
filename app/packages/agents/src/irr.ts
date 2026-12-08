@@ -208,7 +208,7 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
                 const then = certs ? shareThen(certs.balanceThen) : 0;
                 const now = certs ? shareNow(certs.balance) : 0;
                 const { mixBp, repricingBp } = pr.total;
-                const moved = `${pct1(then)} of ${funds} in ${when(pr.start)}, before rates began to move, and ${pct1(now)} in ${when(pr.end)}`;
+                const moved = `${pct1(then)} of ${funds} in ${when(pr.start)}, before the latest round of rate ${repricingBp < 0 ? 'cuts' : repricingBp > 0 ? 'increases' : 'changes'}, and ${pct1(now)} in ${when(pr.end)}`;
                 const yes = /^\s*why\b/i.test(ctx.question ?? '') ? '' : 'Yes. ';
                 const headline =
                   mixBp > 0 && now - then >= 0.5
@@ -452,9 +452,9 @@ export function irrModule(irr: IrrService, pricing?: Pricing, perShare?: PerShar
           const valuePart = `${valueFirst ? `${lead}${evePart}` : a0.ramp && ramp ? `Value moves at once whatever the pace: ${evePart}` : cap(evePart)}. ${driverPart}`;
           const marginAt = (measure: string, bps: number | null) => (marginNow === undefined || bps === null ? [] : [{ measure, today: `${marginNow.toFixed(2)}%`, after: `${(marginNow + bps / 100).toFixed(2)}%`, change: `${Math.abs(bps) < 0.05 ? '' : bps > 0 ? '+' : '−'}${bpSize(bps)} bp`, limit: '', status: '' }]);
           const gradual: Record<string, string>[] = ramp ? [
-            { measure: 'NII gradual, y1', ...moneyCells(a.niiFlat.year1, ramp.year1, ramp.year1Pct), limit: '', status: '' },
-            { measure: 'NII gradual, y2', ...moneyCells(a.niiFlat.year2, ramp.year2, ramp.year2Pct), limit: '', status: '' },
-            ...(a0.ramp ? [...marginAt('NIM gradual, y1', marginBp(a, ramp.year1 - a.niiFlat.year1)), ...marginAt('NIM gradual, y2', marginBp(a, ramp.year2 - a.niiFlat.year2))] : []),
+            { measure: 'NII, gradual yr 1', ...moneyCells(a.niiFlat.year1, ramp.year1, ramp.year1Pct), limit: '', status: '' },
+            { measure: 'NII, gradual yr 2', ...moneyCells(a.niiFlat.year2, ramp.year2, ramp.year2Pct), limit: '', status: '' },
+            ...(a0.ramp ? [...marginAt('NIM, gradual yr 1', marginBp(a, ramp.year1 - a.niiFlat.year1)), ...marginAt('NIM, gradual yr 2', marginBp(a, ramp.year2 - a.niiFlat.year2))] : []),
           ] : [];
           const atOnce: Record<string, string>[] = [
             { measure: a0.ramp ? 'NII at once' : 'NII, 12 months', ...moneyCells(a.base.nii, s.nii, s.niiPct), limit: `−${s.niiLimitPct}%`, status: s.niiPct < -s.niiLimitPct ? 'Breach' : -s.niiPct >= s.niiLimitPct * 0.85 ? 'Watch' : 'Within' },
