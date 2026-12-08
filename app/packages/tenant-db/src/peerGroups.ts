@@ -3,6 +3,7 @@
 import { NCUA_MEMBERS, NCUA_MEMBER_MEASURES, type NcuaMember } from './ncuaMembers.ts';
 import { CU_PEER_ORDER } from './ncuaPeerSource.ts';
 import { NCUA_NET_WORTH_PEERS } from './ncuaPeers.ts';
+import { NCUA_TREND_QUARTERS, NCUA_TRENDS } from './ncuaTrends.ts';
 
 export type { NcuaMember };
 
@@ -58,11 +59,29 @@ export function peerStats(members: NcuaMember[], metric: string) {
   return values.length ? { median: Math.round(median(values) * 100 + 1e-7) / 100, count: values.length } : null;
 }
 
-/** The percent of the group a figure does better than; null for a group too small to rank in. */
-export function groupBeaten(members: NcuaMember[], metric: string, value: number, good: 'up' | 'down') {
-  const values = members.map((m) => peerValue(m, metric)).filter((v): v is number => v !== null);
+const beaten = (values: number[], value: number, good: 'up' | 'down') => {
   if (values.length < PEER_GROUP_FLOOR) return null;
   return Math.min(99, Math.round((values.filter((v) => (good === 'up' ? v < value : v > value)).length / values.length) * 100));
+};
+
+/** The percent of the group a figure does better than; null for a group too small to rank in. */
+export const groupBeaten = (members: NcuaMember[], metric: string, value: number, good: 'up' | 'down') =>
+  beaten(members.map((m) => peerValue(m, metric)).filter((v): v is number => v !== null), value, good);
+
+/** The quarter ends DI can follow a peer group over, oldest first. */
+export const peerTrendQuarters = (): string[] => NCUA_TREND_QUARTERS;
+
+/**
+ * One quarter of the group's history for a measure (today's members, as each filed then): the median,
+ * and where a figure would have ranked. Null where too few filed it.
+ */
+export function peerAt(members: NcuaMember[], metric: string, end: string) {
+  const i = (NCUA_MEMBER_MEASURES as readonly string[]).indexOf(metric);
+  const q = NCUA_TREND_QUARTERS.indexOf(end);
+  if (i < 0 || q < 0) return null;
+  const values = members.map((m) => NCUA_TRENDS[m[0]]?.[i]?.[q]).filter((v): v is number => v !== null && v !== undefined);
+  if (values.length < PEER_GROUP_FLOOR) return null;
+  return { median: Math.round(median(values) * 100 + 1e-7) / 100, beats: (value: number, good: 'up' | 'down') => beaten(values, value, good) };
 }
 
 export const groupSource = (d: PeerDefinition, count: number) => `Peer median: ${count} ${peerLabel(d)}, ${peerQuarter()}, computed by DI from NCUA 5300 data`.slice(0, 160);

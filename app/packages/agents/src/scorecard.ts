@@ -60,6 +60,8 @@ export interface ScorecardRow {
   plan: number | null;
   peer: number | null;
   trend: (number | null)[];
+  /** The quarter end of each trend value. */
+  ends?: string[];
   vsPlan: 'Ahead' | 'Behind' | 'On plan' | '—';
   vsPeer: 'Better' | 'Worse' | 'In line' | 'Higher' | 'Lower' | '—';
   places: number;
@@ -141,7 +143,8 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
     const ranked = actual !== null && l.good !== 'target' && bench.some((x) => x.kind === 'peer' && x.metric === l.key && /NCUA 5300/.test(x.source));
     const shown = ranked ? Number(actual!.toFixed(l.places)) : 0;
     const beats = !ranked ? null : group ? groupBeaten(group, l.key, shown, l.good as 'up' | 'down') : ncuaPeersBeaten(l.key, shown, l.good as 'up' | 'down');
-    rows.push({ beats, key: l.key, good: l.good, label: l.label, actual, plan, peer, trend, places: l.places, vsPlan: actual === null || plan === null ? '—' : p > 0 ? 'Ahead' : p < 0 ? 'Behind' : 'On plan', vsPeer: actual === null || peer === null ? '—' : l.good === 'target' ? (q === 0 ? 'In line' : actual > peer ? 'Higher' : 'Lower') : q > 0 ? 'Better' : q < 0 ? 'Worse' : 'In line' });
+    const ends = trend.map((_, i) => new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)) - 3 * (trend.length - 1 - i), 0)).toISOString().slice(0, 10));
+    rows.push({ beats, key: l.key, good: l.good, label: l.label, actual, plan, peer, trend, ends, places: l.places,vsPlan: actual === null || plan === null ? '—' : p > 0 ? 'Ahead' : p < 0 ? 'Behind' : 'On plan', vsPeer: actual === null || peer === null ? '—' : l.good === 'target' ? (q === 0 ? 'In line' : actual > peer ? 'Higher' : 'Lower') : q > 0 ? 'Better' : q < 0 ? 'Worse' : 'In line' });
   }
   const ahead = rows.filter((r) => r.vsPlan === 'Ahead' || r.vsPlan === 'On plan').length;
   const judged = rows.filter((r) => r.vsPlan !== '—').length;

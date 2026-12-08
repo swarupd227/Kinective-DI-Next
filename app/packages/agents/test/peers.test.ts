@@ -6,6 +6,7 @@ import { ApprovalStore } from '@dinext/di-core';
 import { SemanticService } from '@dinext/semantic';
 import { savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { ModuleGateway, PEERS_REQUEST, peersModule, readFilter, readNames, runModuleOffline, type ModuleSpec, type RunSink } from '../src/index.ts';
+import { readMeasure } from '../src/peers.ts';
 import { boardAnalyses, boardScorecard } from '../src/scorecard.ts';
 
 describe('reading a peer request', () => {
@@ -20,6 +21,12 @@ describe('reading a peer request', () => {
     expect(readNames('Compare us with BECU, Gesa and Numerica.')).toEqual(['BECU', 'Gesa', 'Numerica']);
     expect(readNames('Compare us with credit unions over $5B')).toEqual([]);
     expect(readNames('Compare us with plan and peers')).toEqual([]);
+  });
+  it('knows a question about peers over time, and which measure it is about', () => {
+    for (const q of ['Are we gaining or losing ground on peers?', 'How has our margin moved against peers?', 'Show peer trends', 'How do we look against our peers over time?']) expect(PEERS_REQUEST.test(q), q).toBe(true);
+    for (const q of ['How has our net worth ratio moved against peers?', 'Are we losing ground on member growth?']) expect(PEERS_REQUEST.test(q), q).toBe(false);
+    expect(readMeasure('How has our margin moved against peers?')).toBe('net_interest_margin');
+    expect(readMeasure('Are we gaining or losing ground on peers?')).toBeUndefined();
   });
   it('leaves other questions about peers to their own agents', () => {
     for (const q of ['How do we compare with peers on net worth, and are they seeing the same pattern?', 'How does our net charge-off ratio compare with plan and peers?', 'How are we doing against plan?']) expect(PEERS_REQUEST.test(q), q).toBe(false);
@@ -72,6 +79,17 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     const names = await ask('Compare us with Boeing Employees and Navy');
     expect(names.text).toMatch(/BOEING EMPLOYEES|could be|found no/i);
     expect((await ask('Compare us with Zzyzx Savers')).text).toMatch(/found no credit union/);
+  });
+  it('says where we gained or lost ground, and follows one measure by quarter', async () => {
+    const all = await ask('Are we gaining or losing ground on peers?');
+    expect(all.text).toMatch(/From Q3 2025 to Q2 2026, against \*\*\d+ credit unions over \$1B/);
+    expect(all.text).toMatch(/\*\*(gained|lost) ground\*\*/);
+    expect((all.blocks[0] as TableBlock).data.rows).toHaveLength(10);
+    const one = await ask('How has our margin moved against peers?');
+    expect(one.text).toMatch(/Our net interest margin was \*\*\d\.\d\d%\*\* in Q2 2026/);
+    expect(one.blocks.map((b) => b.type)).toEqual(['chart', 'table']);
+    const growth = await ask('How has our loan growth moved against peers?');
+    expect(growth.text).toMatch(/no quarterly history of our loan growth/);
   });
   it('builds a scorecard block the screen accepts', async () => {
     const semantic = await SemanticService.create(pool, 'test_cu', 'credit_union');

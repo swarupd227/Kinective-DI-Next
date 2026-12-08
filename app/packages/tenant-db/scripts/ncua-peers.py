@@ -126,6 +126,38 @@ def write_members(paths):
         )
 
 
+def write_trends(paths):
+    """The same credit unions' measures in each quarter loaded, so a peer group can be followed over time."""
+    folder = os.path.dirname(paths[-1])
+    cache = {}
+
+    def of(quarter):
+        if quarter not in cache:
+            cache[quarter] = accounts(os.path.join(folder, f'call-report-data-{quarter}.zip'))
+        return cache[quarter]
+
+    quarters = [p[-11:-4] for p in paths]
+    now = of(quarters[-1])
+    group = [c for c, r in now.items() if r.get('CU_TYPE') in ('1', '2') and (number(r, '010') or 0) > 1e9]
+    series = {c: [[] for _ in MEASURES] for c in group}
+    for q in quarters:
+        year, month = int(q[:4]), q[5:]
+        this, year_ago, year_end = of(q), of(f'{year - 1}-{month}'), of(f'{year - 1}-12')
+        for c in group:
+            ratios = ratios_of(this[c], year_ago.get(c), year_end.get(c), int(month)) if c in this else {}
+            for i, key in enumerate(MEASURES):
+                series[c][i].append(None if key not in ratios else round(ratios[key], 2))
+    ends = [f'{q}-{30 if q[5:] in ("06", "09") else 31}' for q in quarters]
+    rows = ''.join(f'  "{c}":{json.dumps(series[c], separators=(",", ":"))},\n' for c in sorted(group, key=int))
+    with open(os.path.join(os.path.dirname(OUT), 'ncuaTrends.ts'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(
+            '// Written by scripts/ncua-peers.py from NCUA’s quarterly 5300 files; do not edit by hand.\n'
+            '// Per charter number: one list per measure (NCUA_MEMBER_MEASURES order), one value per quarter.\n'
+            f'export const NCUA_TREND_QUARTERS = {json.dumps(ends)};\n'
+            f'export const NCUA_TRENDS = {{\n{rows}}} as unknown as Record<string, (number | null)[][]>;\n'
+        )
+
+
 def main(folder):
     paths = sorted(p for p in glob.glob(os.path.join(folder, 'call-report-data-*.zip')) if p[-11:-4] >= FIRST)
     found = [quarter(p) for p in paths]
@@ -142,6 +174,7 @@ def main(folder):
             + '};\n'
         )
     write_members(paths)
+    write_trends(paths)
     for row in found:
         print(row)
 

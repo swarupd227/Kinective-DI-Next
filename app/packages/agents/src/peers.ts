@@ -2,10 +2,12 @@
 // files, and saving a size or state group as the institution's peers by approval. Code writes every
 // answer and reads the request word for word: no model decides who is compared.
 import { z } from 'zod';
+import type { ChartBlock } from '@dinext/block-schemas';
 import { CoreError } from '@dinext/di-core';
-import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, PEER_GROUP_FLOOR, peerLabel, peerMembers, peerQuarter, peerStats, peerValue, savedPeers, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
+import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, PEER_GROUP_FLOOR, peerAt, peerLabel, peerMembers, peerQuarter, peerStats, peerTrendQuarters, peerValue,savedPeers, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
+import { newBlockId } from './answer.ts';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
-import { besidePeers, type ScorecardRow } from './scorecard.ts';
+import { besidePeers, peerHair, type ScorecardRow } from './scorecard.ts';
 
 const NAMED_LIMIT = 5;
 /** The last day of the peers' quarter: a table says what date its figures are for. */
@@ -35,7 +37,25 @@ const SHOW = /\b(?:what|which|who)(?:'s| is| are)? (?:in )?(?:our|my) peer group
 const CLOSEST = /\b(?:closest|nearest|similar) (?:to us )?(?:to |in )?(?:our )?size\b|\bcredit unions (?:our|of our) size\b/i;
 const NAMES = /\bcompare (?:us|ourselves|harborview) (?:with|to|against)\s+(.+?)[?.!]*$/i;
 const FILTER = /\b(?:compare|look|stack up|benchmark|how do we|peer group)\b.*\bcredit unions\b|\bcredit unions (?:from|between|over|above|under|below)\b/i;
-export const PEERS_REQUEST = new RegExp([SAVE, SHOW, CLOSEST, NAMES, FILTER].map((r) => r.source).join('|'), 'i');
+// Over time. Net worth is left to its own agent, which already follows peers on it.
+const TREND = /^(?!.*\bnet worth\b)(?=.*\bpeers?\b).*\b(?:gaining|losing|gained|lost) (?:any )?ground\b|^(?!.*\bnet worth\b).*\bpeer trends?\b|^(?!.*\bnet worth\b).*\b(?:moved|changed|trended|trending|moving) (?:against|compared (?:with|to)|relative to|versus|vs\.?) (?:our )?peers\b|^(?!.*\bnet worth\b).*\b(?:against|with|to) (?:our )?peers over (?:time|the (?:last|past) (?:year|few quarters))\b/i;
+export const PEERS_REQUEST = new RegExp([SAVE, SHOW, CLOSEST, NAMES, FILTER, TREND].map((r) => r.source).join('|'), 'i');
+
+const MEASURE_WORDS: [RegExp, string][] = [
+  [/\b(?:net interest )?margin\b|\bNIM\b/i, 'net_interest_margin'],
+  [/\breturn on assets\b|\bROA\b|\bearnings\b/i, 'return_on_assets'],
+  [/\befficiency\b/i, 'efficiency_ratio'],
+  [/\bcharge[- ]?offs?\b/i, 'net_charge_off_ratio'],
+  [/\bdelinquen/i, 'delinquency_ratio_60_plus'],
+  [/\bloan[- ]to[- ](?:share|deposit)/i, 'loan_to_share_ratio'],
+  [/\bloan growth\b/i, 'loan_growth'],
+  [/\b(?:share|deposit) growth\b/i, 'deposit_growth'],
+  [/\bmember(?:ship)? growth\b/i, 'member_growth'],
+];
+/** The one measure a trend question is about; none when it asks about all of them. */
+export const readMeasure = (said: string) => MEASURE_WORDS.find(([r]) => r.test(said))?.[1];
+
+const quarterOf = (end: string) => `Q${Number(end.slice(5, 7)) / 3} ${end.slice(0, 4)}`;
 
 const amount = (n: string, unit: string | undefined) => Number(n) * (/^m/i.test(unit ?? '') ? 1e6 : 1e9);
 
@@ -150,6 +170,98 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     return { text: `${lead} ${shown.map(named).join('; ')}. ${takeaway ? `We are ${takeaway}. ` : ''}${peerQuarter()} filings. ${DEMO}`, blocks: [table], suggestions: ['What is our peer group?'] };
   };
 
+  // Us against the saved peer group over the quarters both have: whether we gained or lost ground.
+  const trend = async (spec: ModuleSpec, ctx: ModuleContext, metric?: string) => {
+    const { definition } = await savedPeers(deps.pool);
+    const members = peerMembers(definition);
+    const label = peerLabel(definition);
+    const rows = await deps.scorecard();
+    const quarters = peerTrendQuarters();
+    const ours = (r: ScorecardRow, end: string) => {
+      const v = r.trend[r.ends?.indexOf(end) ?? -1];
+      return v === null || v === undefined ? null : Number(v.toFixed(r.places));
+    };
+    const shared = quarters.filter((end) => rows.some((r) => ours(r, end) !== null));
+    if (shared.length < 2) return { text: 'DI has too little history of our own figures to follow them against peers.' };
+    const [from, to] = [shared[0]!, shared.at(-1)!];
+    const span = `${quarterOf(from)} to ${quarterOf(to)}`;
+    // How far the gap to the median moved in our favor; null for a target or without both ends.
+    const moved = (r: ScorecardRow) => {
+      const [a, b, x, y] = [ours(r, from), ours(r, to), peerAt(members, r.key, from), peerAt(members, r.key, to)];
+      if (r.good === 'target' || a === null || b === null || !x || !y) return null;
+      return (r.good === 'up' ? 1 : -1) * (b - y.median - (a - x.median));
+    };
+    const ground = (r: ScorecardRow) => {
+      const m = moved(r);
+      return m === null ? '—' : m > peerHair(r.places) + 1e-9 ? 'Gained' : m < -peerHair(r.places) - 1e-9 ? 'Lost' : 'Held';
+    };
+    const rank = (r: ScorecardRow, end: string) => {
+      const [v, at] = [ours(r, end), peerAt(members, r.key, end)];
+      const n = v === null || !at || r.good === 'target' ? null : at.beats(v, r.good);
+      return n === null ? '—' : `${n}%`;
+    };
+
+    const one = metric ? rows.find((r) => r.key === metric) : undefined;
+    if (one) {
+      const history = quarters.map((end) => ({ end, ours: ours(one, end), median: peerAt(members, one.key, end)?.median ?? null }));
+      const words = inWords(one.label);
+      const first = history.find((h) => h.median !== null);
+      const last = history.at(-1)!;
+      const theirs = first ? `Their median went from ${pct(first.median, one.places)} in ${quarterOf(first.end)} to ${pct(last.median, one.places)} in ${quarterOf(last.end)}.` : '';
+      const m = moved(one);
+      const verdict = ground(one);
+      const lead =
+        ours(one, to) === null
+          ? `DI has no quarterly history of our ${words} yet, so only the peers’ path shows. Ours is ${pct(one.actual, one.places)} today.`
+          : `Our ${words} was **${pct(ours(one, to), one.places)}** in ${quarterOf(to)} against their median of ${pct(peerAt(members, one.key, to)?.median ?? null, one.places)}; in ${quarterOf(from)} it was ${pct(ours(one, from), one.places)} against ${pct(peerAt(members, one.key, from)?.median ?? null, one.places)}.${m === null ? '' : verdict === 'Held' ? ' We have **held** our ground.' : ` We have **${verdict.toLowerCase()} ground** by ${Math.abs(m).toFixed(one.places)} points.`}`;
+      const chart: ChartBlock = {
+        id: newBlockId('cht'),
+        type: 'chart',
+        version: '2.0.0',
+        title: `${one.label}: us and the peer median`,
+        subtitle: `${members.length} ${label}`.slice(0, 200),
+        provenance: { agent: spec.agent, runId: ctx.runId, operations: ['peers.trend'], sources: spec.sources },
+        freshness: { kind: 'nightly_build', asOf: `${peersAsOf()}T00:00:00Z` },
+        a11y: { summary: `Line chart of ${words} by quarter, ours and the peer median. ${theirs}`.slice(0, 300) },
+        data: {
+          chartType: 'line',
+          dataset: { dimensions: [{ name: 'x', displayName: 'Quarter', type: 'ordinal' }, { name: 'us', displayName: 'Ours (demo)' }, { name: 'them', displayName: 'Peer median' }], source: history.map((h) => [quarterOf(h.end), h.ours, h.median]) },
+          series: [{ name: 'Ours (demo)', encode: { x: 'x', y: 'us' } }, { name: 'Peer median', encode: { x: 'x', y: 'them' } }],
+          axes: { y: [{ unit: 'percent' }] },
+          legend: true,
+        },
+      };
+      const table = moduleTable(spec, `${one.label} by quarter`, ctx.runId, 'peers.trend_quarters', [text('quarter', 'Quarter'), text('ours', 'Ours'), text('median', 'Their median'), text('rank', 'Us (% beaten)')], [...history].reverse().map((h) => ({ quarter: quarterOf(h.end), ours: pct(h.ours, one.places), median: pct(h.median, one.places), rank: rank(one, h.end) })), peersAsOf());
+      return { text: `${lead} ${theirs} Peers: ${members.length} ${label}. ${DEMO}`, blocks: [chart, table], suggestions: ['Are we gaining or losing ground on peers?'] };
+    }
+
+    const pair = (a: string, b: string) => (a === '—' && b === '—' ? '—' : `${a} → ${b}`);
+    const table = moduleTable(
+      spec,
+      `${span} against ${members.length} peers`,
+      ctx.runId,
+      'peers.trend',
+      [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('rank', 'Us (% beaten)'), text('ground', 'Ground')],
+      rows.map((r) => ({
+        measure: r.label,
+        ours: pair(pct(ours(r, from), r.places), pct(ours(r, to), r.places)),
+        median: pair(pct(peerAt(members, r.key, from)?.median ?? null, r.places), pct(peerAt(members, r.key, to)?.median ?? null, r.places)),
+        rank: pair(rank(r, from), rank(r, to)),
+        ground: ground(r),
+      })),
+      peersAsOf(),
+    );
+    const went = (way: string) => rows.filter((r) => ground(r) === way).map((r) => inWords(r.label));
+    const [gained, lost, held] = [went('Gained'), went('Lost'), went('Held')];
+    const found = [gained.length ? `we **gained ground** on ${some(gained)}` : '', lost.length ? `**lost ground** on ${some(lost)}` : '', held.length ? `held on ${some(held)}` : ''].filter(Boolean).join(', ');
+    const unjudged = rows.some((r) => r.good !== 'target' && ground(r) === '—') ? ' Where Ground shows a dash, DI has no quarterly history of ours.' : '';
+    return {
+      text: `From ${span}, against **${members.length} ${label}**, ${found || 'there is nothing to judge yet'}.${unjudged} ${DEMO}`,
+      blocks: [table],
+      suggestions: [lost[0] ? `How has our ${lost[0]} moved against peers?` : 'How has our margin moved against peers?', 'What is our peer group?'],
+    };
+  };
+
   const spec: ModuleSpec = {
     id: 'peers',
     prefix: 'peers',
@@ -161,6 +273,10 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     sources: [{ kind: 'table', label: 'NCUA 5300 filings', ref: 'table:fin_benchmark' }],
     prompt: () => 'Peer comparisons are read from the request by code.',
     plan: (said) => {
+      if (TREND.test(said)) {
+        const metric = readMeasure(said);
+        return { tool: 'peers_trend', args: metric ? { metric } : {} };
+      }
       if (SAVE.test(said)) return { tool: 'peers_save', args: /\breset\b|\ball credit unions\b|\bdefault\b/i.test(said) ? {} : readFilter(said) };
       if (SHOW.test(said)) return { tool: 'peers_show', args: {} };
       if (CLOSEST.test(said)) return { tool: 'peers_closest', args: {} };
@@ -176,6 +292,15 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
         run: async (a: PeerDefinition, ctx) => {
           need(ctx);
           return group(spec, ctx, a);
+        },
+      },
+      {
+        name: 'peers_trend',
+        description: 'Whether we gained or lost ground on the saved peer group over recent quarters, for all measures or one.',
+        input: z.object({ metric: z.string().max(40).optional() }).strict(),
+        run: async (a: { metric?: string }, ctx) => {
+          need(ctx);
+          return trend(spec, ctx, a.metric);
         },
       },
       {
