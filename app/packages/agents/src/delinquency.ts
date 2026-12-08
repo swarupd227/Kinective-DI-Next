@@ -42,6 +42,7 @@ const bp = (n: number) => `${n > 0.0005 ? '+' : n < -0.0005 ? '−' : ''}${Math.
 const money = (n: number) => (n < 0 ? `−${m(-n)}` : m(n));
 /** A loan book's size: $1.20B, or $276M. */
 const book = (n: number) => (n >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : `$${Math.round(n / 1e6).toLocaleString('en-US')}M`);
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 /** A loan category as a row or sentence label: Credit card, HELOC. */
 const typeName = (c: string) => (c === 'Credit Card' ? 'Credit card' : c);
 /** Where a ratio stands against a figure, in words, at the two places both are shown to. */
@@ -68,6 +69,11 @@ const groupAsk = (group: 'new' | 'older', kind: string, at: string, by = '') => 
 /** "Which loans made by Ana Ruiz are 30+ days past due?": one officer's late loans (A2). */
 export const MADE_BY = /\bloans? (?:made|booked|originated|written) by ((?:[A-Z][\w.'’-]*)(?: [A-Z][\w.'’-]+)?)/;
 export const ORIGINATOR = /\b(?:near[- ]prime|sub-?prime|below[- ]prime)\b[^.?!]*\b(?:officers?|who (?:made|makes)|originat\w*|channel|indirect|dealers?)\b|\bwho (?:made|makes|originated|originates|books?)\b[^.?!]*\b(?:near[- ]prime|sub-?prime|below[- ]prime|weak(?:er)? credit|low(?:er)? scores?)\b/i;
+/** The loans behind a by-originator row, as the row asks for them. */
+export const BAND_LOANS = /^show the (subprime|near-prime|below-prime) (?:(direct|indirect) )?loans(?: made by (.+?))?[.?]?$/i;
+const BANDS = { subprime: [300, 619, 'Subprime (under 620)', 'subprime'], near_prime: [620, 679, 'Near-prime (620–679)', 'near-prime'], below_prime: [300, 679, 'Below-prime (under 680)', 'below-prime'] } as const;
+type Band = keyof typeof BANDS;
+const bandOf = (word: string): Band => (/^sub/i.test(word) ? 'subprime' : /^near/i.test(word) ? 'near_prime' : 'below_prime');
 /** How many loans one approval sends to the collections team. */
 const ASSIGN_CAP = 100;
 
@@ -140,12 +146,39 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       suggestions: [],
     };
   };
+  /** One loan that is much of an officer's late amount, so a single borrower doesn't read as a pattern. */
+  const oneLoan = async (ctx: ModuleContext, officer: string, band: Band, d60: number) => {
+    const [lo, hi] = BANDS[band];
+    const [top] = await dq.loans({ ...scope(ctx), officer, minDays: 60, minScore: lo, maxScore: hi, limit: 1 });
+    if (!top || !d60 || top.balance < d60 / 3) return '';
+    const kind = top.category === 'HELOC' ? 'HELOC' : top.category.toLowerCase();
+    return `${Math.round((top.balance / d60) * 100)}% of the late amount is one ${m(top.balance)} ${kind === 'mortgage' || kind === 'HELOC' ? kind : `${kind} loan`}`;
+  };
+  /** One officer's, or one channel's, loans in a credit band: the latest payers first, then the largest. */
+  const bandLoans = async (ctx: ModuleContext, asked: RegExpExecArray) => {
+    const band = bandOf(asked[1]!);
+    const [lo, hi, , word] = BANDS[band];
+    const channel = asked[2] ? (/^in/i.test(asked[2]) ? 'Indirect' : 'Direct') : undefined;
+    const officer = asked[3];
+    const r = await dq.byOriginator({ ...scope(ctx), minScore: lo, maxScore: hi });
+    const row = officer ? r.byOfficer.find((o) => o.key.replace(/[.?!]/g, '').toLowerCase() === officer.replace(/[.?!]/g, '').toLowerCase()) : channel ? r.byChannel.find((c) => c.key === channel) : r.total;
+    const whose = `${channel ? `${channel.toLowerCase()} ` : ''}loans${officer ? ` made by ${row?.key ?? officer}` : ''}`;
+    if (!row?.loans) return { text: `There are no open ${word} ${whose} in your view.` };
+    const list = await dq.loans({ ...scope(ctx), minDays: 0, minScore: lo, maxScore: hi, latestFirst: true, limit: 25, ...(officer ? { officer: row.key } : {}), ...(channel ? { indirect: channel === 'Indirect' } : {}) });
+    const columns = [{ field: 'name', headerName: 'Borrower', type: 'text' as const }, { field: 'category', headerName: 'Category', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'score', headerName: 'Score', type: 'text' as const }, { field: 'days', headerName: 'Days late', type: 'number' as const }];
+    const single = officer ? await oneLoan(ctx, row.key, band, row.d60) : '';
+    return {
+      text: `**${row.loans.toLocaleString('en-US')} ${word} ${whose}**, ${m(row.balance)}; **${m(row.d60)}** (${p2(row.ratio60)}) is 60+ days past due.${single ? ` ${single}.` : ''}${row.loans > list.length ? ` Here are the ${list.length} furthest behind.` : ''} Open a loan to see the member’s record${canCollect(ctx) ? ', or send a late one to the collections team; DI contacts nobody' : ''}.`,
+      blocks: [withRowActions(moduleTable(spec, `${cap(word)} ${whose}`, ctx.runId, 'dq.loans', columns, list.map((l) => ({ name: l.name, category: l.category, balance: Math.round(l.balance), score: l.score === null ? '—' : String(l.score), days: l.days }))), list.map((l) => (l.days > 0 ? loanRow(ctx, l) : { link: loanRow(ctx, l).link })))],
+      suggestions: [`Who makes our ${word} loans?`],
+    };
+  };
   const spec: ModuleSpec = {
     id: 'delinquency',
     prefix: 'dq',
     agent: 'Delinquency',
-    request: new RegExp(`${GROUP_LOANS.source}|${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}${cu ? `|${ALLOWANCE.source}` : ''}`, 'i'),
-    exact: cu ? new RegExp(`(?:${LOSS_RATIO.source})|(?:${ALLOWANCE.source})`, 'i') : LOSS_RATIO,
+    request: new RegExp(`${BAND_LOANS.source}|${GROUP_LOANS.source}|${ASSIGN_COLLECTIONS.source}|${NEW_OR_OLDER.source}|${ORIGINATOR.source}|${/\broll ?rates?\b|\brolled\b|\bvintages?\b|\bcohorts?\b|\baging\b|\bdays past due\b|\bdelinquency buckets?\b|\b30\+|\b30[-–]59\b|\b30 (day|plus)\b|\bcure rate|\bcured\b|\b(largest|biggest|top|most) delinquent\b|\bdelinquent loans to work\b|\bworst (segments?|branches and products)\b|\b(drives?|driving) (our |the )?delinquency\b|\bdelinquency drivers?\b|\bnet charge-?off|\bcharge-?off ratio|\ballowance coverage|^(?![\s\S]*\b(?:chart|graph|plot)\b)[\s\S]*?(?:\bnpl\b|\bnon-?performing loans?\b)|\bcollections (list|queue)\b|\b(loan|credit) recoveries\b|\brecoveries (on|from) (charged|charge)|\bwhich loans (were |did we |have we )?charged? ?off\b|\b(largest|biggest|top) charge-?offs?\b|\bcharge-?offs? (by|per) (loan|category|type|product)|\bcharge-?offs? and recoveries\b|\brecoveries (by|per)\b|\brecovered (on|from) (charged|charge)/.source}${cu ? `|${ALLOWANCE.source}` : ''}`, 'i'),
+    exact: new RegExp(`(?:${BAND_LOANS.source})|(?:${LOSS_RATIO.source})${cu ? `|(?:${ALLOWANCE.source})` : ''}`, 'i'),
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Delinquency history (month-end)', ref: 'table:hist_loan_dq_month' }],
     prompt: ({ tenant, user, title }) => `You are the Delinquency agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) manages credit quality. Buckets are the 5300's: Current, 30–59, 60–89, 90–179, 180–359 and 360+ days; 60+ is reportable delinquency. Roll rates are the share of last month's balance in a status that moved to each status this month.
@@ -171,6 +204,8 @@ ${cu ? `- "Allowance coverage", "are our reserves enough?": dq_allowance. "Cover
       const branch = /\b(?:at|for|in) ([A-Z][a-z]+)(?:'s|’s)?\b/.exec(text.replace(/\b(?:at|for|in) (?:the |our )?(?:collections?|Auto|Mortgage|HELOC|Personal|Business|Consumer|Commercial)\b/g, ''))?.[1];
       const grouped = GROUP_LOANS.exec(text.trim());
       if (grouped) return { tool: 'dq_loans', args: { group: /reached/i.test(grouped[2]!) ? 'new' : 'older', ...(category ? { category } : {}), ...(grouped[1] ? { branch: grouped[1] } : {}), ...(grouped[3] ? { officer: grouped[3] } : {}), ...(grouped[4] ? { year: grouped[4] } : {}) } };
+      const behind = BAND_LOANS.exec(text.trim());
+      if (behind) return { tool: 'dq_loans', args: { min_days: 1, ...(behind[3] ? { officer: behind[3] } : {}) } };
       const by = MADE_BY.exec(text);
       if (by) {
         const days = /\b(30|60|90|180|360)\s*\+|\b(30|60|90|180|360) days/.exec(t);
@@ -292,6 +327,8 @@ ${cu ? `- "Allowance coverage", "are our reserves enough?": dq_allowance. "Cover
         input: z.object({ min_days: z.number().int().min(1).max(720).default(60), category: z.string().max(40).optional(), branch: z.string().max(40).optional(), officer: z.string().max(80).optional().describe('The loan officer who made the loans, by full name'), limit: z.number().int().min(1).max(50).default(20), group: z.enum(['new', 'older']).optional().describe('The loans behind dq_new_vs_older: new = reached 60 days last quarter, older = already 60+ then.'), year: z.string().regex(/^\d{4}$/).optional().describe('With group: the year the loans were made.') }).strict(),
         run: async (a: { min_days: number; category?: string; branch?: string; officer?: string; limit: number; group?: 'new' | 'older'; year?: string }, ctx) => {
           guard(ctx);
+          const behind = BAND_LOANS.exec((ctx.question ?? '').trim());
+          if (behind) return bandLoans(ctx, behind);
           if (a.group) return groupLoans(ctx, a as GroupArgs);
           const branch = a.branch ?? ownBranch(ctx);
           const list = await dq.loans({ ...scope(ctx), minDays: a.min_days, category: a.category, branch: a.branch, officer: a.officer, limit: a.limit });
@@ -334,20 +371,48 @@ ${cu ? `- "Allowance coverage", "are our reserves enough?": dq_allowance. "Cover
       name: 'dq_by_originator',
         description: 'Open loans in a credit band (subprime under 620, near prime 620–679, or below prime under 680), by originating loan officer and by channel (direct or indirect), with each one’s 60+ delinquency against the band’s.',
         input: z.object({ band: z.enum(['subprime', 'near_prime', 'below_prime']).default('below_prime') }).strict(),
-        run: async (a: { band: 'subprime' | 'near_prime' | 'below_prime' }, ctx) => {
+        run: async (a: { band: Band }, ctx) => {
           guard(ctx);
-          const [lo, hi, name] = a.band === 'subprime' ? [300, 619, 'Subprime (under 620)'] : a.band === 'near_prime' ? [620, 679, 'Near-prime (620–679)'] : [300, 679, 'Below-prime (under 680)'];
+          const behind = BAND_LOANS.exec((ctx.question ?? '').trim());
+          if (behind) return bandLoans(ctx, behind);
+          const [lo, hi, name, word] = BANDS[a.band];
           const r = await dq.byOriginator({ ...scope(ctx), minScore: lo, maxScore: hi });
           if (!r.total.loans) return { text: `There are no open ${name.toLowerCase()} loans in your view.` };
-          const worst = r.byOfficer.filter((o) => o.balance >= r.total.balance * 0.05).sort((x, y) => y.ratio60 - x.ratio60)[0];
+          const named = (o: { key: string }) => o.key !== 'No officer on file';
+          // Stands out: at least 5% of the band, and half again its 60+ rate.
+          const out = r.byOfficer.filter((o) => named(o) && o.balance >= r.total.balance * 0.05 && o.ratio60 >= r.total.ratio60 * 1.5).sort((x, y) => y.ratio60 - x.ratio60);
+          const shown = r.byOfficer.slice(0, 15);
+          // Each one who stands out can be taken up with their branch's manager.
+          const reviewers = new Map<string, string>();
+          if (acts.people && ctx.modules.includes('tasks')) {
+            for (const o of out) {
+              const person = (await acts.people.users(o.key)).find((u) => u.name === o.key);
+              const manager = person?.branch ? await managerOf(person.branch) : null;
+              if (manager && manager.name !== ctx.user.name) reviewers.set(o.key, manager.name);
+            }
+          }
+          const review = (officer: string) => `Create a task for ${reviewers.get(officer)} to review ${officer.replace(/[.?!]/g, '')}’s ${word} lending`;
+          const singles = new Map<string, string>();
+          for (const o of out) singles.set(o.key, await oneLoan(ctx, o.key, a.band, o.d60));
           const ind = r.byChannel.find((c) => c.key === 'Indirect');
           const dir = r.byChannel.find((c) => c.key === 'Direct');
-          const cols = (first: string) => [{ field: 'key', headerName: first, type: 'text' as const }, { field: 'loans', headerName: 'Loans', type: 'count' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'r60', headerName: '60+', type: 'text' as const }];
-          const row = (x: { key: string; loans: number; balance: number; ratio60: number }) => ({ key: x.key, loans: x.loans, balance: Math.round(x.balance), r60: p2(x.ratio60) });
+          const stand = out.length
+            ? `${out.length === 1 ? 'One officer stands' : `${['Two', 'Three', 'Four', 'Five'][out.length - 2] ?? out.length} officers stand`} out, at least half again that rate: ${out.map((o) => `**${o.key}** (${p2(o.ratio60)} of ${m(o.balance)}${singles.get(o.key) ? `; ${singles.get(o.key)}` : ''})`).join(', ')}.${[...singles.values()].some(Boolean) ? ' Check those large loans before reading this as a lending pattern.' : ''}`
+            : 'No officer with at least 5% of them runs half again that rate.';
+          const channels = ind && dir ? (ind.ratio60 <= dir.ratio60 ? ` Indirect (dealer) loans are no worse: ${p2(ind.ratio60)} against ${p2(dir.ratio60)} direct.` : ` Indirect (dealer) loans run worse: ${p2(ind.ratio60)} against ${p2(dir.ratio60)} direct.`) : '';
+          const next = `Select an officer to see their loans${reviewers.size ? ', or ask their branch manager to review' : ''}. Who made a loan isn’t why it went bad; this says where to look first.`;
+          const cols = (first: string) => [{ field: 'key', headerName: first, type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'late', headerName: '60+ amount', type: 'currency' as const }, { field: 'r60', headerName: '60+', type: 'text' as const }];
+          const row = (x: { key: string; loans: number; balance: number; d60: number; ratio60: number }) => ({ key: x.key, loans: x.loans, balance: Math.round(x.balance), late: Math.round(x.d60), r60: p2(x.ratio60) });
           return {
-            text: `${name} loans are **${m(r.total.balance)}** (${r.total.loans.toLocaleString('en-US')} loans), **${p2(r.total.ratio60)}** 60+ past due.${worst ? ` Of those making at least 5% of them, **${worst.key}**’s run highest, ${p2(worst.ratio60)} of ${m(worst.balance)}.` : ''}${ind && dir ? ` Indirect ${p2(ind.ratio60)} against direct ${p2(dir.ratio60)}.` : ''} Who made a loan isn’t why it went bad; this says where to look first.`,
-            blocks: [moduleTable(spec, `${name} loans by loan officer`, ctx.runId, 'dq.originator.officer', cols('Loan officer'), r.byOfficer.slice(0, 15).map(row)), moduleTable(spec, `${name} loans by channel`, ctx.runId, 'dq.originator.channel', cols('Channel'), r.byChannel.map(row))],
-            suggestions: ['Show the largest delinquent loans', 'Is our 60+ delinquency new loans or older ones?'],
+            text: `${name} loans are **${m(r.total.balance)}** (${r.total.loans.toLocaleString('en-US')} loans), **${p2(r.total.ratio60)}** 60+ days past due. ${stand}${channels} ${next}`,
+            blocks: [
+              withRowActions(
+                moduleTable(spec, `${name} loans by loan officer`, ctx.runId, 'dq.originator.officer', cols('Loan officer'), shown.map(row)),
+                shown.map((o) => (named(o) ? { link: askLink(`Show the ${word} loans made by ${o.key.replace(/[.?!]/g, '')}`), ...(reviewers.has(o.key) ? { actions: [{ label: `Ask ${reviewers.get(o.key)!.split(' ')[0]} to review`, link: askLink(review(o.key)) }] } : {}) } : {})),
+              ),
+              withRowActions(moduleTable(spec, `${name} loans by channel`, ctx.runId, 'dq.originator.channel', [...cols('Channel'), { field: 'loans', headerName: 'Loans', type: 'count' as const }], r.byChannel.map(row)), r.byChannel.map((c) => ({ link: askLink(`Show the ${word} ${c.key.toLowerCase()} loans`) }))),
+            ],
+            suggestions: [...(out[0] && reviewers.has(out[0].key) ? [review(out[0].key)] : []), 'Is our 60+ delinquency new loans or older ones?'],
           };
         },
       },

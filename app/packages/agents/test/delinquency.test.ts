@@ -36,6 +36,11 @@ describe('delinquency questions', () => {
   it('asks who makes the weaker-credit loans (D4)', () => {
     expect(plan('Who makes our below-prime loans?')).toEqual({ tool: 'dq_by_originator', args: { band: 'below_prime' } });
     expect(plan('Show subprime delinquency by loan officer')).toEqual({ tool: 'dq_by_originator', args: { band: 'subprime' } });
+    // The rows of that answer ask for the loans behind them.
+    for (const q of ['Show the below-prime loans made by Roger Roberts', 'Show the below-prime indirect loans']) {
+      expect(spec.exact!.test(q), q).toBe(true);
+      expect(plan(q)).toMatchObject({ tool: 'dq_loans' });
+    }
   });
 
   it('leaves the ratio and its lineage to Analytics', () => {
@@ -170,6 +175,17 @@ describe.skipIf(!up)('delinquency on the warehouse', () => {
     const r = await new DelinquencyService(pool).byOriginator({ maxScore: 679 });
     expect(r.total.loans).toBeGreaterThan(0);
     expect(r.byOfficer.reduce((s, o) => s + o.loans, 0)).toBe(r.total.loans);
+    // Every row of the answer drills into its loans, and those are that officer's, in the band.
+    const spec = delinquencyModule(new DelinquencyService(pool), { people: new OperationsService(pool) });
+    const ctx = { user: { id: 'u', name: 'Dana Lee' }, modules: ['delinquency', 'tasks'], runId: 'r', threadId: 't' };
+    type Out = { text: string; blocks: { data: { rows: Record<string, string | number>[]; rowActions?: { link?: string; actions?: { label: string }[] }[] } }[] };
+    const who = (await spec.tools.find((x) => x.name === 'dq_by_originator')!.run({ band: 'below_prime' } as never, { ...ctx, question: 'Who makes our below-prime loans?' })) as Out;
+    expect(who.blocks[0]!.data.rowActions!.filter((a) => a.link).length).toBeGreaterThan(0);
+    expect(who.blocks[1]!.data.rowActions!.every((a) => a.link)).toBe(true);
+    const officer = String(who.blocks[0]!.data.rows[0]!.key);
+    const theirs = (await spec.tools.find((x) => x.name === 'dq_loans')!.run({ min_days: 60, limit: 20 } as never, { ...ctx, question: `Show the below-prime loans made by ${officer}` })) as Out;
+    expect(theirs.text).toContain(`below-prime loans made by ${officer}`);
+    expect(theirs.blocks[0]!.data.rows.every((x) => Number(x.score) <= 679)).toBe(true);
     expect(r.byChannel.reduce((s, o) => s + o.balance, 0)).toBeCloseTo(r.total.balance, 0);
   });
 

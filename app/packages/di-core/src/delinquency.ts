@@ -225,7 +225,7 @@ export class DelinquencyService {
   }
 
   /** The largest delinquent loans today, to work: borrower, product, branch, days and balance. */
-  async loans(scope: DqScope & { minDays?: number; category?: string; branch?: string; officer?: string; loanIds?: number[]; limit?: number } = {}) {
+  async loans(scope: DqScope & { minDays?: number; category?: string; branch?: string; officer?: string; loanIds?: number[]; limit?: number; minScore?: number; maxScore?: number; indirect?: boolean; latestFirst?: boolean } = {}) {
     const w = await this.where(scope, 'l');
     const params: unknown[] = [scope.minDays ?? 60];
     let extra = '';
@@ -246,8 +246,17 @@ export class DelinquencyService {
       extra += ' AND l.officer_id IN (SELECT e.employee_id FROM cdm_employee e WHERE e.display_name = ?)';
       params.push(scope.officer);
     }
+    // A credit band, and direct or indirect: the loans behind a by-originator row.
+    if (scope.maxScore !== undefined) {
+      extra += ' AND l.credit_score BETWEEN ? AND ?';
+      params.push(scope.minScore ?? 300, scope.maxScore);
+    }
+    if (scope.indirect !== undefined) {
+      extra += ' AND l.is_indirect = ?';
+      params.push(scope.indirect ? 1 : 0);
+    }
     params.push(Math.min(100, scope.limit ?? 25));
-    const found = await rows<Record<string, unknown>>(this.pool, `SELECT l.loan_id, l.party_id, p.first_name, p.last_name, l.loan_category, loc.name AS branch, l.balance, l.days_delinquent, l.is_indirect, l.open_date FROM cdm_loan l JOIN cdm_party p ON p.party_id = l.party_id JOIN cdm_location loc ON loc.int_id = l.branch_id WHERE l.close_date IS NULL AND l.charge_off_date IS NULL AND l.days_delinquent >= ?${w.sql}${extra} ORDER BY l.balance DESC LIMIT ?`, params);
+    const found = await rows<Record<string, unknown>>(this.pool, `SELECT l.loan_id, l.party_id, p.first_name, p.last_name, l.loan_category, loc.name AS branch, l.balance, l.days_delinquent, l.is_indirect, l.open_date, l.credit_score FROM cdm_loan l JOIN cdm_party p ON p.party_id = l.party_id JOIN cdm_location loc ON loc.int_id = l.branch_id WHERE l.close_date IS NULL AND l.charge_off_date IS NULL AND l.days_delinquent >= ?${w.sql}${extra} ORDER BY ${scope.latestFirst ? 'l.days_delinquent DESC, ' : ''}l.balance DESC LIMIT ?`, params);
     return found.map((r) => {
       const days = Number(r.days_delinquent);
       return {
@@ -262,6 +271,7 @@ export class DelinquencyService {
         bucket: days >= 360 ? '360+ days' : days >= 180 ? '180–359 days' : days >= 90 ? '90–179 days' : days >= 60 ? '60–89 days' : days >= 30 ? '30–59 days' : 'Current',
         channel: Number(r.is_indirect) ? 'Indirect' : 'Direct',
         opened: day(r.open_date),
+        score: r.credit_score === null || r.credit_score === undefined ? null : Number(r.credit_score),
       };
     });
   }
