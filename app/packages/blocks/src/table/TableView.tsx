@@ -110,7 +110,8 @@ export default function TableView({ block }: { block: TableBlock }) {
   const stacked = phone && visible.length >= 3 && rows.length <= STACK_MAX_ROWS;
   const q = query.trim().toLowerCase();
   const found = q ? rows.filter((r) => visible.some((c) => String(r[c.field] ?? '').toLowerCase().includes(q))) : rows;
-  const name = (block.title ?? 'this table').toLowerCase();
+  // Only the first letter is lowered, so names and initials in a title keep their capitals.
+  const name = (block.title ?? 'this table').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase());
   return (
     <div className={styles.wrap}>
       {/* What can be done with the whole list, before the rows themselves (F2). */}

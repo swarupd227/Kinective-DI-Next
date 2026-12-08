@@ -146,14 +146,12 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
       suggestions: [],
     };
   };
-  /** One loan that is much of an officer's late amount, so a single borrower doesn't read as a pattern. */
-  const oneLoan = async (ctx: ModuleContext, officer: string, band: Band, d60: number) => {
+  /** An officer's largest 60+ loan in a band, so a single borrower doesn't read as a lending pattern. */
+  const largestLate = async (ctx: ModuleContext, officer: string, band: Band) => {
     const [lo, hi] = BANDS[band];
-    const [top] = await dq.loans({ ...scope(ctx), officer, minDays: 60, minScore: lo, maxScore: hi, limit: 1 });
-    if (!top || !d60 || top.balance < d60 / 3) return '';
-    const kind = top.category === 'HELOC' ? 'HELOC' : top.category.toLowerCase();
-    return `${Math.round((top.balance / d60) * 100)}% of the late amount is one ${m(top.balance)} ${kind === 'mortgage' || kind === 'HELOC' ? kind : `${kind} loan`}`;
+    return (await dq.loans({ ...scope(ctx), officer, minDays: 60, minScore: lo, maxScore: hi, limit: 1 }))[0];
   };
+  const loanKind = (category: string) => (category === 'Mortgage' ? 'mortgage' : category === 'HELOC' ? 'HELOC' : `${category.toLowerCase()} loan`);
   /** One officer's, or one channel's, loans in a credit band: the latest payers first, then the largest. */
   const bandLoans = async (ctx: ModuleContext, asked: RegExpExecArray) => {
     const band = bandOf(asked[1]!);
@@ -165,10 +163,11 @@ export function delinquencyModule(dq: DelinquencyService, acts: DelinquencyActio
     const whose = `${channel ? `${channel.toLowerCase()} ` : ''}loans${officer ? ` made by ${row?.key ?? officer}` : ''}`;
     if (!row?.loans) return { text: `There are no open ${word} ${whose} in your view.` };
     const list = await dq.loans({ ...scope(ctx), minDays: 0, minScore: lo, maxScore: hi, latestFirst: true, limit: 25, ...(officer ? { officer: row.key } : {}), ...(channel ? { indirect: channel === 'Indirect' } : {}) });
-    const columns = [{ field: 'name', headerName: 'Borrower', type: 'text' as const }, { field: 'category', headerName: 'Category', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'score', headerName: 'Score', type: 'text' as const }, { field: 'days', headerName: 'Days late', type: 'number' as const }];
-    const single = officer ? await oneLoan(ctx, row.key, band, row.d60) : '';
+    const columns = [{ field: 'name', headerName: 'Borrower', type: 'text' as const }, { field: 'category', headerName: 'Loan type', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'score', headerName: 'Score', type: 'text' as const }, { field: 'days', headerName: 'Days late', type: 'number' as const }];
+    const top = officer ? await largestLate(ctx, row.key, band) : undefined;
+    const single = top && row.d60 && top.balance >= row.d60 / 3 ? ` ${Math.round((top.balance / row.d60) * 100)}% of the late amount is one ${m(top.balance)} ${loanKind(top.category)}.` : '';
     return {
-      text: `**${row.loans.toLocaleString('en-US')} ${word} ${whose}**, ${m(row.balance)}; **${m(row.d60)}** (${p2(row.ratio60)}) is 60+ days past due.${single ? ` ${single}.` : ''}${row.loans > list.length ? ` Here are the ${list.length} furthest behind.` : ''} Open a loan to see the member’s record${canCollect(ctx) ? ', or send a late one to the collections team; DI contacts nobody' : ''}.`,
+      text: `**${row.loans.toLocaleString('en-US')} ${word} ${whose}**, ${m(row.balance)}; **${m(row.d60)}** (${p2(row.ratio60)}) is 60+ days past due.${single}${row.loans > list.length ? ` Here are the ${list.length} furthest behind${list.some((l) => l.days < 60) ? ', some of them under 60 days' : ''}.` : ''} Open a loan to see the member’s record${canCollect(ctx) ? ', or send a late one to the collections team; DI contacts nobody' : ''}.`,
       blocks: [withRowActions(moduleTable(spec, `${cap(word)} ${whose}`, ctx.runId, 'dq.loans', columns, list.map((l) => ({ name: l.name, category: l.category, balance: Math.round(l.balance), score: l.score === null ? '—' : String(l.score), days: l.days }))), list.map((l) => (l.days > 0 ? loanRow(ctx, l) : { link: loanRow(ctx, l).link })))],
       suggestions: [`Who makes our ${word} loans?`],
     };
@@ -379,8 +378,16 @@ ${cu ? `- "Allowance coverage", "are our reserves enough?": dq_allowance. "Cover
           const r = await dq.byOriginator({ ...scope(ctx), minScore: lo, maxScore: hi });
           if (!r.total.loans) return { text: `There are no open ${name.toLowerCase()} loans in your view.` };
           const named = (o: { key: string }) => o.key !== 'No officer on file';
-          // Stands out: at least 5% of the band, and half again its 60+ rate.
-          const out = r.byOfficer.filter((o) => named(o) && o.balance >= r.total.balance * 0.05 && o.ratio60 >= r.total.ratio60 * 1.5).sort((x, y) => y.ratio60 - x.ratio60);
+          // Looks high: at least 5% of the band and 1.5 times its 60+ rate. Stands out: still so without
+          // their largest late loan, since one borrower is no pattern to take up with a manager.
+          const bar = r.total.ratio60 * 1.5;
+          const out: typeof r.byOfficer = [];
+          const oneBig: { o: (typeof r.byOfficer)[number]; top: NonNullable<Awaited<ReturnType<typeof largestLate>>>; share: number }[] = [];
+          for (const o of r.byOfficer.filter((x) => named(x) && x.balance >= r.total.balance * 0.05 && x.ratio60 >= bar).sort((x, y) => y.ratio60 - x.ratio60)) {
+            const top = await largestLate(ctx, o.key, a.band);
+            if (top && ((o.d60 - top.balance) / (o.balance - top.balance || 1)) * 100 < bar) oneBig.push({ o, top, share: Math.round((top.balance / o.d60) * 100) });
+            else out.push(o);
+          }
           const shown = r.byOfficer.slice(0, 15);
           // Each one who stands out can be taken up with their branch's manager.
           const reviewers = new Map<string, string>();
@@ -391,28 +398,39 @@ ${cu ? `- "Allowance coverage", "are our reserves enough?": dq_allowance. "Cover
               if (manager && manager.name !== ctx.user.name) reviewers.set(o.key, manager.name);
             }
           }
-          const review = (officer: string) => `Create a task for ${reviewers.get(officer)} to review ${officer.replace(/[.?!]/g, '')}’s ${word} lending`;
-          const singles = new Map<string, string>();
-          for (const o of out) singles.set(o.key, await oneLoan(ctx, o.key, a.band, o.d60));
+          // The task carries why it was raised.
+          const review = (o: { key: string; ratio60: number }) => `Create a task for ${reviewers.get(o.key)} to review ${o.key.replace(/[.?!]/g, '')}’s ${word} lending, ${p2(o.ratio60)} 60+ days late against ${p2(r.total.ratio60)}`;
           const ind = r.byChannel.find((c) => c.key === 'Indirect');
           const dir = r.byChannel.find((c) => c.key === 'Direct');
+          const names = oneBig.map((x) => x.o.key);
+          const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? '');
+          const kinds = new Set(oneBig.map((x) => loanKind(x.top.category)));
+          const kind = kinds.size === 1 ? [...kinds][0]! : 'loan';
+          const least = Math.min(...oneBig.map((x) => x.share));
+          const high = names.length > 1 ? `${listed} look high, but one ${kind} is ${least}% or more of each one’s late amount.` : `${listed} looks high, but one ${kind} is ${least}% of the late amount.`;
           const stand = out.length
-            ? `${out.length === 1 ? 'One officer stands' : `${['Two', 'Three', 'Four', 'Five'][out.length - 2] ?? out.length} officers stand`} out, at least half again that rate: ${out.map((o) => `**${o.key}** (${p2(o.ratio60)} of ${m(o.balance)}${singles.get(o.key) ? `; ${singles.get(o.key)}` : ''})`).join(', ')}.${[...singles.values()].some(Boolean) ? ' Check those large loans before reading this as a lending pattern.' : ''}`
-            : 'No officer with at least 5% of them runs half again that rate.';
-          const channels = ind && dir ? (ind.ratio60 <= dir.ratio60 ? ` Indirect (dealer) loans are no worse: ${p2(ind.ratio60)} against ${p2(dir.ratio60)} direct.` : ` Indirect (dealer) loans run worse: ${p2(ind.ratio60)} against ${p2(dir.ratio60)} direct.`) : '';
-          const next = `Select an officer to see their loans${reviewers.size ? ', or ask their branch manager to review' : ''}. Who made a loan isn’t why it went bad; this says where to look first.`;
-          const cols = (first: string) => [{ field: 'key', headerName: first, type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'late', headerName: '60+ amount', type: 'currency' as const }, { field: 'r60', headerName: '60+', type: 'text' as const }];
+            ? `${out.length === 1 ? 'One officer stands' : `${['Two', 'Three', 'Four', 'Five'][out.length - 2] ?? out.length} officers stand`} out at 1.5 times that rate or more: ${out.map((o) => `**${o.key}** (${p2(o.ratio60)} of ${m(o.balance)})`).join(', ')}.${oneBig.length ? ` ${high}` : ''} Who made a loan isn’t why it went bad.`
+            : oneBig.length
+              ? `**No officer stands out** once single large loans are set aside: ${high}`
+              : 'No officer with at least 5% of them runs at 1.5 times that rate or more.';
+          const channels = ind && dir ? ` Indirect (dealer) loans ${ind.ratio60 <= dir.ratio60 ? 'are no worse' : 'run worse'} (${p2(ind.ratio60)} against ${p2(dir.ratio60)} direct).` : '';
+          const cols = (first: string) => [{ field: 'key', headerName: first, type: 'text' as const }, { field: 'loans', headerName: 'Loans', type: 'count' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'late', headerName: '60+ amount', type: 'currency' as const }, { field: 'r60', headerName: '60+', type: 'text' as const }];
           const row = (x: { key: string; loans: number; balance: number; d60: number; ratio60: number }) => ({ key: x.key, loans: x.loans, balance: Math.round(x.balance), late: Math.round(x.d60), r60: p2(x.ratio60) });
+          // From an officer's row: a review where there is a pattern, else the one loan behind the rate.
+          const officerRow = (o: (typeof r.byOfficer)[number]) => {
+            if (!named(o)) return {};
+            const big = oneBig.find((x) => x.o.key === o.key);
+            const record = big ? loanRow(ctx, big.top).link : undefined;
+            const step = reviewers.has(o.key) ? { label: `Ask ${reviewers.get(o.key)} to review`, link: askLink(review(o)) } : record ? { label: `Open the ${m(big!.top.balance)} loan`, link: record } : undefined;
+            return { link: askLink(`Show the ${word} loans made by ${o.key.replace(/[.?!]/g, '')}`), ...(step ? { actions: [step] } : {}) };
+          };
           return {
-            text: `${name} loans are **${m(r.total.balance)}** (${r.total.loans.toLocaleString('en-US')} loans), **${p2(r.total.ratio60)}** 60+ days past due. ${stand}${channels} ${next}`,
+            text: `${name} loans are **${m(r.total.balance)}** (${r.total.loans.toLocaleString('en-US')} loans), **${p2(r.total.ratio60)}** 60+ days past due. ${stand}${channels} Select an officer to see their loans.`,
             blocks: [
-              withRowActions(
-                moduleTable(spec, `${name} loans by loan officer`, ctx.runId, 'dq.originator.officer', cols('Loan officer'), shown.map(row)),
-                shown.map((o) => (named(o) ? { link: askLink(`Show the ${word} loans made by ${o.key.replace(/[.?!]/g, '')}`), ...(reviewers.has(o.key) ? { actions: [{ label: `Ask ${reviewers.get(o.key)!.split(' ')[0]} to review`, link: askLink(review(o.key)) }] } : {}) } : {})),
-              ),
-              withRowActions(moduleTable(spec, `${name} loans by channel`, ctx.runId, 'dq.originator.channel', [...cols('Channel'), { field: 'loans', headerName: 'Loans', type: 'count' as const }], r.byChannel.map(row)), r.byChannel.map((c) => ({ link: askLink(`Show the ${word} ${c.key.toLowerCase()} loans`) }))),
+              withRowActions(moduleTable(spec, `${name} loans by loan officer`, ctx.runId, 'dq.originator.officer', cols('Loan officer'), shown.map(row)), shown.map(officerRow)),
+              withRowActions(moduleTable(spec, `${name} loans by channel`, ctx.runId, 'dq.originator.channel', cols('Channel'), r.byChannel.map(row)), r.byChannel.map((c) => ({ link: askLink(`Show the ${word} ${c.key.toLowerCase()} loans`) }))),
             ],
-            suggestions: [...(out[0] && reviewers.has(out[0].key) ? [review(out[0].key)] : []), 'Is our 60+ delinquency new loans or older ones?'],
+            suggestions: [...(out[0] && reviewers.has(out[0].key) ? [review(out[0])] : oneBig[0] ? [`Show the ${word} loans made by ${oneBig[0].o.key.replace(/[.?!]/g, '')}`] : []), 'Is our 60+ delinquency new loans or older ones?'],
           };
         },
       },

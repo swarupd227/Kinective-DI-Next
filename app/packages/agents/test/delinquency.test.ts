@@ -43,6 +43,20 @@ describe('delinquency questions', () => {
     }
   });
 
+  it('asks for a manager’s review only where it is more than one borrower', async () => {
+    const officer = (key: string, balance: number, d60: number) => ({ key, loans: 100, balance, d60, ratio60: (d60 / balance) * 100 });
+    // Both are far above the 2% average; Ann's late amount is spread, Bo's is nearly all one mortgage.
+    const dq = {
+      byOriginator: async () => ({ total: officer('all', 100e6, 2e6), byOfficer: [officer('Ann Lee', 10e6, 600e3), officer('Bo Chan', 10e6, 500e3)], byChannel: [] }),
+      loans: async (q: { officer: string }) => [{ loanId: 1, partyId: 9, name: 'A Member', category: 'Mortgage', balance: q.officer === 'Ann Lee' ? 50e3 : 450e3 }],
+    };
+    const people = { users: async (name: string) => (name.startsWith('Manager ') ? [{ name: 'Mia Ward', userClass: 'Manager', branch: 'East', status: 'Active' }] : [{ name, userClass: 'Lender', branch: 'East' }]) };
+    const m = delinquencyModule(dq as never, { people: people as never, memberLink: (id: number) => `/members/${id}` });
+    const out = (await m.tools.find((x) => x.name === 'dq_by_originator')!.run({ band: 'below_prime' } as never, { user: { id: 'u', name: 'Dana Lee' }, modules: ['delinquency', 'tasks', 'records-members'], runId: 'r', threadId: 't' })) as { text: string; blocks: TableBlock[] };
+    expect(out.blocks[0]!.data.rowActions!.map((a) => a.actions?.[0]?.label)).toEqual(['Ask Mia Ward to review', 'Open the $450K loan']);
+    expect(out.text).toContain('Bo Chan looks high, but one mortgage is 90% of the late amount.');
+  });
+
   it('leaves the ratio and its lineage to Analytics', () => {
     expect(spec.request.test('Where does delinquency come from?')).toBe(false);
     expect(spec.request.test('Show delinquency 60+ by branch')).toBe(false);
