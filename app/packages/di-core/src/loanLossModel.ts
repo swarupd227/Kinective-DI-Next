@@ -99,6 +99,8 @@ export interface LossPool {
   lossGivenFromAll: boolean;
   twelveMonth: number;
   lifetime: number;
+  /** Lifetime loss again under each what-if set of remaining lives, when asked for. */
+  scenarios?: Record<string, number>;
 }
 
 const shiftMonthEnd = (iso: string, k: number) => {
@@ -114,8 +116,19 @@ export function lifetimeLoss(chance: number, lossGiven: number, lifeYears: numbe
   return loss;
 }
 
+/** Lifetime loss as it is, with remaining lives lengthened halfway and all the way to the latest year's paydown pace. */
+export interface PayoffWhatIf {
+  asOf: string;
+  lifetime: number;
+  half: number;
+  full: number;
+  types: { category: string; balance: number; lifetime: number; half: number; full: number; lifeAssumed: number; lifeHalf: number; lifeFull: number }[];
+}
+
 export class LoanLossModelService {
   constructor(private readonly pool: Pool) {}
+
+  private whatIfCache: { key: string; value: PayoffWhatIf } | null = null;
 
   async months() {
     return (await rows<{ m: unknown }>(this.pool, 'SELECT DISTINCT month_end AS m FROM hist_loan_account_month ORDER BY 1')).map((r) => day(r.m));
@@ -346,8 +359,42 @@ export class LoanLossModelService {
     };
   }
 
+  /**
+   * What slower payoff could add to the lifetime estimate. Where a loan type pays down more slowly than its
+   * assumed remaining life implies, its life is lengthened two ways: halfway to what the latest year's paydown
+   * implies, and all the way, never beyond double what is assumed (a year's pace is not a forecast of decades).
+   * Types that pay down faster keep the assumed life. Nothing here is booked or changes another figure.
+   */
+  async payoffWhatIf(): Promise<PayoffWhatIf | null> {
+    const speed = await this.payoffSpeed();
+    if (!speed) return null;
+    const cur = await this.current();
+    // Scoring every loan again takes a while: the same model on the same month-end gives the same answer.
+    const key = cur ? `${cur.model.modelId}:${speed.latest.to}` : null;
+    if (key && this.whatIfCache?.key === key) return this.whatIfCache.value;
+    const half: Record<string, number> = {};
+    const full: Record<string, number> = {};
+    for (const t of speed.types) {
+      const implied = t.paidDown > 0 ? 1 / t.paidDown : Infinity;
+      full[t.category] = Math.max(t.life, Math.min(implied, 2 * t.life));
+      half[t.category] = (t.life + full[t.category]!) / 2;
+    }
+    const a = await this.assess(undefined, { half, full });
+    if (!a) return null;
+    const lives = (c: string) => ({ lifeAssumed: LIFE_YEARS[c] ?? 2.5, lifeHalf: half[c] ?? LIFE_YEARS[c] ?? 2.5, lifeFull: full[c] ?? LIFE_YEARS[c] ?? 2.5 });
+    const value: PayoffWhatIf = {
+      asOf: a.asOf,
+      lifetime: a.lifetime,
+      half: a.scenarios.half!,
+      full: a.scenarios.full!,
+      types: a.pools.map((p) => ({ category: p.category, balance: p.balance, lifetime: p.lifetime, half: p.scenarios!.half!, full: p.scenarios!.full!, ...lives(p.category) })),
+    };
+    if (key) this.whatIfCache = { key, value };
+    return value;
+  }
+
   /** Every open loan at the latest month-end scored, added up by loan type in dollars. */
-  async assess(modelId?: number) {
+  async assess(modelId?: number, what: Record<string, Record<string, number>> = {}) {
     const cur = modelId ? null : await this.current();
     const id = modelId ?? cur?.model.modelId;
     if (!id) return null;
@@ -373,12 +420,17 @@ export class LoanLossModelService {
       e.weighted += p * bal;
       e.twelveMonth += p * bal * loss;
       e.lifetime += bal * lifetimeLoss(p, loss, life);
+      for (const [name, lives] of Object.entries(what)) {
+        e.scenarios ??= {};
+        e.scenarios[name] = (e.scenarios[name] ?? 0) + bal * lifetimeLoss(p, loss, lives[l.loan_category] ?? life);
+      }
       pools.set(l.loan_category, e);
     }
-    const list = [...pools.values()].map((e) => ({ category: e.category, loans: e.loans, balance: e.balance, chance: e.balance ? e.weighted / e.balance : 0, lossGiven: e.lossGiven, lossGivenFromAll: e.lossGivenFromAll, twelveMonth: e.twelveMonth, lifetime: e.lifetime })).sort((a, b) => b.lifetime - a.lifetime);
+    const list = [...pools.values()].map((e) => ({ category: e.category, loans: e.loans, balance: e.balance, chance: e.balance ? e.weighted / e.balance : 0, lossGiven: e.lossGiven, lossGivenFromAll: e.lossGivenFromAll, twelveMonth: e.twelveMonth, lifetime: e.lifetime, scenarios: e.scenarios })).sort((a, b) => b.lifetime - a.lifetime);
     const sum = (f: (p: LossPool) => number) => list.reduce((s, p) => s + f(p), 0);
     const balance = sum((p) => p.balance);
-    return { asOf, model: cur?.model ?? (await this.models()).find((m) => m.modelId === id)!, approved: cur ? cur.approved : true, pools: list, balance, loans: sum((p) => p.loans), twelveMonth: sum((p) => p.twelveMonth), lifetime: sum((p) => p.lifetime), chance: balance ? sum((p) => p.chance * p.balance) / balance : 0 };
+    const scenarios = Object.fromEntries(Object.keys(what).map((k) => [k, sum((p) => p.scenarios?.[k] ?? 0)]));
+    return { asOf, scenarios, model: cur?.model ?? (await this.models()).find((m) => m.modelId === id)!, approved: cur ? cur.approved : true, pools: list, balance, loans: sum((p) => p.loans), twelveMonth: sum((p) => p.twelveMonth), lifetime: sum((p) => p.lifetime), chance: balance ? sum((p) => p.chance * p.balance) / balance : 0 };
   }
 
   /** On first start: train a candidate, unless there is a version already. It waits for someone else to approve it. */

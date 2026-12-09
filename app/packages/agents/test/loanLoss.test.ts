@@ -113,6 +113,16 @@ describe.skipIf(!hasHistory)('the loan-loss model on the warehouse', () => {
     expect(String(mortgage.now)).toMatch(/^\d+%$/);
     expect((await svc.assess())!.lifetime).toBeCloseTo(before, 4);
     expect((await run('ll_payoff', { ...ctx, modules: ['predictive'] })).blocks).toBeUndefined();
+    // Holding the slower loans longer adds loss, halfway less than all the way, and the model's own figure stays put.
+    const w = (await svc.payoffWhatIf())!;
+    expect(w.lifetime).toBeCloseTo(before, 4);
+    expect(w.half).toBeGreaterThan(w.lifetime);
+    expect(w.full).toBeGreaterThan(w.half);
+    expect(w.types.every((t) => t.lifeFull >= t.lifeAssumed && t.lifeFull <= 2 * t.lifeAssumed + 1e-9)).toBe(true);
+    expect(v.text).toMatch(/could be \*\*\$\d+\.\d\dM to \$\d+\.\d\dM higher\*\*/);
+    const added = v.blocks![1]!.data.rows!;
+    expect(added.at(-1)!.type).toBe('All loans');
+    expect(Number(added.at(-1)!.full)).toBeCloseTo(w.full - w.lifetime, 0);
   });
 
   it('needs Predictive Analytics in your access', async () => {

@@ -116,7 +116,7 @@ export function loanLossModule(svc: LoanLossModelService, dq: DelinquencyService
       },
       {
         name: 'll_payoff',
-        description: 'How much of each loan type’s balance was paid down over the latest year and the first year held, beside what DI’s assumed remaining life implies for a year. A calculation, not a model; it changes no figure. Finance and executive only.',
+        description: 'How much of each loan type’s balance was paid down over the latest year and the first year held, beside what DI’s assumed remaining life implies for a year. A calculation, not a model; it changes no figure. Where loans pay down more slowly, also sizes what longer remaining lives could add to the loan-loss model’s lifetime estimate. Finance and executive only.',
         input: z.object({}).strict(),
         run: async (_: unknown, ctx) => {
           need(ctx);
@@ -140,12 +140,38 @@ export function loanLossModule(svc: LoanLossModelService, dq: DelinquencyService
             return `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)} pts`;
           };
           const overlap = s.first && s.first.to > s.latest.from ? ` The two periods in the table overlap because loan records start in ${modelMonthLabel(s.first.from)}.` : '';
+          // What holding those loans longer could add to the loan-loss model's lifetime figure, when there is a model to size it with.
+          const w = slow.length ? await svc.payoffWhatIf().catch(() => null) : null;
+          const addHalf = w ? w.half - w.lifetime : 0;
+          const addFull = w ? w.full - w.lifetime : 0;
+          const sized = Boolean(w) && addFull > 0;
+          const stay = sized
+            ? ` Loans that stay longer have more time to go bad: if the slower types hold their loans longer, the loan-loss model’s lifetime loss estimate of ${m(w!.lifetime)} could be **${m(addHalf)} to ${m(addFull)} higher**.`
+            : slow.length
+              ? ' Loans that stay longer have more time to go bad, so our lifetime loss estimates may be too low for those types.'
+              : '';
+          const whatIf = sized ? ' The range is a what-if for the loan-loss model alone: it lengthens each slower type’s remaining life halfway to, and all the way to, its latest year’s pace, never beyond double what DI assumes.' : '';
           return {
-            text: `${head} The biggest gap in dollars is ${inWords(furthest.category)}: of the balances held in ${from}, ${pct(furthest.paidDown)} had been repaid by ${to}, while a ${furthest.life}-year remaining life means about ${pct(furthest.assumed)} a year.${slow.length ? ' Loans that stay longer have more time to go bad, so our lifetime loss estimates may be too low for those types.' : ''}
+            text: `${head} The biggest gap in dollars is ${inWords(furthest.category)}: of the balances held in ${from}, ${pct(furthest.paidDown)} had been repaid by ${to}, while a ${furthest.life}-year remaining life means about ${pct(furthest.assumed)} a year.${stay}
 
-No allowance figure has changed. Treat this as a check, not a correction: it is two years of history, following the loans held at the start of each year and leaving out charge-offs${revolving.length ? `; ${list(revolving.map((t) => inWords(t.category))).toLowerCase().replace('heloc', 'HELOC')} balances are net of new borrowing` : ''}.${overlap}`,
+No allowance figure has changed.${whatIf} Treat this as a check, not a correction: it is two years of history, following the loans held at the start of each year and leaving out charge-offs${revolving.length ? `; ${list(revolving.map((t) => inWords(t.category))).toLowerCase().replace('heloc', 'HELOC')} balances are net of new borrowing` : ''}.${overlap}`,
             blocks: [
               moduleTable({ ...spec, sources: [{ kind: 'table', label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }] }, 'Share of balance paid down in a year', ctx.runId, 'll.payoff', [text('type', 'Loan type'), { field: 'balance', headerName: `Balance, ${from}`, type: 'currency' }, ...(s.first ? [text('earlier', `${modelMonthLabel(s.first.from)}–${modelMonthLabel(s.first.to)}`)] : []), text('now', `${from}–${to}`), text('assumed', 'DI assumes'), text('gap', 'Gap')], s.types.map((t) => ({ type: typeName(t.category), balance: t.balance, earlier: t.earlier === null ? '—' : pct(t.earlier), now: pct(t.paidDown), assumed: `${pct(t.assumed)} (${t.life} yrs)`, gap: gap(t) }))),
+              ...(sized
+                ? [
+                    moduleTable(
+                      { ...spec, sources: [{ kind: 'table', label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }] },
+                      'What slower payoff could add to lifetime losses',
+                      ctx.runId,
+                      'll.payoff_whatif',
+                      [text('type', 'Loan type'), text('life', 'Remaining life, now → at latest pace'), { field: 'half', headerName: 'Adds, halfway', type: 'currency' }, { field: 'full', headerName: 'Adds, at latest pace', type: 'currency' }],
+                      [
+                        ...w!.types.filter((t) => t.full > t.lifetime).sort((a, b) => b.full - b.lifetime - (a.full - a.lifetime)).map((t) => ({ type: typeName(t.category), life: `${Number(t.lifeAssumed.toFixed(1))} → ${Number(t.lifeFull.toFixed(1))} yrs`, half: t.half - t.lifetime, full: t.full - t.lifetime })),
+                        { type: 'All loans', life: '—', half: addHalf, full: addFull },
+                      ],
+                    ),
+                  ]
+                : []),
             ],
             sources: [{ kind: 'table' as const, label: 'Loan month-ends', ref: 'table:hist_loan_account_month' }],
             suggestions: ['What does the loan-loss model say about our allowance?', 'Is our allowance enough?'],
