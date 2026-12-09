@@ -21,6 +21,8 @@ describe('profitability questions', () => {
   });
 
   it('take a row’s question to the next level', () => {
+    expect(spec.request.test('Which branches contribute the most?')).toBe(true);
+    expect(spec.request.test('Which branches contribute the most to loan growth?')).toBe(false);
     for (const q of ['Show what drives Certificates profit', 'Show what drives Auto profit at Eastgate', 'Show what drives profit at Eastgate']) {
       expect(spec.request.test(q), q).toBe(true);
       expect(spec.exact!.test(q), q).toBe(true);
@@ -166,7 +168,7 @@ for (const [schema, type, code] of [['dinext_t_test_cu', 'credit_union', 'AS0048
         }
         const branch = a.byBranch[0]!.name;
         const there = await ask(`Show what drives profit at ${branch}`);
-        expect(there.text).toContain(`${branch} contributes`);
+        expect(there.text).toContain(`${branch}’s products contribute`);
         for (const block of there.blocks) expect(validateBlock(block)).toMatchObject({ ok: true });
         const al = await svc.allowance();
         const [[filed]] = (await pool.query('SELECT amount FROM cr_value WHERE code = ? ORDER BY quarter_end DESC LIMIT 1', [code])) as unknown as [[{ amount: number }]];

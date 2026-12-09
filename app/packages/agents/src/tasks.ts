@@ -60,7 +60,7 @@ export function tasksModule(tasks: TaskService, people: OperationsService, today
       if (log) return { tool: 'time_log', args: { hours: Number(log[1]), project: log[2]!.trim(), ...(/\byesterday\b/i.test(t) ? { date: plusDays(today(), -1) } : {}) } };
       if (/\b(my hours|hours (this|last) month|my time)\b/i.test(t)) return { tool: 'time_summary', args: {} };
       const create = /\b(?:create|add) a (?:task|to-?do) (?:for ([A-Z][a-z]+(?: [A-Z][a-z]+)?) )?to (.+)$/i.exec(t);
-      if (create) return { tool: 'tsk_create', args: { title: create[2]!.replace(/\b(today|tomorrow)$/i, '').trim(), ...(create[1] && !/^me$/i.test(create[1]) ? { owner: create[1] } : {}), ...(due(t) ? { due: due(t) } : {}) } };
+      if (create) return { tool: 'tsk_create', args: { title: create[2]!.replace(/\b(today|tomorrow)$/i, '').trim().replace(/^[a-z]/, (c) => c.toUpperCase()), ...(create[1] && !/^me$/i.test(create[1]) ? { owner: create[1] } : {}), ...(due(t) ? { due: due(t) } : {}) } };
       const done = /\bmark (?:the |my )?(.+?) (?:task|to-?do) (?:as )?done(?:[:;—]\s*(.+))?$/i.exec(t);
       if (done) return { tool: 'tsk_complete', args: { task: done[1]!, ...(done[2] ? { note: done[2] } : {}) } };
       return { tool: 'tsk_list', args: {} };

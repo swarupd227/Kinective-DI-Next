@@ -210,6 +210,7 @@ export class ProfitabilityService {
     return {
       ...line,
       ...rates(line),
+      asOf,
       groupedBy: side === 'loan' ? ('credit band' as const) : termed ? ('maturity' as const) : null,
       groups: side === 'loan' || termed ? grouped(groupOf).sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name)) : [],
       byBranch: grouped((r) => r.branch).sort((a, b) => b.contribution - a.contribution),
