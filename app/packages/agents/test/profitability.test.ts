@@ -2,6 +2,7 @@
 // Profitability by FTP and the allowance by segment: products add up, certificates cost more than their
 // funding is worth, and the allowance reconciles to the filed Call Report.
 import { describe, expect, it } from 'vitest';
+import { validateBlock, type Block, type TableBlock } from '@dinext/block-schemas';
 import { FeeIncomeService, IrrService, NiiService, ProfitabilityService } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable } from '@dinext/tenant-db';
 import { irrModule, lineageModule, profitabilityModule } from '../src/index.ts';
@@ -17,6 +18,13 @@ describe('profitability questions', () => {
     expect(spec.request.test('Which products make the most money?')).toBe(true);
     // A credit union's NII questions stay with Analytics Q&A.
     expect(spec.request.test('How much did our net interest income grow?')).toBe(false);
+  });
+
+  it('take a row’s question to the next level', () => {
+    for (const q of ['Show what drives Certificates profit', 'Show what drives Auto profit at Eastgate', 'Show what drives profit at Eastgate']) {
+      expect(spec.request.test(q), q).toBe(true);
+      expect(spec.exact!.test(q), q).toBe(true);
+    }
   });
 
   it('send a bank’s NII-in-dollars questions to profit_nii, and rate shocks to Interest Rate Risk', () => {
@@ -140,6 +148,26 @@ for (const [schema, type, code] of [['dinext_t_test_cu', 'credit_union', 'AS0048
         expect(a.total).toBeCloseTo(a.byBranch.reduce((s, l) => s + l.contribution, 0), 0);
         expect(a.byProduct.find((l) => /^Certificates/.test(l.name))!.contribution).toBeLessThan(0);
         expect(a.byProduct.find((l) => l.name === 'Checking')!.marginPct).toBeGreaterThan(2);
+        // Every product row opens: its parts tie back to the row, and the answer's tables are valid.
+        const spec = profitabilityModule(svc);
+        const ctx = { user: { id: 'u', name: 'Dana Lee' }, modules: ['profitability', 'irr', 'tasks', 'records-members'], runId: 'r', threadId: 't' };
+        type Out = { text: string; blocks: Block[] };
+        const ask = async (question: string) => (await spec.tools.find((x) => x.name === 'profit_products')!.run({} as never, { ...ctx, question })) as Out;
+        const list = await ask('Which products are most profitable?');
+        expect((list.blocks[0] as TableBlock).data.rowActions!.every((x) => x.link)).toBe(true);
+        for (const line of a.byProduct) {
+          const one = (await svc.product(line.name))!;
+          expect(one.contribution, line.name).toBeCloseTo(line.contribution, 0);
+          expect(one.byBranch.reduce((t, b) => t + b.contribution, 0), line.name).toBeCloseTo(line.contribution, 0);
+          // Rate against break-even, on the balance, is the year's contribution.
+          expect(((one.side === 'loan' ? one.ratePct - one.breakEvenPct : one.breakEvenPct - one.ratePct) / 100) * one.balance, line.name).toBeCloseTo(line.contribution, 0);
+          const drill = await ask(`Show what drives ${line.name} profit`);
+          for (const block of drill.blocks) expect(validateBlock(block), line.name).toMatchObject({ ok: true });
+        }
+        const branch = a.byBranch[0]!.name;
+        const there = await ask(`Show what drives profit at ${branch}`);
+        expect(there.text).toContain(`${branch} contributes`);
+        for (const block of there.blocks) expect(validateBlock(block)).toMatchObject({ ok: true });
         const al = await svc.allowance();
         const [[filed]] = (await pool.query('SELECT amount FROM cr_value WHERE code = ? ORDER BY quarter_end DESC LIMIT 1', [code])) as unknown as [[{ amount: number }]];
         expect(al.allowance).toBeCloseTo(Number(filed.amount), 0);

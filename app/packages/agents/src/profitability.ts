@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import type { Block, TableBlock } from '@dinext/block-schemas';
 import { CoreError, type FeeIncomeService, type NiiService, type ProfitabilityService } from '@dinext/di-core';
-import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { aboutPeople, askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import type { ReportAnalyses } from './report.ts';
 
 type Cols = TableBlock['data']['columns'];
@@ -49,6 +49,16 @@ const qLabel = (end: string) => `Q${Math.ceil(Number(end.slice(5, 7)) / 3)} ${en
 const period = (months: number, year: string) => (months === 12 ? `the full year ${year}` : months === 9 ? `the first nine months of ${year}` : months === 6 ? `the first half of ${year}` : `the first quarter of ${year}`);
 
 export const PROFIT_SECTIONS = ['profit.products', 'profit.branches', 'profit.allowance'] as const;
+
+/** The next level under a product or branch row, as the row asks for it. */
+export const PROFIT_DRILL = /^show what drives (?:(.+?) profit(?: at (.+?))?|profit at (.+?))[.?]?$/i;
+const LOAN_LABEL: Record<string, string> = { Mortgage: 'Mortgages', HELOC: 'HELOCs', 'Credit Card': 'Credit cards', Business: 'Business loans', Auto: 'Auto loans', Personal: 'Personal loans', Consumer: 'Consumer loans' };
+const productLabel = (name: string, side: 'loan' | 'deposit') => (side === 'loan' ? (LOAN_LABEL[name] ?? `${name} loans`) : name === 'IRA' ? 'IRAs' : name);
+const onDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const productAsk = (name: string, branch?: string) => askLink(`Show what drives ${name} profit${branch ? ` at ${branch}` : ''}`);
+const branchAsk = (branch: string) => askLink(`Show what drives profit at ${branch}`);
+const answerCols: Cols = [text('name', 'Product'), money('balance', 'Balance'), text('spread', 'Spread'), text('less', 'Losses and costs'), text('year', 'A year'), text('margin', 'On balance')];
+const answerRows = (lines: Awaited<ReturnType<ProfitabilityService['analysis']>>['byProduct']) => lines.map((l) => ({ name: productLabel(l.name, l.side), balance: Math.round(l.balance), spread: m(l.interest + l.ftp), less: m(l.credit + l.servicing + l.fees), year: m(l.contribution), margin: p2(l.marginPct) }));
 
 function productRows(lines: Awaited<ReturnType<ProfitabilityService['analysis']>>['byProduct']) {
   return lines.map((l) => ({ name: l.name, side: l.side === 'loan' ? 'Loans' : 'Deposits', balance: Math.round(l.balance), spread: m(l.interest + l.ftp), credit: l.credit ? m(l.credit) : '—', costs: m(l.servicing + l.fees), contribution: m(l.contribution), margin: p2(l.marginPct) }));
@@ -96,12 +106,74 @@ export function profitabilityModule(svc: ProfitabilityService, nii?: NiiService 
   const need = (ctx: ModuleContext) => {
     if (!allowed(ctx.modules)) throw new CoreError('NO_ACCESS', NO_ACCESS);
   };
+  /** A product: why it earns or loses, where, and which accounts to look at. */
+  const productDrill = async (ctx: ModuleContext, name: string, branch?: string) => {
+    const mine = ctx.purviewBranches;
+    if (branch && mine?.length && !mine.some((b) => b.toLowerCase() === branch.toLowerCase())) return { text: `${branch} isn’t one of your branches.` };
+    const p = await svc.product(name, branch ? [branch] : mine);
+    if (!p) return { text: `There are no open ${name} accounts${branch ? ` at ${branch}` : ''} in your view.` };
+    const at = branch ? ` at ${p.byBranch[0]!.name}` : '';
+    const label = productLabel(p.name, p.side);
+    const loan = p.side === 'loan';
+    const year = p.contribution < 0 ? `a loss of ${mm(-p.contribution)}` : mm(p.contribution);
+    const why = loan
+      ? `On average they earn **${p2(p.ratePct)}** and need ${p2(p.breakEvenPct)} to cover funding, expected losses and servicing.`
+      : `On average the accounts pay **${p2(p.ratePct)}**; the funding is worth ${p2(p.breakEvenPct)} after servicing.`;
+    const lossReason = !loan ? 'they pay more than their funding is worth' : p.losing.credit > p.losing.service ? 'mostly weak credit, where expected losses exceed the spread' : 'mostly small balances, where servicing costs more than they earn';
+    const losing = p.losing.count ? ` **${p.losing.count.toLocaleString('en-US')} of ${p.accounts.toLocaleString('en-US')} lose money**, ${mm(p.losing.amount)} a year between them: ${lossReason}.` : '';
+    const soon = p.groups.find((g) => g.name === 'Within 3 months');
+    const weak = loan ? p.groups.filter((g) => g.contribution < 0).sort((x, y) => x.contribution - y.contribution)[0] : undefined;
+    const lever = soon
+      ? ` **${mm(soon.balance)} matures within 3 months**: renewed 25 bp lower, that is worth ${mm(soon.balance * 0.0025)} a year if it stays.`
+      : weak
+        ? ` ${weak.name} loses ${mm(-weak.contribution)}: it earns ${p2(weak.ratePct)} and needs ${p2(weak.breakEvenPct)}.`
+        : ` Pricing new ones 25 bp higher would add up to ${mm(p.balance * 0.0025)} a year once the book has turned over, if volume holds.`;
+
+    const blocks: Block[] = [];
+    if (p.groups.length) {
+      blocks.push(moduleTable(spec, `${label}${at} by ${p.groupedBy === 'maturity' ? 'when they mature' : p.groupedBy}`, ctx.runId, 'profit.product.groups', [text('name', p.groupedBy === 'maturity' ? 'Matures' : 'Credit band'), money('balance', 'Balance'), text('rate', loan ? 'Earns' : 'Pays'), text('need', 'Break-even'), text('year', 'A year')], p.groups.map((g) => ({ name: g.name, balance: Math.round(g.balance), rate: p2(g.ratePct), need: p2(g.breakEvenPct), year: mm(g.contribution) }))));
+    }
+    if (!branch && p.byBranch.length > 1) {
+      blocks.push(withRowActions(moduleTable(spec, `${label} by branch`, ctx.runId, 'profit.product.branches', [text('name', 'Branch'), money('balance', 'Balance'), text('year', 'A year'), text('margin', 'On balance')], p.byBranch.map((b) => ({ name: b.name, balance: Math.round(b.balance), year: mm(b.contribution), margin: p2(b.marginPct) }))), p.byBranch.map((b) => ({ link: productAsk(p.name, b.name) }))));
+    }
+    if (p.worst.length) {
+      const third = loan ? text('third', 'Score') : text('third', 'Matures');
+      blocks.push(aboutPeople(moduleTable(spec, `${label}${at} losing the most`, ctx.runId, 'profit.product.accounts', [text('name', ctx.modules.includes('records-members') ? 'Member' : 'Account holder'), money('balance', 'Balance'), text('rate', 'Rate'), third, text('year', 'A year')], p.worst.map((w) => ({ name: w.name, balance: Math.round(w.balance), rate: p2(w.ratePct), third: loan ? (w.score === null ? '—' : String(w.score)) : (w.matures ? onDay(w.matures) : '—'), year: mm(w.year) }))), p.worst.map((w) => w.partyId)));
+    }
+    // What can be done about it: take the pricing to ALCO, or see what a lower deposit rate would do.
+    const actions = [
+      ...(ctx.modules.includes('tasks') ? [{ label: 'Add pricing to the ALCO agenda', ask: `Create a task to review pricing for ${label.toLowerCase()}${at} at the next ALCO: ${mm(p.contribution)} a year, ${loan ? 'earning' : 'paying'} ${p2(p.ratePct)} against a ${p2(p.breakEvenPct)} break-even` }] : []),
+      ...(!loan && ctx.modules.includes('irr') ? [{ label: 'Try 25 bp lower', ask: `What if ${p.name.toLowerCase()} were priced 25 bp lower?` }] : []),
+    ];
+    if (blocks[0]) blocks[0] = withTableActions(blocks[0], actions);
+    return {
+      text: `**${label}${at}: ${year} a year** before overhead, on ${mm(p.balance)} (${p.accounts.toLocaleString('en-US')} ${loan ? 'loans' : 'accounts'}). ${why}${losing}${lever}`,
+      blocks,
+      suggestions: [...(actions[1] ? [actions[1].ask] : []), 'Which products are most profitable?'],
+    };
+  };
+  /** A branch: which of its products make the money and which lose it. */
+  const branchDrill = async (ctx: ModuleContext, branch: string) => {
+    const mine = ctx.purviewBranches;
+    if (mine?.length && !mine.some((b) => b.toLowerCase() === branch.toLowerCase())) return { text: `${branch} isn’t one of your branches.` };
+    const a = await svc.analysis([branch]);
+    if (!a.byProduct.length) return { text: `There are no open accounts at ${branch} in your view.` };
+    const name = a.byBranch[0]!.name;
+    const best = a.byProduct[0]!;
+    const losers = a.byProduct.filter((l) => l.contribution < 0);
+    return {
+      text: `**${name} contributes ${mm(a.total)} a year** before overhead. The most comes from ${productLabel(best.name, best.side).toLowerCase()}, ${mm(best.contribution)}.${losers.length ? ` Losing money: ${losers.map((l) => `${productLabel(l.name, l.side).toLowerCase()}, ${mm(-l.contribution)}`).join('; ')}.` : ' No product loses money here.'} Select a product to see why.`,
+      blocks: [withRowActions(moduleTable(spec, `${name} contribution by product`, ctx.runId, 'profit.branch.products', answerCols, answerRows(a.byProduct)), a.byProduct.map((l) => ({ link: productAsk(l.name, name) })))],
+      suggestions: ['Which branches contribute the most?', 'Which products are most profitable?'],
+    };
+  };
   const spec: ModuleSpec = {
     id: 'profitability',
     prefix: 'profit',
     agent: 'Profitability',
-    request: new RegExp(`${fees ? `${FEE_REQUEST.source}|` : ''}${nii ? `${NII_REQUEST.source}|` : ''}${/\bprofitab|\bcontribution\b|\bmost profitable\b|\bmake (the most )?money\b|\blose money\b|\bftp\b|funds transfer pricing|\ballowance by (segment|pool|loan type|product)\b|\bcecl pools?\b|\breserves? by (segment|pool|loan type|product)\b|\bwhere is the allowance\b/.source}`, 'i'),
+    request: new RegExp(`${PROFIT_DRILL.source}|${fees ? `${FEE_REQUEST.source}|` : ''}${nii ? `${NII_REQUEST.source}|` : ''}${/\bprofitab|\bcontribution\b|\bmost profitable\b|\bmake (the most )?money\b|\blose money\b|\bftp\b|funds transfer pricing|\ballowance by (segment|pool|loan type|product)\b|\bcecl pools?\b|\breserves? by (segment|pool|loan type|product)\b|\bwhere is the allowance\b/.source}`, 'i'),
     noAccess: NO_ACCESS,
+    exact: PROFIT_DRILL,
     sources: [{ kind: 'table', label: 'Loans and deposits, with DI’s FTP assumptions', ref: 'table:cdm_loan' }],
     prompt: ({ tenant, user, title }) => `You are the Profitability agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) asks which products and branches make money and where the allowance sits. Contribution is by funds transfer pricing, before overhead, on today's balances; the FTP curve, loss rates and costs are DI's standard assumptions until the institution's own replace them. The allowance by segment reconciles to the latest filed Call Report.
 
@@ -114,6 +186,7 @@ export function profitabilityModule(svc: ProfitabilityService, nii?: NiiService 
 - You are read-only.`,
     plan: (text) => {
       const t = text.toLowerCase();
+      if (PROFIT_DRILL.test(text.trim())) return { tool: 'profit_products', args: {} };
       if (fees && FEE_REQUEST.test(text) && !/\b(profitab|contribution|ftp|allowance)/.test(t)) return { tool: 'profit_fees', args: { question: feeQuestion(text) } };
       if (nii && NII_REQUEST.test(text) && !/\b(profitab|contribution|ftp|allowance)/.test(t)) return { tool: 'profit_nii', args: { question: niiQuestion(text) } };
       if (/allowance|reserve|cecl/.test(t)) return { tool: 'profit_allowance', args: {} };
@@ -130,6 +203,9 @@ export function profitabilityModule(svc: ProfitabilityService, nii?: NiiService 
         input: z.object({}).strict(),
         run: async (_: unknown, ctx) => {
           need(ctx);
+          // A row's own question, whichever tool the model picked for it.
+          const asked = PROFIT_DRILL.exec((ctx.question ?? '').trim());
+          if (asked) return asked[3] ? branchDrill(ctx, asked[3]) : productDrill(ctx, asked[1]!, asked[2]);
           const a = await svc.analysis(ctx.purviewBranches);
           const loans = a.byProduct.filter((l) => l.side === 'loan');
           const deps = a.byProduct.filter((l) => l.side === 'deposit');
@@ -137,8 +213,8 @@ export function profitabilityModule(svc: ProfitabilityService, nii?: NiiService 
           const losers = a.byProduct.filter((l) => l.contribution < 0);
           const bestMargin = [...loans].sort((x, y) => y.marginPct - x.marginPct)[0];
           return {
-            text: `Products contribute **${m(a.total)} a year** before overhead: ${m(loans.reduce((s, l) => s + l.contribution, 0))} from loans and ${m(deps.reduce((s, l) => s + l.contribution, 0))} from deposits. **${best.name}** contributes the most, ${m(best.contribution)}.${bestMargin ? ` Among loans, ${bestMargin.name.toLowerCase()} earns the most on its balance, ${p2(bestMargin.marginPct)}.` : ''}${losers.length ? ` ${losers.map((l) => `${l.name} loses ${m(-l.contribution)}${l.side === 'deposit' ? ': it pays more than its funding is worth' : ' after its credit and servicing costs'}`).join('; ')}.` : ''} This uses DI’s standard FTP curve, loss rates and costs; your own allocations would replace them.`,
-            blocks: [moduleTable(spec, 'Contribution by product', ctx.runId, 'profit.products', productCols, productRows(a.byProduct))],
+            text: `Products contribute **${m(a.total)} a year** before overhead: ${m(loans.reduce((s, l) => s + l.contribution, 0))} from loans and ${m(deps.reduce((s, l) => s + l.contribution, 0))} from deposits. **${best.name}** contributes the most, ${m(best.contribution)}.${bestMargin ? ` Among loans, ${bestMargin.name.toLowerCase()} earns the most on its balance, ${p2(bestMargin.marginPct)}.` : ''}${losers.length ? ` ${losers.map((l) => { const many = l.name.startsWith('Certificates'); return `${l.name} ${many ? 'lose' : 'loses'} ${m(-l.contribution)}${l.side === 'deposit' ? (many ? ': they pay more than their funding is worth' : ': it pays more than its funding is worth') : ' after its credit and servicing costs'}`; }).join('; ')}.` : ''} Select a product to see why, where and which accounts. This uses DI’s standard FTP curve, loss rates and costs; your own allocations would replace them.`,
+            blocks: [withRowActions(moduleTable(spec, 'Contribution by product', ctx.runId, 'profit.products', answerCols, answerRows(a.byProduct)), a.byProduct.map((l) => ({ link: productAsk(l.name) })))],
             // A deposit product losing money leads to what a lower renewal rate would do (D5), for whoever can see rate risk.
             suggestions: [...(losers.some((l) => l.side === 'deposit' && /certificate/i.test(l.name)) && ctx.modules.includes('irr') ? ['What if certificate renewals were priced 25 bp lower?'] : []), 'Which branches contribute the most?', 'Where is the allowance?', 'How is profitability calculated?'],
           };
@@ -150,12 +226,14 @@ export function profitabilityModule(svc: ProfitabilityService, nii?: NiiService 
         input: z.object({}).strict(),
         run: async (_: unknown, ctx) => {
           need(ctx);
+          const asked = PROFIT_DRILL.exec((ctx.question ?? '').trim());
+          if (asked) return asked[3] ? branchDrill(ctx, asked[3]) : productDrill(ctx, asked[1]!, asked[2]);
           const a = await svc.analysis(ctx.purviewBranches);
           const top = a.byBranch[0]!;
           const last = a.byBranch.at(-1)!;
           return {
             text: `**${top.name}** contributes the most, **${m(top.contribution)}** a year before overhead (${p2(top.marginPct)} on the ${m(top.balance)} of loans and deposits it manages).${a.byBranch.length > 1 ? ` ${last.name} contributes the least, ${m(last.contribution)} (${p2(last.marginPct)}).` : ''}`,
-            blocks: [moduleTable(spec, 'Contribution by branch', ctx.runId, 'profit.branches', [text('name', 'Branch'), money('balance', 'Loans and deposits'), text('contribution', 'Contribution'), text('margin', 'On balance')], a.byBranch.map((b) => ({ name: b.name, balance: Math.round(b.balance), contribution: m(b.contribution), margin: p2(b.marginPct) })))],
+            blocks: [withRowActions(moduleTable(spec, 'Contribution by branch', ctx.runId, 'profit.branches', [text('name', 'Branch'), money('balance', 'Loans and deposits'), text('contribution', 'Contribution'), text('margin', 'On balance')], a.byBranch.map((b) => ({ name: b.name, balance: Math.round(b.balance), contribution: m(b.contribution), margin: p2(b.marginPct) }))), a.byBranch.map((b) => ({ link: branchAsk(b.name) })))],
             suggestions: ['Which products are most profitable?', 'Where is the allowance?'],
           };
         },
