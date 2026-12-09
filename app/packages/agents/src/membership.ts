@@ -25,9 +25,9 @@ export const APPLICATION_REQUEST =
  * bands), a reason (where, and who left most recently), a month (which branches, which reasons) or an age band
  * (by branch).
  */
-export const MEM_DRILL = /^show (?:membership at (.+?)|who left for (.+?)|membership changes in (.+?)|members aged (.+?) by branch)[.?]?$/i;
+export const MEM_DRILL = /^show (?:membership at (.+?)|members who left: (.+?)|membership changes in (.+?)|members aged (.+?) by branch)[.?]?$/i;
 const branchAsk = (b: string) => askLink(`Show membership at ${b}`);
-const reasonAsk = (r: string) => askLink(`Show who left for ${r.toLowerCase()}`);
+const reasonAsk = (r: string) => askLink(`Show members who left: ${r.toLowerCase()}`);
 const monthAsk = (m: string) => askLink(`Show membership changes in ${m}`);
 const ageAsk = (a: string) => askLink(`Show members aged ${a} by branch`);
 const col = (field: string, headerName: string, type: 'text' | 'count' = 'text') => ({ field, headerName, type });
@@ -83,9 +83,9 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             const b = row[0]!;
             const cols = [col('checking', 'Checking'), col('loan', 'A loan'), col('ppm', 'Products each')];
             return {
-              text: `**${name}** ${b.net >= 0 ? 'grew' : 'shrank'} **${p1(Math.abs(b.netGrowthPct))}** over the year (${signed(b.net)} members, to ${n0(b.members)}), with attrition of **${p1(b.attritionPct)}** against ${p1(all.attritionPct)} across ${mine ? 'your branches' : 'the credit union'}.${top ? ` Most who left gave **${top.reason.toLowerCase()}** (${p1(top.pct)}), and ${p1(x.firstYearPct)} had been members under a year.` : ''} Members here hold ${p.now.productsPerMember.toFixed(2)} products each, against ${pAll.now.productsPerMember.toFixed(2)} overall.`,
+              text: `**${name}** ${b.net >= 0 ? 'grew' : 'shrank'} **${p1(Math.abs(b.netGrowthPct))}** over the year (${signed(b.net)} members, to ${n0(b.members)}), with attrition of **${p1(b.attritionPct)}** against ${p1(all.attritionPct)} across ${mine ? 'your branches' : 'the credit union'}.${top ? ` The most common reason recorded was **${top.reason.toLowerCase()}** (${p1(top.pct)}), and ${p1(x.firstYearPct)} had been members under a year.` : ''} Members here hold ${p.now.productsPerMember.toFixed(2)} products each, against ${pAll.now.productsPerMember.toFixed(2)} overall.`,
               blocks: [
-                moduleTable(spec, `${name} by month`, ctx.runId, 'mem.branch.months', [col('month', 'Month'), col('joined', 'Joined', 'count'), col('left', 'Left', 'count'), col('net', 'Net', 'count'), col('members', 'Members', 'count')], g.months.slice(-12).map((m) => ({ month: m.label, joined: m.joined, left: m.left, net: m.net, members: m.members }))),
+                moduleTable(spec, `${name} by month`, ctx.runId, 'mem.branch.months', [col('month', 'Month'), col('joined', 'Joined', 'count'), col('left', 'Left', 'count'), col('net', 'Net'), col('members', 'Members', 'count')], g.months.slice(-12).map((m) => ({ month: m.label, joined: m.joined, left: m.left, net: signed(m.net), members: m.members }))),
                 withRowActions(moduleTable(spec, `Why members left ${name}`, ctx.runId, 'mem.branch.exits', [col('reason', 'Reason'), col('count', 'Members', 'count'), col('pct', 'Share')], x.reasons.map((r) => ({ reason: r.reason, count: r.count, pct: p1(r.pct) }))), x.reasons.map((r) => ({ link: reasonAsk(r.reason) }))),
                 withRowActions(moduleTable(spec, `${name} by age band`, ctx.runId, 'mem.branch.age', [col('band', 'Age'), col('members', 'Members', 'count'), ...cols], p.ages.map((r) => ({ band: r.band, members: r.members, checking: p1(r.checking), loan: p1(r.loan), ppm: r.productsPerMember.toFixed(2) }))), p.ages.map((r) => ({ link: ageAsk(r.band) }))),
               ],
@@ -95,9 +95,9 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
           if (a.reason) {
             const d = await svc.exitDetail(a.reason, scope(ctx));
             if (!d) return { text: `No members in your view left for “${a.reason}” in the last twelve months.` };
-            const top = d.byBranch[0]!;
+            const young = [...d.byBranch].filter((r) => r.count >= 20).sort((x, y) => y.firstYearPct - x.firstYearPct)[0];
             return {
-              text: `**${n0(d.total)}** members left for **${d.reason.toLowerCase()}** in the last twelve months, most from **${top.branch}** (${n0(top.count)}, ${p1(top.pct)}). ${p1(d.firstYearPct)} had been members under a year. ${d.byBranch.length > 1 ? `A branch with a high under-a-year share is where onboarding needs work.` : ''}`.trim(),
+              text: `**${n0(d.total)}** memberships closed in the last twelve months with the reason **${d.reason.toLowerCase()}**; ${p1(d.firstYearPct)} had been members under a year.${young && d.byBranch.length > 1 ? ` **${young.branch}** has the highest under-a-year share (${p1(young.firstYearPct)}), which points at onboarding there.` : ''}`,
               blocks: [
                 withRowActions(moduleTable(spec, `Left for ${d.reason.toLowerCase()}, by branch`, ctx.runId, 'mem.reason.branches', [col('branch', 'Branch'), col('count', 'Members', 'count'), col('pct', 'Share'), col('first', 'Under a year')], d.byBranch.map((r) => ({ branch: r.branch, count: r.count, pct: p1(r.pct), first: p1(r.firstYearPct) }))), d.byBranch.map((r) => ({ link: branchAsk(r.branch) }))),
                 moduleTable(spec, `How long they had been members`, ctx.runId, 'mem.reason.tenure', [col('band', 'Member for'), col('count', 'Members', 'count'), col('pct', 'Share')], d.tenure.map((r) => ({ band: r.band, count: r.count, pct: p1(r.pct) }))),
@@ -112,11 +112,12 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             if (!m || !d) return { text: `DI has no membership history for ${a.month}.` };
             const worst = [...d.branches].sort((x, y) => x.net - y.net)[0]!;
             return {
-              text: `In **${d.label}** ${n0(m.joined)} members joined and ${n0(m.left)} left, a net ${signed(m.net)}, to ${n0(m.members)}.${d.branches.length > 1 ? ` ${worst.branch} was the weakest branch (${signed(worst.net)}).` : ''}${d.reasons[0] ? ` The most common reason for leaving was ${d.reasons[0].reason.toLowerCase()} (${n0(d.reasons[0].count)}).` : ''}`,
+              text: `In **${d.label}** ${n0(m.joined)} members joined and ${n0(m.left)} left, a net ${signed(m.net)}, to ${n0(m.members)}.${d.branches.length > 1 ? ` ${worst.branch} was the weakest branch (${signed(worst.net)}).` : ''}${d.reasons[0] ? ` The most common reason recorded was ${d.reasons[0].reason.toLowerCase()} (${n0(d.reasons[0].count)}).` : ''}`,
               blocks: [
-                withRowActions(moduleTable(spec, `${d.label} by branch`, ctx.runId, 'mem.month.branches', [col('branch', 'Branch'), col('joined', 'Joined', 'count'), col('left', 'Left', 'count'), col('net', 'Net', 'count'), col('members', 'Members', 'count')], d.branches.map((r) => ({ branch: r.branch, joined: r.joined, left: r.left, net: r.net, members: r.members }))), d.branches.map((r) => ({ link: branchAsk(r.branch) }))),
+                withRowActions(moduleTable(spec, `${d.label} by branch`, ctx.runId, 'mem.month.branches', [col('branch', 'Branch'), col('joined', 'Joined', 'count'), col('left', 'Left', 'count'), col('net', 'Net'), col('members', 'Members', 'count')], d.branches.map((r) => ({ branch: r.branch, joined: r.joined, left: r.left, net: signed(r.net), members: r.members }))), d.branches.map((r) => ({ link: branchAsk(r.branch) }))),
                 ...(d.reasons.length ? [withRowActions(moduleTable(spec, `Why members left in ${d.label}`, ctx.runId, 'mem.month.exits', [col('reason', 'Reason'), col('count', 'Members', 'count'), col('pct', 'Share')], d.reasons.map((r) => ({ reason: r.reason, count: r.count, pct: p1(r.pct) }))), d.reasons.map((r) => ({ link: reasonAsk(r.reason) })))] : []),
               ],
+              suggestions: [`Show membership at ${worst.branch}`, 'Why are members leaving?'],
             };
           }
           if (a.age) {

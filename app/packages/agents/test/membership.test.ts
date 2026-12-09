@@ -22,7 +22,7 @@ describe('membership questions', () => {
 
   it('takes a row to the next level', () => {
     expect(plan('Show membership at Eastgate')).toMatchObject({ tool: 'mem_drill', args: { branch: 'Eastgate' } });
-    expect(plan('Show who left for moved away')).toMatchObject({ tool: 'mem_drill', args: { reason: 'moved away' } });
+    expect(plan('Show members who left: moved away')).toMatchObject({ tool: 'mem_drill', args: { reason: 'moved away' } });
     expect(plan('Show membership changes in Sep 2026')).toMatchObject({ tool: 'mem_drill', args: { month: 'Sep 2026' } });
     expect(plan('Show members aged 25–34 by branch')).toMatchObject({ tool: 'mem_drill', args: { age: '25–34' } });
     expect(spec.exact!.test('Show membership at Eastgate')).toBe(true);
