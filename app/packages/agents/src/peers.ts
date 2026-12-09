@@ -325,44 +325,54 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       };
     };
     const [now, then] = [split(to), split(from)];
-    const bp = (v: number) => `${Math.round(v) > 0 ? '+' : ''}${Math.round(v)} bp`;
+    const sign = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `\u2212${-n}` : '0');
+    const bp = (n: number) => `${sign(n)} bp`;
+    // Whole basis points that add up to the whole total: the rounding difference goes to the largest part.
+    const whole = (x: ReturnType<typeof split>) => {
+      const total = Math.round((x.ourMargin - x.theirMargin) * 100);
+      const keys = ['mix', 'rate', 'other', 'cost'] as const;
+      const n = Object.fromEntries(keys.map((k) => [k, Math.round(x.parts[k])])) as Record<(typeof keys)[number], number>;
+      const biggest = [...keys].sort((p, q) => Math.abs(x.parts[q]) - Math.abs(x.parts[p]))[0]!;
+      n[biggest] += total - keys.reduce((t, k) => t + n[k], 0);
+      return { n, total };
+    };
+    const [nowN, thenN] = [whole(now), whole(then)];
     const yieldOf = (p: MarginParts) => (p.loanInterest / p.loans) * 100;
     const lines = [
-      { key: 'mix' as const, label: 'How much we lend (loans, % of assets)', ours: pct(now.us.loans, 1), theirs: pct(now.them.loans, 1), say: now.parts.mix < 0 ? `we lend less of our balance sheet (loans are ${pct(now.us.loans, 1)} of assets against ${pct(now.them.loans, 1)})` : `we lend more of our balance sheet (loans are ${pct(now.us.loans, 1)} of assets against ${pct(now.them.loans, 1)})` },
-      { key: 'rate' as const, label: 'What loans earn (yield)', ours: pct(yieldOf(now.us), 2), theirs: pct(yieldOf(now.them), 2), say: `our loans earn ${now.parts.rate < 0 ? 'less' : 'more'} (${pct(yieldOf(now.us), 2)} against ${pct(yieldOf(now.them), 2)})` },
-      { key: 'other' as const, label: 'Investment and cash income (% of assets)', ours: pct(now.us.otherInterest, 2), theirs: pct(now.them.otherInterest, 2), say: `investments and cash bring in ${now.parts.other < 0 ? 'less' : 'more'} (${pct(now.us.otherInterest, 2)} of assets against ${pct(now.them.otherInterest, 2)})` },
-      { key: 'cost' as const, label: 'Interest we pay (% of assets)', ours: pct(now.us.interestPaid, 2), theirs: pct(now.them.interestPaid, 2), say: `we pay ${now.parts.cost < 0 ? 'more' : 'less'} for money (${pct(now.us.interestPaid, 2)} of assets against ${pct(now.them.interestPaid, 2)})` },
+      { key: 'mix' as const, label: 'How much we lend (loans, % of assets)', ours: pct(now.us.loans, 1), theirs: pct(now.them.loans, 1), say: now.parts.mix < 0 ? 'lending less of our balance sheet' : 'lending more of our balance sheet', said: `we lend ${now.parts.mix < 0 ? 'less' : 'more'} of our balance sheet (loans are ${pct(now.us.loans, 1)} of assets against ${pct(now.them.loans, 1)})` },
+      { key: 'rate' as const, label: 'What loans earn (yield on loans)', ours: pct(yieldOf(now.us), 2), theirs: pct(yieldOf(now.them), 2), say: `loans earning ${now.parts.rate < 0 ? 'less' : 'more'}`, said: `what our loans earn (${pct(yieldOf(now.us), 2)} against ${pct(yieldOf(now.them), 2)} for peers)` },
+      { key: 'other' as const, label: 'Investment and cash income (% of assets)', ours: pct(now.us.otherInterest, 2), theirs: pct(now.them.otherInterest, 2), say: `investments and cash earning ${now.parts.other < 0 ? 'less' : 'more'}`, said: `investment and cash income (${pct(now.us.otherInterest, 2)} of assets against ${pct(now.them.otherInterest, 2)})` },
+      { key: 'cost' as const, label: 'Interest we pay (% of assets)', ours: pct(now.us.interestPaid, 2), theirs: pct(now.them.interestPaid, 2), say: `paying ${now.parts.cost < 0 ? 'more' : 'less'} for money`, said: `what we pay for money (${pct(now.us.interestPaid, 2)} of assets against ${pct(now.them.interestPaid, 2)} for peers)` },
     ];
-    const gap = (now.ourMargin - now.theirMargin) * 100;
-    const behind = gap < 0;
-    // The reasons that push the way the gap goes, largest first; then what works the other way.
-    const sorted = [...lines].sort((a, b) => Math.abs(now.parts[b.key]) - Math.abs(now.parts[a.key]));
-    const causes = sorted.filter((l) => Math.round(now.parts[l.key]) !== 0 && now.parts[l.key] < 0 === behind);
-    const offsets = sorted.filter((l) => Math.round(now.parts[l.key]) !== 0 && now.parts[l.key] < 0 !== behind);
-    const moved = [...lines].sort((a, b) => Math.abs(now.parts[b.key] - then.parts[b.key]) - Math.abs(now.parts[a.key] - then.parts[a.key]))[0]!;
-    const change = gap - (then.ourMargin - then.theirMargin) * 100;
-    const title = (key: string) => ({ mix: 'how much we lend', rate: 'what our loans earn', other: 'investment and cash income', cost: 'what we pay for money' })[key];
-    const table = moduleTable(
-      spec,
-      `Where the margin gap comes from, ${quarterOf(to)}`,
-      ctx.runId,
-      'peers.margin',
-      [text('part', 'Part'), text('ours', 'Ours'), text('theirs', 'Peer average'), text('effect', 'Effect on our margin'), ...(from === to ? [] : [text('was', `Effect in ${quarterOf(from)}`)])],
-      [
-        ...lines.map((l) => ({ part: l.label, ours: l.ours, theirs: l.theirs, effect: bp(now.parts[l.key]), ...(from === to ? {} : { was: bp(then.parts[l.key]) }) })),
-        { part: 'Net interest margin', ours: pct(now.ourMargin, 2), theirs: pct(now.theirMargin, 2), effect: bp(gap), ...(from === to ? {} : { was: bp((then.ourMargin - then.theirMargin) * 100) }) },
-      ],
-      peersAsOf(),
-    );
-    const why = causes[0] ? ` The biggest reason is that ${causes[0].say}: ${bp(now.parts[causes[0].key])}.${causes[1] ? ` Next, ${causes[1].say}: ${bp(now.parts[causes[1].key])}.` : ''}` : '';
-    const against = offsets[0] ? ` Working the other way, ${offsets[0].say}: ${bp(now.parts[offsets[0].key])}.` : '';
-    const side = (v: number) => (Math.round(v) === 0 ? 'level' : `${Math.abs(Math.round(v))} bp ${v < 0 ? 'below' : 'above'}`);
-    const since = from === to || Math.round(change) === 0 ? '' : ` In ${quarterOf(from)} we were ${side(gap - change)}; most of the change since is ${title(moved.key)}.`;
-    const median = peerAt(members, 'net_interest_margin', to)?.median;
+    const moved = [...lines].sort((a, b) => Math.abs(nowN.n[b.key] - thenN.n[b.key]) - Math.abs(nowN.n[a.key] - thenN.n[a.key]))[0]!;
+    const span = from !== to;
+    const table = {
+      ...moduleTable(
+        spec,
+        `Where the margin gap comes from, ${quarterOf(to)}`,
+        ctx.runId,
+        'peers.margin',
+        [text('part', 'Part'), text('ours', 'Ours'), text('theirs', 'Peer average'), text('effect', 'Effect on our margin'), ...(span ? [text('was', `Effect in ${quarterOf(from)}`), text('change', 'Change')] : [])],
+        [
+          ...lines.map((l) => ({ part: l.label, ours: l.ours, theirs: l.theirs, effect: bp(nowN.n[l.key]), ...(span ? { was: bp(thenN.n[l.key]), change: bp(nowN.n[l.key] - thenN.n[l.key]) } : {}) })),
+          { part: 'Net interest margin (gap to the average)', ours: pct(now.ourMargin, 2), theirs: pct(now.theirMargin, 2), effect: bp(nowN.total), ...(span ? { was: bp(thenN.total), change: bp(nowN.total - thenN.total) } : {}) },
+        ],
+        peersAsOf(),
+      ),
+      subtitle: `The parts split the gap to the peer average (${pct(now.theirMargin, 2)}; ours is ${Math.abs(nowN.total)} bp ${nowN.total < 0 ? 'lower' : 'higher'}), because averages add up and medians don't. Our figures are demo data; the others are NCUA 5300 filings.`.slice(0, 200),
+    };
+    const median = (end: string) => peerAt(members, 'net_interest_margin', end)?.median;
+    const [medNow, medThen] = [median(to), median(from)];
+    const side = (v: number) => (Math.round(v) === 0 ? 'level with' : `${Math.abs(Math.round(v))} bp ${v < 0 ? 'below' : 'above'}`);
+    const parts = [...lines].sort((a, b) => Math.abs(nowN.n[b.key]) - Math.abs(nowN.n[a.key])).filter((l) => nowN.n[l.key] !== 0).map((l) => `${l.say} (${bp(nowN.n[l.key])})`);
+    const head = medNow === undefined
+      ? `In ${quarterOf(to)} our net interest margin was ${pct(now.ourMargin, 2)}, against a peer average of ${pct(now.theirMargin, 2)}.`
+      : `We're **${side((now.ourMargin - medNow) * 100)}** the peer median in ${quarterOf(to)} (${pct(now.ourMargin, 2)} against ${pct(medNow, 2)}; one bp, or basis point, is 0.01%).`;
+    const since = !span || medThen === undefined || medNow === undefined ? '' : ` In ${quarterOf(from)} we were ${side((then.ourMargin - medThen) * 100)} it. Most of the change since is ${moved.said}, ${bp(nowN.n[moved.key] - thenN.n[moved.key])}.`;
     return {
-      text: `In ${quarterOf(to)} our net interest margin of ${pct(now.ourMargin, 2)} was **${Math.abs(Math.round(gap))} bp ${behind ? 'below' : 'above'}** the average of ${members.length} ${label} (${pct(now.theirMargin, 2)}).${why}${against}${since} This splits the gap to the peer average, so the parts add up${median === undefined ? '' : `; against their median (${pct(median, 2)}) it is ${side((now.ourMargin - median) * 100)}`}. ${DEMO}`,
+      text: `${head}${since} Against the peer average the gap is ${Math.abs(nowN.total)} bp and splits into ${parts.slice(0, -1).join(', ')}${parts.length > 1 ? ' and ' : ''}${parts.at(-1) ?? 'nothing material'}.`,
       blocks: [table],
-      suggestions: causes[0]?.key === 'mix' ? ['Show loan balances by category', 'Are we gaining or losing ground on peers?'] : ['Which deposit rates should we change?', 'Are we gaining or losing ground on peers?'],
+      suggestions: [moved.key === 'cost' ? 'What is our cost of funds?' : moved.key === 'mix' ? 'Show loan balances by category' : 'What is our yield on assets?', 'Are we gaining or losing ground on peers?'],
     };
   };
 

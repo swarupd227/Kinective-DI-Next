@@ -95,12 +95,16 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
   it('takes the margin gap apart so the parts add up to it', async () => {
     expect(PEERS_REQUEST.test('Why did our margin fall?')).toBe(false);
     const why = await ask('Why is our margin behind peers?');
-    expect(why.text).toMatch(/^In Q2 2026 our net interest margin of \d\.\d\d% was \*\*\d+ bp (below|above)\*\*/);
-    const rows = (why.blocks[0] as TableBlock).data.rows!;
+    expect(why.text).toMatch(/^We're \*\*\d+ bp (below|above)\*\* the peer median in Q2 2026/);
+    expect(why.text.length).toBeLessThan(700);
+    const block = why.blocks[0] as TableBlock;
+    expect(validateBlock(block).ok).toBe(true);
+    const rows = block.data.rows!;
     expect(rows).toHaveLength(5);
-    const bp = (r: (typeof rows)[number]) => Number(String(r.effect).replace(/[^-\d]/g, ''));
-    // Four rounded parts against the rounded total.
-    expect(Math.abs(rows.slice(0, 4).reduce((n, r) => n + bp(r), 0) - bp(rows[4]!))).toBeLessThanOrEqual(2);
+    const bp = (v: unknown) => Number(String(v).replace('\u2212', '-').replace(/[^-\d]/g, ''));
+    // The four parts add up exactly to the total, now and a year earlier, and the change column is the difference.
+    for (const col of ['effect', 'was', 'change']) expect(rows.slice(0, 4).reduce((n, r) => n + bp(r[col]), 0)).toBe(bp(rows[4]![col]));
+    expect(bp(rows[4]!.effect) - bp(rows[4]!.was)).toBe(bp(rows[4]!.change));
     // Our margin here is the one the scorecard history shows for that quarter.
     const nim = (await card()).rows.find((r) => r.key === 'net_interest_margin')!;
     expect(rows[4]!.ours).toBe(`${nim.trend[nim.ends!.indexOf('2026-06-30')]!.toFixed(2)}%`);
