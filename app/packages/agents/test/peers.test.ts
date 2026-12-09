@@ -92,6 +92,19 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     expect(growth.text).toMatch(/^Our loan growth is \*\*-?\d+\.\d%\*\* today against a peer median of/);
     expect((growth.blocks[1] as TableBlock).data.columns).toHaveLength(2);
   });
+  it('takes the margin gap apart so the parts add up to it', async () => {
+    expect(PEERS_REQUEST.test('Why did our margin fall?')).toBe(false);
+    const why = await ask('Why is our margin behind peers?');
+    expect(why.text).toMatch(/^In Q2 2026 our net interest margin of \d\.\d\d% was \*\*\d+ bp (below|above)\*\*/);
+    const rows = (why.blocks[0] as TableBlock).data.rows!;
+    expect(rows).toHaveLength(5);
+    const bp = (r: (typeof rows)[number]) => Number(String(r.effect).replace(/[^-\d]/g, ''));
+    // Four rounded parts against the rounded total.
+    expect(Math.abs(rows.slice(0, 4).reduce((n, r) => n + bp(r), 0) - bp(rows[4]!))).toBeLessThanOrEqual(2);
+    // Our margin here is the one the scorecard history shows for that quarter.
+    const nim = (await card()).rows.find((r) => r.key === 'net_interest_margin')!;
+    expect(rows[4]!.ours).toBe(`${nim.trend[nim.ends!.indexOf('2026-06-30')]!.toFixed(2)}%`);
+  });
   it('builds a scorecard block the screen accepts', async () => {
     const semantic = await SemanticService.create(pool, 'test_cu', 'credit_union');
     const { block } = await boardAnalyses(semantic, pool, 'credit_union').run('board.scorecard', 'R-board');

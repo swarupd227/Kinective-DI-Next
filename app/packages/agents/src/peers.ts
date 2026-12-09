@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { ChartBlock } from '@dinext/block-schemas';
 import { CoreError } from '@dinext/di-core';
-import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, PEER_GROUP_FLOOR, peerAt, peerLabel, peerMembers, peerQuarter, peerStats, peerTrendQuarters, peerValue,savedPeers, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
+import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, PEER_GROUP_FLOOR, peerAt, peerLabel, peerMargin, peerMembers, peerQuarter, peerStats, peerTrendQuarters, peerValue, savedPeers, type MarginParts, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
 import { newBlockId } from './answer.ts';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import { besidePeers, peerHair, type ScorecardRow } from './scorecard.ts';
@@ -39,7 +39,9 @@ const NAMES = /\bcompare (?:us|ourselves|harborview) (?:with|to|against)\s+(.+?)
 const FILTER = /\b(?:compare|look|stack up|benchmark|how do we|peer group)\b.*\bcredit unions\b|\bcredit unions (?:from|between|over|above|under|below)\b/i;
 // Over time. Net worth is left to its own agent, which already follows peers on it.
 const TREND = /^(?!.*\bnet worth\b)(?=.*\bpeers?\b).*\b(?:gaining|losing|gained|lost) (?:any )?ground\b|^(?!.*\bnet worth\b).*\bpeer trends?\b|^(?!.*\bnet worth\b).*\b(?:moved|changed|trended|trending|moving) (?:against|compared (?:with|to)|relative to|versus|vs\.?) (?:our )?peers\b|^(?!.*\bnet worth\b).*\b(?:against|with|to) (?:our )?peers over (?:time|the (?:last|past) (?:year|few quarters))\b/i;
-export const PEERS_REQUEST = new RegExp([SAVE, SHOW, CLOSEST, NAMES, FILTER, TREND].map((r) => r.source).join('|'), 'i');
+// Why the margin differs from peers'.
+const WHY_MARGIN = /\b(?:why|what(?:'s| is)?(?: driving| behind| explains))\b.*\b(?:margin|NIM)\b.*\bpeers?\b|\bwhy (?:have we|did we|are we) (?:lost|lose|losing) ground on (?:our )?(?:net interest )?(?:margin|NIM)\b/i;
+export const PEERS_REQUEST = new RegExp([SAVE, SHOW, CLOSEST, NAMES, FILTER, TREND, WHY_MARGIN].map((r) => r.source).join('|'), 'i');
 
 const MEASURE_WORDS: [RegExp, string][] = [
   [/\b(?:net interest )?margin\b|\bNIM\b/i, 'net_interest_margin'],
@@ -244,7 +246,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       // The chart keeps the peers' longer path; the table covers the quarters we can compare.
       const listed = [...history].reverse().filter((h) => !has || h.ours !== null);
       const table = moduleTable(spec, `${one.label} by quarter`, ctx.runId, 'peers.trend_quarters', [text('quarter', 'Quarter'), ...(has ? [text('ours', 'Ours')] : []), text('median', 'Their median'), ...(has && one.good !== 'target' ? [text('rank', 'Us (% beaten)')] : [])], listed.map((h) => ({ quarter: quarterOf(h.end), ...(has ? { ours: pct(h.ours, one.places) } : {}), median: pct(h.median, one.places), ...(has && one.good !== 'target' ? { rank: rank(one, h.end) } : {}) })), peersAsOf());
-      return { text: `${lead} Peers: ${members.length} ${label}. ${DEMO}`, blocks: [chart, table], suggestions: ['Are we gaining or losing ground on peers?'] };
+      return { text: `${lead} Peers: ${members.length} ${label}. ${DEMO}`, blocks: [chart, table], suggestions: [...(one.key === 'net_interest_margin' ? ['Why is our margin behind peers?'] : []), 'Are we gaining or losing ground on peers?'] };
     }
 
     const pair = (a: string, b: string) => (a === '—' && b === '—' ? '—' : `${a} → ${b}`);
@@ -284,6 +286,86 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     };
   };
 
+  // Our margin and the peers' average, taken apart: what we earn on loans (rate and how much we lend),
+  // what the rest of the assets earn, and what we pay for money. The parts add up to the gap.
+  const margin = async (spec: ModuleSpec, ctx: ModuleContext) => {
+    const { definition } = await savedPeers(deps.pool);
+    const members = peerMembers(definition);
+    const label = peerLabel(definition);
+    const [filed] = (await deps.pool.query("SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, code, amount FROM cr_value WHERE code IN ('010', '025B', '110', '119', '115', '350')")) as unknown as [{ q: string; code: string; amount: number }[]];
+    const ourParts = (end: string): MarginParts | null => {
+      const of = (code: string) => {
+        const row = filed.find((f) => f.q === end && f.code === code);
+        return row ? Number(row.amount) : null;
+      };
+      const [assets, loans, onLoans, income, paid] = [of('010'), of('025B'), of('110'), of('115'), of('350')];
+      if (!assets || loans === null || onLoans === null || income === null || paid === null) return null;
+      const loanInterest = onLoans - (of('119') ?? 0);
+      const annual = (v: number) => ((v * 12) / Number(end.slice(5, 7)) / assets) * 100;
+      return { loanInterest: annual(loanInterest), otherInterest: annual(income - loanInterest), interestPaid: annual(paid), loans: (loans / assets) * 100 };
+    };
+    const both = peerTrendQuarters().filter((end) => ourParts(end) && peerMargin(members, end));
+    if (!both.length) return { text: 'DI has no quarter where both our 5300 and the peers’ filings can be taken apart.' };
+    const [from, to] = [both[0]!, both.at(-1)!];
+    const split = (end: string) => {
+      const [us, them] = [ourParts(end)!, peerMargin(members, end)!];
+      const theirYield = them.loanInterest / them.loans;
+      return {
+        us,
+        them,
+        ourMargin: us.loanInterest + us.otherInterest - us.interestPaid,
+        theirMargin: them.loanInterest + them.otherInterest - them.interestPaid,
+        // In basis points of margin; plus helps us.
+        parts: {
+          rate: (us.loanInterest - us.loans * theirYield) * 100,
+          mix: (us.loans - them.loans) * theirYield * 100,
+          other: (us.otherInterest - them.otherInterest) * 100,
+          cost: (them.interestPaid - us.interestPaid) * 100,
+        },
+      };
+    };
+    const [now, then] = [split(to), split(from)];
+    const bp = (v: number) => `${Math.round(v) > 0 ? '+' : ''}${Math.round(v)} bp`;
+    const yieldOf = (p: MarginParts) => (p.loanInterest / p.loans) * 100;
+    const lines = [
+      { key: 'mix' as const, label: 'How much we lend (loans, % of assets)', ours: pct(now.us.loans, 1), theirs: pct(now.them.loans, 1), say: now.parts.mix < 0 ? `we lend less of our balance sheet (loans are ${pct(now.us.loans, 1)} of assets against ${pct(now.them.loans, 1)})` : `we lend more of our balance sheet (loans are ${pct(now.us.loans, 1)} of assets against ${pct(now.them.loans, 1)})` },
+      { key: 'rate' as const, label: 'What loans earn (yield)', ours: pct(yieldOf(now.us), 2), theirs: pct(yieldOf(now.them), 2), say: `our loans earn ${now.parts.rate < 0 ? 'less' : 'more'} (${pct(yieldOf(now.us), 2)} against ${pct(yieldOf(now.them), 2)})` },
+      { key: 'other' as const, label: 'Investment and cash income (% of assets)', ours: pct(now.us.otherInterest, 2), theirs: pct(now.them.otherInterest, 2), say: `investments and cash bring in ${now.parts.other < 0 ? 'less' : 'more'} (${pct(now.us.otherInterest, 2)} of assets against ${pct(now.them.otherInterest, 2)})` },
+      { key: 'cost' as const, label: 'Interest we pay (% of assets)', ours: pct(now.us.interestPaid, 2), theirs: pct(now.them.interestPaid, 2), say: `we pay ${now.parts.cost < 0 ? 'more' : 'less'} for money (${pct(now.us.interestPaid, 2)} of assets against ${pct(now.them.interestPaid, 2)})` },
+    ];
+    const gap = (now.ourMargin - now.theirMargin) * 100;
+    const behind = gap < 0;
+    // The reasons that push the way the gap goes, largest first; then what works the other way.
+    const sorted = [...lines].sort((a, b) => Math.abs(now.parts[b.key]) - Math.abs(now.parts[a.key]));
+    const causes = sorted.filter((l) => Math.round(now.parts[l.key]) !== 0 && now.parts[l.key] < 0 === behind);
+    const offsets = sorted.filter((l) => Math.round(now.parts[l.key]) !== 0 && now.parts[l.key] < 0 !== behind);
+    const moved = [...lines].sort((a, b) => Math.abs(now.parts[b.key] - then.parts[b.key]) - Math.abs(now.parts[a.key] - then.parts[a.key]))[0]!;
+    const change = gap - (then.ourMargin - then.theirMargin) * 100;
+    const title = (key: string) => ({ mix: 'how much we lend', rate: 'what our loans earn', other: 'investment and cash income', cost: 'what we pay for money' })[key];
+    const table = moduleTable(
+      spec,
+      `Where the margin gap comes from, ${quarterOf(to)}`,
+      ctx.runId,
+      'peers.margin',
+      [text('part', 'Part'), text('ours', 'Ours'), text('theirs', 'Peer average'), text('effect', 'Effect on our margin'), ...(from === to ? [] : [text('was', `Effect in ${quarterOf(from)}`)])],
+      [
+        ...lines.map((l) => ({ part: l.label, ours: l.ours, theirs: l.theirs, effect: bp(now.parts[l.key]), ...(from === to ? {} : { was: bp(then.parts[l.key]) }) })),
+        { part: 'Net interest margin', ours: pct(now.ourMargin, 2), theirs: pct(now.theirMargin, 2), effect: bp(gap), ...(from === to ? {} : { was: bp((then.ourMargin - then.theirMargin) * 100) }) },
+      ],
+      peersAsOf(),
+    );
+    const why = causes[0] ? ` The biggest reason is that ${causes[0].say}: ${bp(now.parts[causes[0].key])}.${causes[1] ? ` Next, ${causes[1].say}: ${bp(now.parts[causes[1].key])}.` : ''}` : '';
+    const against = offsets[0] ? ` Working the other way, ${offsets[0].say}: ${bp(now.parts[offsets[0].key])}.` : '';
+    const side = (v: number) => (Math.round(v) === 0 ? 'level' : `${Math.abs(Math.round(v))} bp ${v < 0 ? 'below' : 'above'}`);
+    const since = from === to || Math.round(change) === 0 ? '' : ` In ${quarterOf(from)} we were ${side(gap - change)}; most of the change since is ${title(moved.key)}.`;
+    const median = peerAt(members, 'net_interest_margin', to)?.median;
+    return {
+      text: `In ${quarterOf(to)} our net interest margin of ${pct(now.ourMargin, 2)} was **${Math.abs(Math.round(gap))} bp ${behind ? 'below' : 'above'}** the average of ${members.length} ${label} (${pct(now.theirMargin, 2)}).${why}${against}${since} This splits the gap to the peer average, so the parts add up${median === undefined ? '' : `; against their median (${pct(median, 2)}) it is ${side((now.ourMargin - median) * 100)}`}. ${DEMO}`,
+      blocks: [table],
+      suggestions: causes[0]?.key === 'mix' ? ['Show loan balances by category', 'Are we gaining or losing ground on peers?'] : ['Which deposit rates should we change?', 'Are we gaining or losing ground on peers?'],
+    };
+  };
+
   const spec: ModuleSpec = {
     id: 'peers',
     prefix: 'peers',
@@ -295,6 +377,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     sources: [{ kind: 'table', label: 'NCUA 5300 filings', ref: 'table:fin_benchmark' }],
     prompt: () => 'Peer comparisons are read from the request by code.',
     plan: (said) => {
+      if (WHY_MARGIN.test(said)) return { tool: 'peers_margin', args: {} };
       if (TREND.test(said)) {
         const metric = readMeasure(said);
         return { tool: 'peers_trend', args: metric ? { metric } : {} };
@@ -314,6 +397,15 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
         run: async (a: PeerDefinition, ctx) => {
           need(ctx);
           return group(spec, ctx, a);
+        },
+      },
+      {
+        name: 'peers_margin',
+        description: 'Why our net interest margin differs from the saved peer group: loan yield, how much we lend, investment income and interest paid.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          need(ctx);
+          return margin(spec, ctx);
         },
       },
       {

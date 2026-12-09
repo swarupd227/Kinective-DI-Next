@@ -1,5 +1,6 @@
 // Choosing a credit union's peers from NCUA's 5300 files: by size, by state or by name, with the
 // group's medians, where a figure ranks in it, and saving a choice as the institution's peer group.
+import { NCUA_MARGIN, NCUA_MARGIN_QUARTERS } from './ncuaMargin.ts';
 import { NCUA_MEMBERS, NCUA_MEMBER_MEASURES, type NcuaMember } from './ncuaMembers.ts';
 import { CU_PEER_ORDER } from './ncuaPeerSource.ts';
 import { NCUA_NET_WORTH_PEERS } from './ncuaPeers.ts';
@@ -63,6 +64,23 @@ const beaten = (values: number[], value: number, good: 'up' | 'down') => {
   if (values.length < PEER_GROUP_FLOOR) return null;
   return Math.min(99, Math.round((values.filter((v) => (good === 'up' ? v < value : v > value)).length / values.length) * 100));
 };
+
+/** What a margin is made of, each a percent of total assets (annualized): see ncuaMargin.ts. */
+export interface MarginParts {
+  loanInterest: number;
+  otherInterest: number;
+  interestPaid: number;
+  loans: number;
+}
+
+/** The group's average of each part in a quarter. Averages, not medians, so the parts add up to a margin. */
+export function peerMargin(members: NcuaMember[], end: string): MarginParts | null {
+  const q = NCUA_MARGIN_QUARTERS.indexOf(end);
+  const found = q < 0 ? [] : members.flatMap((m) => (NCUA_MARGIN[m[0]]?.[q] ? [NCUA_MARGIN[m[0]]![q]!] : []));
+  if (found.length < PEER_GROUP_FLOOR) return null;
+  const mean = (i: number) => found.reduce((n, x) => n + x[i]!, 0) / found.length;
+  return { loanInterest: mean(0), otherInterest: mean(1), interestPaid: mean(2), loans: mean(3) };
+}
 
 /** The percent of the group a figure does better than; null for a group too small to rank in. */
 export const groupBeaten = (members: NcuaMember[], metric: string, value: number, good: 'up' | 'down') =>

@@ -158,6 +158,41 @@ def write_trends(paths):
         )
 
 
+def write_margin(paths):
+    """What each credit union's margin is made of, per quarter, as annualized percents of total assets:
+    interest on loans (110 less refunds 119), the rest of interest income (115), interest paid (350),
+    and loans as a percent of assets."""
+    folder = os.path.dirname(paths[-1])
+    quarters = [p[-11:-4] for p in paths]
+    found = {q: accounts(os.path.join(folder, f'call-report-data-{q}.zip')) for q in quarters}
+    now = found[quarters[-1]]
+    group = [c for c, r in now.items() if r.get('CU_TYPE') in ('1', '2') and (number(r, '010') or 0) > 1e9]
+    series = {c: [] for c in group}
+    off = []
+    for q in quarters:
+        annual = 12 / int(q[5:])
+        for c in group:
+            row = found[q].get(c)
+            n = lambda code: number(row, code)
+            try:
+                loans = n('110') - (n('119') or 0)
+                of_assets = lambda v: round(v * annual / n('010') * 100, 3)
+                series[c].append([of_assets(loans), of_assets(n('115') - loans), of_assets(n('350')), round(n('025B') / n('010') * 100, 2)])
+                off.append(abs(of_assets(n('115') - n('350')) - of_assets(n('IS0010'))))
+            except (TypeError, ZeroDivisionError):
+                series[c].append(None)
+    print('margin parts against filed net interest income: largest difference', round(max(off), 3), 'median', round(statistics.median(off), 3))
+    ends = [f'{q}-{30 if q[5:] in ("06", "09") else 31}' for q in quarters]
+    rows = ''.join(f'  "{c}":{json.dumps(series[c], separators=(",", ":"))},\n' for c in sorted(group, key=int))
+    with open(os.path.join(os.path.dirname(OUT), 'ncuaMargin.ts'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(
+            '// Written by scripts/ncua-peers.py from NCUA’s quarterly 5300 files; do not edit by hand.\n'
+            '// Per charter number, per quarter: [loan interest, other interest income, interest paid, loans], each a percent of assets.\n'
+            f'export const NCUA_MARGIN_QUARTERS = {json.dumps(ends)};\n'
+            f'export const NCUA_MARGIN = {{\n{rows}}} as unknown as Record<string, ([number, number, number, number] | null)[]>;\n'
+        )
+
+
 def main(folder):
     paths = sorted(p for p in glob.glob(os.path.join(folder, 'call-report-data-*.zip')) if p[-11:-4] >= FIRST)
     found = [quarter(p) for p in paths]
@@ -175,6 +210,7 @@ def main(folder):
         )
     write_members(paths)
     write_trends(paths)
+    write_margin(paths)
     for row in found:
         print(row)
 
