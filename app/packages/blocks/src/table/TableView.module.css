@@ -118,6 +118,7 @@
 
 /* Phones: a card's links are full touch targets. */
 @media (width < 768px) {
+  .cardOpen,
   .cardAction {
     display: inline-flex;
     align-items: center;

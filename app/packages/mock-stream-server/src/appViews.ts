@@ -375,12 +375,12 @@ export function createAppViews(deps: ViewDeps) {
           depthChart,
           withRows(table('Penetration by age band', 'mem.penetration.age', [text('band', 'Age'), ...depthCols], p.ages.map((a) => ({ band: a.band, ...depthRow(a) }))), p.ages.map((a) => ({ link: askLink(`Show members aged ${a.band} by branch`) }))),
           ...(p.branches.length > 1 ? [withRows(table('Penetration by branch', 'mem.penetration.branch', [text('branch', 'Branch'), ...depthCols], p.branches.map((b) => ({ branch: b.branch, ...depthRow(b) }))), p.branches.map((b) => ({ link: askLink(`Show membership at ${b.branch}`) })))] : []),
-          table(`New ${who}, last 12 months`, 'mem.new', [text('item', 'Measure'), text('value', `New ${who}`), text('all', `All ${who}`)], [
+          withRows(table(`New ${who}, last 12 months`, 'mem.new', [text('item', 'Measure'), text('value', `New ${who}`), text('all', `All ${who}`)], [
             { item: 'Have checking', value: p1(nm.checking), all: p1(p.now.checking) },
             { item: 'Have a loan', value: p1(nm.loan), all: p1(p.now.loan) },
             { item: `Products per ${deps.person === 'customer' ? 'customer' : 'member'}`, value: nm.productsPerMember.toFixed(2), all: p.now.productsPerMember.toFixed(2) },
             { item: 'Already left', value: `${n0(nm.left)} of ${n0(nm.joined)}`, all: '—' },
-          ]),
+          ]), [0, 1, 2, 3].map(() => ({ link: askLink('Are new members staying?') }))),
         ],
       };
     },
