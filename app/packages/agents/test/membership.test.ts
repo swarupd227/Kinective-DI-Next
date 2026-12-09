@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MembershipService } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
+import { validateBlock, type Block } from '@dinext/block-schemas';
 import { membershipModule } from '../src/membership.ts';
 import { GOAL_REQUEST } from '../src/index.ts';
 
@@ -17,6 +18,14 @@ describe('membership questions', () => {
     expect(plan('Show penetration by age band')).toEqual({ tool: 'mem_penetration', args: { focus: 'age' } });
     expect(plan('What share of members have direct deposit?')).toEqual({ tool: 'mem_penetration', args: { focus: 'overall' } });
     expect(plan('Are new members staying?')).toEqual({ tool: 'mem_new_members', args: {} });
+  });
+
+  it('takes a row to the next level', () => {
+    expect(plan('Show membership at Eastgate')).toMatchObject({ tool: 'mem_drill', args: { branch: 'Eastgate' } });
+    expect(plan('Show who left for moved away')).toMatchObject({ tool: 'mem_drill', args: { reason: 'moved away' } });
+    expect(plan('Show membership changes in Sep 2026')).toMatchObject({ tool: 'mem_drill', args: { month: 'Sep 2026' } });
+    expect(plan('Show members aged 25–34 by branch')).toMatchObject({ tool: 'mem_drill', args: { age: '25–34' } });
+    expect(spec.exact!.test('Show membership at Eastgate')).toBe(true);
   });
 
   it('leaves at-risk members and their follow-ups to the Relationship Manager and the Goal agent', () => {
@@ -73,6 +82,29 @@ describe.skipIf(!up)('membership on the warehouse', () => {
     expect(p.now.productsPerMember).toBeLessThan(3);
     expect(p.now.checking).toBeGreaterThan(55);
     expect(p.ages.reduce((s, a) => s + a.members, 0)).toBe(p.now.members);
+  });
+
+  it('opens each row: a branch, a reason, a month and an age band, and each ties to its row', async () => {
+    const svc = new MembershipService(pool);
+    const spec = membershipModule(svc);
+    const ctx = { modules: ['membership'], purviewBranches: null, runId: 'r' } as never;
+    const run = (args: object) => spec.tools.find((t) => t.name === 'mem_drill')!.run(args as never, ctx) as Promise<{ text: string; blocks?: Block[] }>;
+    const [bs, x, g] = await Promise.all([svc.branches(), svc.exits(), svc.growth()]);
+    const b = await run({ branch: bs[0]!.branch });
+    expect(b.text).toContain(bs[0]!.branch);
+    const r = await run({ reason: x.reasons[0]!.reason });
+    const d = await svc.exitDetail(x.reasons[0]!.reason);
+    expect(d!.total).toBe(x.reasons[0]!.count);
+    expect(d!.byBranch.reduce((s, y) => s + y.count, 0)).toBe(d!.total);
+    expect(d!.tenure.reduce((s, y) => s + y.count, 0)).toBe(d!.total);
+    const m = await run({ month: g.months.at(-1)!.label });
+    const md = await svc.monthDetail(g.months.at(-1)!.month);
+    expect(md!.branches.reduce((s, y) => s + y.joined, 0)).toBe(g.months.at(-1)!.joined);
+    expect(md!.branches.reduce((s, y) => s + y.left, 0)).toBe(g.months.at(-1)!.left);
+    const a = await run({ age: '25–34' });
+    const pa = await svc.penetration({}, '25–34');
+    expect(pa.branches.reduce((s, y) => s + y.members, 0)).toBe(pa.now.members);
+    for (const out of [b, r, m, a]) for (const bl of out.blocks ?? []) expect(validateBlock(bl)).toMatchObject({ ok: true });
   });
 
   it('keeps former members out of the member table', async () => {

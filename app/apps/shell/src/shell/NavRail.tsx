@@ -3,7 +3,7 @@
 // tooltips; on tablets and phones it is a menu drawer.
 import { Fragment } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, NavLink, useMatch } from 'react-router';
+import { Link, NavLink } from 'react-router';
 import { useStore } from 'zustand';
 import clsx from 'clsx';
 import { CircleCheck, Hand, Loader2, PanelLeftClose, PanelLeftOpen, Plus, Search } from 'lucide-react';
@@ -15,7 +15,6 @@ import { APP_META, appLabel } from './apps.tsx';
 import { BrandMark } from './BrandMark.tsx';
 import { NotificationsButton } from './NotificationsPanel.tsx';
 import { UserMenu } from './TopBar.tsx';
-import { opensBeside } from './paneViews.ts';
 import { useUi } from './uiStore.ts';
 import { useBreakpoint } from './useBreakpoint.ts';
 import styles from './NavRail.module.css';
@@ -59,8 +58,6 @@ export function NavRail() {
   const expanded = drawer || !navCollapsed;
   const threads = useQuery({ queryKey: ['threads', ''], queryFn: () => api.threads(), enabled: expanded, refetchInterval: 10_000 });
   const live = useStore(stream.store, (s) => s.threads);
-  const newTask = Boolean(useMatch('/c/new'));
-  const inTask = Boolean(useMatch('/c/:threadId/*')) && !newTask;
   if (drawer && !mobileNavOpen) return null;
 
   // Banks never see credit-union-only modules, even if a licence record lists them (FE-EXP-003). The
@@ -80,13 +77,8 @@ export function NavRail() {
         aria-label={expanded ? undefined : meta.label}
         // A parent path (Workflows above Referrals and the Builder) is current only on its own page.
         end={a === 'home' || apps.some((o) => o !== a && APP_META[o]!.path.startsWith(`${meta.path}/`))}
-        onClick={(e) => {
-          // During a task an app opens beside it. Ctrl or Cmd-click still opens it on its own.
-          if (!inTask || !opensBeside(meta.path) || e.ctrlKey || e.metaKey || e.shiftKey) return;
-          e.preventDefault();
-          setMobileNav(false);
-          useUi.getState().openWorkspace({ kind: 'page', path: meta.path, label: meta.label });
-        }}
+        // Choosing an app in the menu opens that screen. Links inside an answer are what open beside the task.
+        onClick={() => setMobileNav(false)}
       >
         <span className={styles.icon}>{meta.icon}</span>
         {expanded && <span className={styles.label}>{meta.label}</span>}

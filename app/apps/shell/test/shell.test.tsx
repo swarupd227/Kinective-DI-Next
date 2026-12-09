@@ -110,13 +110,13 @@ describe('navigation rail (FE-EXP-003)', () => {
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
   });
 
-  it('opens the phone menu, and an app from it beside the task', async () => {
+  it('opens the phone menu, and an app from it as its own screen', async () => {
     window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
     renderShell(<NavRail />, makeSession(), '/c/thr_1');
     expect(screen.queryByRole('navigation', { name: 'Apps' })).toBeNull();
     act(() => useUi.getState().setMobileNav(true));
     await userEvent.click(screen.getByRole('link', { name: 'Reports' }));
-    expect(useUi.getState().workspace).toMatchObject({ kind: 'page', path: '/reports', label: 'Reports' });
+    expect(useUi.getState().workspace).toBeNull();
     expect(useUi.getState().mobileNavOpen).toBe(false);
   });
 });

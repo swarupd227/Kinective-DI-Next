@@ -105,8 +105,8 @@ export class MembershipService {
   }
 
   /** Relationship depth at the latest month-end: overall, by branch and by age band, with a year earlier. */
-  async penetration(scope: MembershipScope = {}) {
-    const w = await this.where(scope, 'h');
+  async penetration(scope: MembershipScope = {}, band?: string) {
+    const w = (await this.where(scope, 'h')) + (band && (MEMBER_AGE_BANDS as readonly string[]).includes(band) ? ` AND h.age_band = '${band}'` : '');
     const [last] = await rows<{ m: unknown }>(this.pool, 'SELECT MAX(month_end) AS m FROM hist_member_month');
     const end = day(last!.m);
     type Row = { m: number; c: number; l: number; dd: number; dg: number; p: number };
@@ -123,6 +123,42 @@ export class MembershipService {
       branches: byBranch.map((r) => ({ branch: r.branch, ...depth(r) })),
       ages: MEMBER_AGE_BANDS.map((band) => byAge.find((r) => r.band === band)).filter((r): r is Row & { band: string } => !!r).map((r) => ({ band: r.band, ...depth(r) })),
       trend: trend.map((r) => ({ month: day(r.me), label: label(day(r.me)), ...depth(r) })),
+    };
+  }
+
+  /** Who left for one reason over the last twelve months: where, and how long they had been members (former members are no longer on the member list, so there are no names). */
+  async exitDetail(reason: string, scope: MembershipScope = {}) {
+    const w = await this.where(scope, 'x');
+    const [last] = await rows<{ m: unknown }>(this.pool, 'SELECT MAX(month_end) AS m FROM hist_party_month');
+    const end = day(last!.m);
+    const from = `x.close_date > LAST_DAY(DATE_SUB(?, INTERVAL 12 MONTH)) AND x.close_date <= ? AND LOWER(x.reason) = LOWER(?)${w}`;
+    const [known] = await rows<{ reason: string }>(this.pool, `SELECT x.reason FROM cdm_membership_exit x WHERE ${from} LIMIT 1`, [end, end, reason]);
+    if (!known) return null;
+    const byBranch = await rows<{ branch: string; n: number; firstYear: number }>(this.pool, `SELECT b.name AS branch, COUNT(*) AS n, SUM(DATEDIFF(x.close_date, x.join_date) < 366) AS firstYear FROM cdm_membership_exit x JOIN cdm_location b ON b.int_id = x.branch_id WHERE ${from} GROUP BY b.name, b.int_id ORDER BY n DESC`, [end, end, reason]);
+    const tenure = await rows<{ band: string; n: number }>(this.pool, `SELECT CASE WHEN DATEDIFF(x.close_date, x.join_date) < 366 THEN 'Under a year' WHEN DATEDIFF(x.close_date, x.join_date) < 1096 THEN '1 to 3 years' WHEN DATEDIFF(x.close_date, x.join_date) < 3653 THEN '3 to 10 years' ELSE 'Over 10 years' END AS band, COUNT(*) AS n FROM cdm_membership_exit x WHERE ${from} GROUP BY band`, [end, end, reason]);
+    const total = byBranch.reduce((s, r) => s + Number(r.n), 0);
+    const firstYear = byBranch.reduce((s, r) => s + Number(r.firstYear), 0);
+    return {
+      reason: known.reason,
+      total,
+      firstYearPct: pct(firstYear, total),
+      byBranch: byBranch.map((r) => ({ branch: r.branch, count: Number(r.n), pct: pct(Number(r.n), total), firstYearPct: pct(Number(r.firstYear), Number(r.n)) })),
+      tenure: ['Under a year', '1 to 3 years', '3 to 10 years', 'Over 10 years'].map((band) => ({ band, count: Number(tenure.find((t) => t.band === band)?.n ?? 0), pct: pct(Number(tenure.find((t) => t.band === band)?.n ?? 0), total) })),
+    };
+  }
+
+  /** One month's joins and exits by branch, and why members left that month. */
+  async monthDetail(monthEnd: string, scope: MembershipScope = {}) {
+    const w = await this.where(scope, 'h');
+    const wx = await this.where(scope, 'x');
+    const byBranch = await rows<{ branch: string; members: number; joined: number; left: number }>(this.pool, `SELECT b.name AS branch, SUM(h.member_count) AS members, SUM(h.new_member_count) AS joined, SUM(h.closed_member_count) AS \`left\` FROM hist_party_month h JOIN cdm_location b ON b.int_id = h.branch_id WHERE h.month_end = ?${w} GROUP BY b.name, b.int_id ORDER BY b.int_id`, [monthEnd]);
+    if (!byBranch.length) return null;
+    const reasons = await rows<{ reason: string; n: number }>(this.pool, `SELECT x.reason, COUNT(*) AS n FROM cdm_membership_exit x WHERE x.close_date > LAST_DAY(DATE_SUB(?, INTERVAL 1 MONTH)) AND x.close_date <= ?${wx} GROUP BY x.reason ORDER BY n DESC`, [monthEnd, monthEnd]);
+    const left = reasons.reduce((s, r) => s + Number(r.n), 0);
+    return {
+      label: label(monthEnd),
+      branches: byBranch.map((r) => ({ branch: r.branch, members: Number(r.members), joined: Number(r.joined), left: Number(r.left), net: Number(r.joined) - Number(r.left) })),
+      reasons: reasons.map((r) => ({ reason: r.reason, count: Number(r.n), pct: pct(Number(r.n), left) })),
     };
   }
 
