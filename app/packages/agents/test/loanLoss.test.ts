@@ -122,7 +122,15 @@ describe.skipIf(!hasHistory)('the loan-loss model on the warehouse', () => {
     expect(v.text).toMatch(/could be \*\*\$\d+\.\d\dM to \$\d+\.\d\dM higher\*\*/);
     const added = v.blocks![1]!.data.rows!;
     expect(added.at(-1)!.type).toBe('All loans');
-    expect(Number(added.at(-1)!.full)).toBeCloseTo(w.full - w.lifetime, 0);
+    expect(added.at(-1)!.full).toBe(`$${((w.full - w.lifetime) / 1e6).toFixed(2)}M`);
+    // One money style in every row, and the types in the same order as the table above.
+    expect(added.every((r) => /^\$\d+\.\d\dM$/.test(String(r.half)) && /^\$\d+\.\d\dM$/.test(String(r.full)))).toBe(true);
+    const above = v.blocks![0]!.data.rows!.map((r) => r.type);
+    const here = added.slice(0, -1).map((r) => r.type);
+    expect(here).toEqual(above.filter((t) => here.includes(t)));
+    // The method sits under the tables, not in the lead.
+    expect(v.text).not.toContain('Treat this as a check');
+    expect((v.blocks!.at(-1) as unknown as { type: string; data: { message: string } }).data.message).toContain('capped at double');
   });
 
   it('needs Predictive Analytics in your access', async () => {
