@@ -24,6 +24,7 @@
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import mysql from 'mysql2/promise';
+import { bankFiledPeerRows } from './benchmarks.ts';
 import { tiedLoanExpense } from './allowanceTie.ts';
 import { netWorthRatio, TIE_LINES, tiedNetWorth } from './capitalTie.ts';
 import { ADMIN_DB_URL, dbSsl } from './db.ts';
@@ -137,6 +138,18 @@ async function ncuaUniverse(c: Conn) {
   const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
   for (const table of ['ncua_cu', 'ncua_period']) await c.query(`GRANT SELECT ON \`${db!.d}\`.\`${table}\` TO 'dinext'@'%'`);
   return `${file.creditUnions.length} credit unions, ${file.quarters.length} quarters`;
+}
+
+/** The bank scorecard's peer medians from FDIC Call Report data, in place of the illustrative figures. */
+async function bankPeers(c: Conn) {
+  const rows = bankFiledPeerRows();
+  for (const [, metric, value, source] of rows) {
+    await c.query("DELETE FROM fin_benchmark WHERE kind = 'peer' AND metric = ?", [metric]);
+    await c.query("INSERT INTO fin_benchmark (kind, metric, value, source) VALUES ('peer', ?, ?, ?)", [metric, value, source]);
+  }
+  // No bank files either of these, so no peer figure is better than a made-up one.
+  await c.query("DELETE FROM fin_benchmark WHERE kind = 'peer' AND metric IN ('delinquency_ratio_60_plus', 'member_growth')");
+  return `${rows.length} peer medians from FDIC filings`;
 }
 
 async function once(c: Conn, id: string, step: () => Promise<string>) {
@@ -463,6 +476,7 @@ for (const t of TENANTS) {
     if (await has(c, 'esp_com_items')) await once(c, 'e3-renewals', () => renewals(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (await has(c, 'esp_com_items')) await once(c, 'e3-leavers', () => leavers(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (await has(c, 'esp_com_items')) await once(c, `referrals-fresh-${ago(0)}`, () => referralsFresh(c));
+    if (!cu && (await has(c, 'fin_benchmark'))) await once(c, 'fdic-bank-peers-2026-06', () => bankPeers(c));
     if (cu) {
       if (await has(c, 'cr_value')) await once(c, 'allowance-ties', () => allowanceTies(c));
       if (await has(c, 'cr_value')) await once(c, 'capital-ties', () => capitalTies(c));

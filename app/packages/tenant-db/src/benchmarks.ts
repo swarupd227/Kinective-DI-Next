@@ -1,7 +1,9 @@
 // The board's yardsticks: this year's plan (budget) for each headline measure, and the peer median the
 // institution compares itself with. Plans are the demo institutions' own. A credit union's peer figures are
-// medians for federally insured credit unions over $1B, which DI computes from NCUA's 5300 files; a bank's
-// are illustrative ($1–3B community banks), not any institution's or regulator's published figures.
+// medians for federally insured credit unions over $1B, which DI computes from NCUA's 5300 files; a bank's are
+// medians for commercial banks with $1–3B in assets, computed from FDIC Call Report data. Only the share
+// price measures, which no Call Report carries, are still illustrative.
+import { FDIC_PEER_COUNT, FDIC_PEER_MEASURES } from './fdicPeers.ts';
 import { CU_PEER_ORDER, ncuaPeerMedian, ncuaPeerSource } from './ncuaPeerSource.ts';
 
 export const BENCHMARK_DDL = [
@@ -112,7 +114,15 @@ export function budgetSeed(institutionType: 'credit_union' | 'bank') {
 type Row = [kind: 'plan' | 'peer', metric: string, value: number, source: string];
 const PLAN_CU = '2026 budget, approved by the board in December 2025';
 const PLAN_BANK = '2026 budget, approved by the board in December 2025';
+// Share price measures are not on a Call Report, so their peer figures stay illustrative.
 const PEER_BANK = 'Peer median: commercial banks $1–3B in assets, Q2 2026 (illustrative)';
+const PEER_FDIC = `Peer median: ${FDIC_PEER_COUNT} commercial banks $1–3B in assets, Q2 2026, computed by DI from FDIC Call Report data`;
+/**
+ * The measures whose peer median comes from banks' own filings. Delinquency and customer growth have none:
+ * Call Reports count loans 90 days past due rather than 60, and do not count customers.
+ */
+export const BANK_FILED_PEERS = ['return_on_assets', 'net_interest_margin', 'efficiency_ratio', 'net_worth_ratio', 'net_charge_off_ratio', 'loan_to_share_ratio', 'loan_growth', 'deposit_growth', 'non_interest_income_share', 'provision_to_average_loans', 'allowance_to_loans'];
+export const bankFiledPeerRows = () => BANK_FILED_PEERS.map((metric) => ['peer' as const, metric, FDIC_PEER_MEASURES[metric]!.median, PEER_FDIC] as Row);
 
 export function benchmarks(institutionType: 'credit_union' | 'bank'): Row[] {
   if (institutionType === 'bank') {
@@ -122,30 +132,18 @@ export function benchmarks(institutionType: 'credit_union' | 'bank'): Row[] {
       ['plan', 'efficiency_ratio', 62, PLAN_BANK],
       ['plan', 'net_worth_ratio', 10.25, PLAN_BANK],
       ['plan', 'net_charge_off_ratio', 0.3, PLAN_BANK],
-      ['peer', 'return_on_assets', 1.05, PEER_BANK],
-      ['peer', 'net_interest_margin', 3.45, PEER_BANK],
-      ['peer', 'efficiency_ratio', 62.5, PEER_BANK],
-      ['peer', 'net_worth_ratio', 10.6, PEER_BANK],
-      ['peer', 'net_charge_off_ratio', 0.22, PEER_BANK],
+      ...bankFiledPeerRows(),
       ['plan', 'delinquency_ratio_60_plus', 0.55, PLAN_BANK],
       ['plan', 'loan_to_share_ratio', 80, PLAN_BANK],
       ['plan', 'loan_growth', 5, PLAN_BANK],
       ['plan', 'deposit_growth', 4, PLAN_BANK],
       ['plan', 'member_growth', 1.5, PLAN_BANK],
-      ['peer', 'delinquency_ratio_60_plus', 0.62, PEER_BANK],
-      ['peer', 'loan_to_share_ratio', 84.5, PEER_BANK],
-      ['peer', 'loan_growth', 4.1, PEER_BANK],
-      ['peer', 'deposit_growth', 3.2, PEER_BANK],
-      ['peer', 'member_growth', 1.0, PEER_BANK],
       ['plan', 'non_interest_income_share', 15, PLAN_BANK],
-      ['peer', 'non_interest_income_share', 19.5, PEER_BANK],
       ['plan', 'tbv_per_share_growth', 7, PLAN_BANK],
       ['peer', 'tbv_per_share_growth', 6.5, PEER_BANK],
       ['peer', 'price_to_tangible_book', 1.2, PEER_BANK],
       ['peer', 'price_to_earnings', 11.5, PEER_BANK],
       ['plan', 'provision_to_average_loans', 0.3, PLAN_BANK],
-      ['peer', 'provision_to_average_loans', 0.24, PEER_BANK],
-      ['peer', 'allowance_to_loans', 1.25, PEER_BANK],
     ];
   }
   return [
