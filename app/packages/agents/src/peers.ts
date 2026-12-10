@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { ChartBlock } from '@dinext/block-schemas';
 import { CoreError } from '@dinext/di-core';
-import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, PEER_GROUP_FLOOR, peerAt, peerLabel, peerMargin, peerMembers, peerQuarter, peerStats, peerTrendQuarters, peerValue, savedPeers, type MarginParts, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
+import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, loadPeerUniverse, PEER_GROUP_FLOOR, peerAt, peerLabel, peerMargin, peerMembers, peerQuarter, peerStats, peerTrendQuarters, peerValue, savedPeers, type MarginParts, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
 import { newBlockId } from './answer.ts';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import { besidePeers, peerHair, type ScorecardRow } from './scorecard.ts';
@@ -72,7 +72,8 @@ export function readFilter(said: string): PeerDefinition {
   } else {
     const over = new RegExp(String.raw`\b(?:over|above|more than)\s+${money}`, 'i').exec(said);
     const under = new RegExp(String.raw`\b(?:under|below|less than|up to)\s+${money}`, 'i').exec(said);
-    if (over && amount(over[1]!, over[2]) > 1e9) d.min = amount(over[1]!, over[2]);
+    // "Over $1B" is the default group, so it needs no floor of its own.
+    if (over && amount(over[1]!, over[2]) !== 1e9) d.min = amount(over[1]!, over[2]);
     if (under) d.max = amount(under[1]!, under[2]);
   }
   // Names, not codes: "in", "or" and "me" are words. The longest first, so West Virginia is not Virginia.
@@ -433,6 +434,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
         input: z.object({ names: z.array(z.string().min(2).max(80)).min(1).max(8) }).strict(),
         run: async (a: { names: string[] }, ctx) => {
           need(ctx);
+          await loadPeerUniverse(deps.pool);
           const chosen: NcuaMember[] = [];
           const unsure: string[] = [];
           for (const n of a.names) {
@@ -453,6 +455,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
           need(ctx);
           const assets = await deps.assets();
           if (!assets) return { text: 'DI has no filed total assets for us to measure size against.' };
+          await loadPeerUniverse(deps.pool);
           return side(spec, ctx, closestInSize(assets, 4), `Nearest our ${size(assets)} of assets:`);
         },
       },

@@ -18,8 +18,11 @@
 //                    neglected; recorded by date, so running the patch on a later day freshens them again
 //   allowance-ties   the loan credit loss expense is set so the allowance rolls forward from each filing to
 //                    the next; compensation takes the other side, so net income and net worth are unchanged
+//   ncua-universe    every federally insured credit union and its quarterly measures, for choosing peers of any size
 //   capital-ties     earlier quarters' net worth on the 5300 follows from the net income since, so a change
 //                    in the ratio can be traced to earnings and asset growth; the filing quarter is unchanged
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import mysql from 'mysql2/promise';
 import { tiedLoanExpense } from './allowanceTie.ts';
 import { netWorthRatio, TIE_LINES, tiedNetWorth } from './capitalTie.ts';
@@ -111,6 +114,29 @@ async function peerGroupTable(c: Conn) {
   const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
   for (const table of ['fin_peer_group', 'fin_peer_quarter', 'fin_benchmark']) await c.query(`GRANT INSERT, UPDATE ON \`${db!.d}\`.\`${table}\` TO 'dinext'@'%'`);
   return 'peer group can be saved';
+}
+
+/**
+ * Every federally insured credit union, of any size, with each measure and the margin parts by quarter,
+ * from NCUA's quarterly 5300 files (data/ncua-credit-unions.json.gz, written by scripts/ncua-peers.py).
+ * Peer choices read these tables, so a group can be any size, in any state.
+ */
+async function ncuaUniverse(c: Conn) {
+  const file = JSON.parse(gunzipSync(readFileSync(new URL('../data/ncua-credit-unions.json.gz', import.meta.url))).toString('utf-8')) as { measures: string[]; quarters: string[]; creditUnions: [string, string, string, string, number, (number[] | null)[]][] };
+  // One row per credit union, its quarters in a JSON column: the app reads them all at once, and one row each loads far faster than one per quarter.
+  await c.query('DROP TABLE IF EXISTS ncua_quarter');
+  await c.query('DROP TABLE IF EXISTS ncua_cu');
+  await c.query('CREATE TABLE IF NOT EXISTS ncua_cu (charter VARCHAR(10) PRIMARY KEY, name VARCHAR(120) NOT NULL, city VARCHAR(60) NOT NULL, state CHAR(2) NOT NULL, assets BIGINT NOT NULL, quarters LONGTEXT NOT NULL, KEY ncua_cu_assets (assets), KEY ncua_cu_state (state))');
+  await c.query('CREATE TABLE IF NOT EXISTS ncua_period (idx TINYINT PRIMARY KEY, quarter_end DATE NOT NULL, measures VARCHAR(400) NOT NULL)');
+  await c.query('DELETE FROM ncua_cu');
+  await c.query('DELETE FROM ncua_period');
+  await c.query('INSERT INTO ncua_period VALUES ?', [file.quarters.map((end, i) => [i, end, JSON.stringify(file.measures)])]);
+  for (let i = 0; i < file.creditUnions.length; i += 200) {
+    await c.query('INSERT INTO ncua_cu VALUES ?', [file.creditUnions.slice(i, i + 200).map(([charter, name, city, state, assets, quarters]) => [charter, name, city, state, assets, JSON.stringify(quarters)])]);
+  }
+  const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
+  for (const table of ['ncua_cu', 'ncua_period']) await c.query(`GRANT SELECT ON \`${db!.d}\`.\`${table}\` TO 'dinext'@'%'`);
+  return `${file.creditUnions.length} credit unions, ${file.quarters.length} quarters`;
 }
 
 async function once(c: Conn, id: string, step: () => Promise<string>) {
@@ -444,6 +470,7 @@ for (const t of TENANTS) {
       if (await has(c, 'fin_benchmark')) await once(c, 'nw-ncua-peers-2026-06', () => netWorthPeers(c));
       if (await has(c, 'fin_benchmark')) await once(c, 'ncua-scorecard-peers-2026-06', () => scorecardPeers(c));
       if (await has(c, 'fin_peer_quarter')) await once(c, 'peer-group', () => peerGroupTable(c));
+      if (await has(c, 'fin_peer_quarter')) await once(c, 'ncua-universe-v2-2026-06', () => ncuaUniverse(c));
       if ((await has(c, 'cr_value')) && (await has(c, 'gl_balance_month'))) await once(c, 'gl-borrowing-interest', () => borrowingInterest(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-referrals', () => sofia(c));
       if (await has(c, 'esp_com_items')) await once(c, 's3-sofia-recent', () => sofiaRecent(c));

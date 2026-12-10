@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateBlock, type Block, type TableBlock } from '@dinext/block-schemas';
 import { ApprovalStore } from '@dinext/di-core';
 import { SemanticService } from '@dinext/semantic';
-import { savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
+import { loadPeerUniverse, savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { ModuleGateway, PEERS_REQUEST, peersModule, readFilter, readNames, runModuleOffline, type ModuleSpec, type RunSink } from '../src/index.ts';
 import { readMeasure } from '../src/peers.ts';
 import { boardAnalyses, boardScorecard } from '../src/scorecard.ts';
@@ -16,6 +16,8 @@ describe('reading a peer request', () => {
     expect(readFilter('How do we look against Washington credit unions over $1B?')).toEqual({ state: 'WA' });
     expect(readFilter('Compare us with West Virginia credit unions')).toEqual({ state: 'WV' });
     expect(readFilter('Make credit unions from $1B to $2B our peer group')).toEqual({ min: 1e9, max: 2e9 });
+    expect(readFilter('Compare us with credit unions under $500 million')).toEqual({ max: 5e8 });
+    expect(readFilter('Compare us with credit unions over $500M')).toEqual({ min: 5e8 });
   });
   it('tells named credit unions from a described group', () => {
     expect(readNames('Compare us with BECU, Gesa and Numerica.')).toEqual(['BECU', 'Gesa', 'Numerica']);
@@ -64,6 +66,14 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     await pool.query('DELETE FROM fin_peer_group').catch(() => {});
   });
 
+  it('compares with credit unions under $1B once every one is loaded', async () => {
+    // The demo patch loads them; without it only those over $1B are known.
+    if (!(await loadPeerUniverse(pool))) return;
+    const mid = await ask('Compare us with credit unions from $100M to $500M');
+    expect(mid.text).toMatch(/Against \*\*[\d,]{3,} credit unions from \$100M to \$500M in assets\*\*/);
+    const small = await ask('Compare us with credit unions under $500M');
+    expect(small.text).toMatch(/credit unions under \$500M in assets/);
+  });
   it('compares with a size group and a state, naming the count', async () => {
     const size = await ask('Compare us with credit unions from $1B to $3B');
     expect(size.text).toMatch(/Against \*\*302 credit unions from \$1B to \$3B in assets\*\* \(Q2 2026\)/);

@@ -193,6 +193,53 @@ def write_margin(paths):
         )
 
 
+def write_universe(paths):
+    """Every federally insured credit union, of any size, with each measure and the margin parts in each
+    quarter loaded: data/ncua-credit-unions.json.gz, which the demo patch loads into the ncua_cu and
+    ncua_quarter tables. Rows are [charter, name, city, state, assets, quarters], one entry per quarter:
+    the ten measures, then loan interest, other interest income, interest paid and loans (percent of assets),
+    or null where the credit union filed nothing that quarter."""
+    import gzip
+    folder = os.path.dirname(paths[-1])
+    cache = {}
+
+    def of(quarter):
+        if quarter not in cache:
+            cache[quarter] = accounts(os.path.join(folder, f'call-report-data-{quarter}.zip'))
+        return cache[quarter]
+
+    quarters = [p[-11:-4] for p in paths]
+    now = of(quarters[-1])
+    group = [c for c, r in now.items() if r.get('CU_TYPE') in ('1', '2') and (number(r, '010') or 0) > 0]
+    out = {c: [] for c in group}
+    for q in quarters:
+        year, month = int(q[:4]), q[5:]
+        this, year_ago, year_end = of(q), of(f'{year - 1}-{month}'), of(f'{year - 1}-12')
+        annual = 12 / int(month)
+        for c in group:
+            row = this.get(c)
+            if not row or not number(row, '010'):
+                out[c].append(None)
+                continue
+            ratios = ratios_of(row, year_ago.get(c), year_end.get(c), int(month))
+            entry = [None if k not in ratios else round(ratios[k], 3) for k in MEASURES]
+            try:
+                loans = number(row, '110') - (number(row, '119') or 0)
+                of_assets = lambda v: round(v * annual / number(row, '010') * 100, 3)
+                entry += [of_assets(loans), of_assets(number(row, '115') - loans), of_assets(number(row, '350')), round(number(row, '025B') / number(row, '010') * 100, 2)]
+            except (TypeError, ZeroDivisionError):
+                entry += [None, None, None, None]
+            out[c].append(entry)
+        cache.pop(f'{year - 2}-{month}', None)
+    ends = [f'{q}-{30 if q[5:] in ("06", "09") else 31}' for q in quarters]
+    rows = [[c, now[c]['CU_NAME'].strip(), now[c]['CITY'].strip(), now[c]['STATE'].strip(), round(number(now[c], '010')), out[c]] for c in sorted(group, key=lambda c: -number(now[c], '010'))]
+    target = os.path.join(os.path.dirname(OUT), '..', 'data')
+    os.makedirs(target, exist_ok=True)
+    with gzip.open(os.path.join(target, 'ncua-credit-unions.json.gz'), 'wt', encoding='utf-8', compresslevel=9) as f:
+        json.dump({'measures': MEASURES, 'quarters': ends, 'creditUnions': rows}, f, separators=(',', ':'))
+    print('credit unions written:', len(rows))
+
+
 def main(folder):
     paths = sorted(p for p in glob.glob(os.path.join(folder, 'call-report-data-*.zip')) if p[-11:-4] >= FIRST)
     found = [quarter(p) for p in paths]
