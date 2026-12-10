@@ -17,7 +17,7 @@ const peersAsOf = () => {
   return `${year}-${['03-31', '06-30', '09-30', '12-31'][Number(q!.slice(1)) - 1]}`;
 };
 
-const pct = (v: number | null, places: number) => (v === null ? '—' : `${v.toFixed(places)}%`);
+const pct = (v: number | null, places: number) => (v === null ? '—' : `${v.toFixed(places)}%`.replace('-', '\u2212'));
 const size = (v: number) => `$${(v / 1e9).toFixed(2)}B`;
 const text = (field: string, headerName: string) => ({ field, headerName, type: 'text' as const });
 const named = (m: NcuaMember) => `${m[1]} (${m[2]}, ${m[3]})`;
@@ -67,7 +67,20 @@ const MEASURE_WORDS: [RegExp, string][] = [
 /** The one measure a trend question is about; none when it asks about all of them. */
 export const readMeasure = (said: string) => MEASURE_WORDS.find(([r]) => r.test(said))?.[1];
 
-const quarterOf = (end: string) => `Q${Number(end.slice(5, 7)) / 3} ${end.slice(0, 4)}`;
+const quarterOf = (end: string) => `Q${Math.ceil(Number(end.slice(5, 7)) / 3)} ${end.slice(0, 4)}`;
+
+/** The quarter our latest figures are for, which is later than the peers' latest filings. */
+const oursQuarter = (rows: ScorecardRow[]) => {
+  const end = rows.find((r) => r.ends?.length)?.ends?.at(-1);
+  return end ? quarterOf(end) : 'latest';
+};
+
+/** Says so when every one of a group is smaller, or larger, than we are. */
+const sizeNote = (members: NcuaMember[], assets: number | null) => {
+  if (!assets || !members.length) return '';
+  const which = members.every((m) => m[4] < assets) ? 'smaller' : members.every((m) => m[4] > assets) ? 'larger' : '';
+  return which ? ` All ${members.length} are ${which} than us (${size(assets)}).` : '';
+};
 
 const amount = (n: string, unit: string | undefined) => Number(n) * (/^m/i.test(unit ?? '') ? 1e6 : 1e9);
 
@@ -128,7 +141,11 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     const rows = await deps.scorecard();
     const ahead: string[] = [];
     const behind: string[] = [];
-    const found = rows.map((r) => {
+    const assets = await deps.assets();
+    const ourQ = oursQuarter(rows);
+    // A bank's Call Report has no 60-day delinquency or customer count: no row is better than a row of dashes.
+    const compared = rows.filter((r) => !bank || peerStats(members, r.key));
+    const found = compared.map((r) => {
       const s = peerStats(members, r.key);
       const ours = r.actual === null ? null : Number(r.actual.toFixed(r.places));
       const beats = ours === null || r.good === 'target' ? null : groupBeaten(members, r.key, ours, r.good);
@@ -143,12 +160,13 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     });
     const { better, judged } = standing(rows, (r) => peerStats(members, r.key)?.median ?? null);
     const standouts = [ahead.length ? `ahead on ${some(ahead)}` : '', behind.length ? `behind on ${some(behind)}` : ''].filter(Boolean).join('; ').replace(/^./, (c) => c.toUpperCase());
-    const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('against', 'Us (% beaten)'), text('count', 'Filed')], found, peersAsOf());
-    const list = moduleTable(spec, members.length > 20 ? 'Group’s 20 largest' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', One), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
+    const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', `Ours, ${ourQ}`), text('median', `Median, ${peerQuarter()}`), text('against', 'Vs peers (% we beat)'), text('count', 'Filed')], found, peersAsOf());
+    const near = assets ? [...members].sort((a, b) => Math.abs(a[4] - assets) - Math.abs(b[4] - assets)) : members;
+    const list = moduleTable(spec, members.length > 20 ? (assets ? 'The 20 closest to our size' : 'Group’s 20 largest') : 'Who is in the group', ctx.runId, 'peers.members', [text('name', One), text('place', 'City'), text('assets', 'Total assets')], near.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
     const saved = await savedPeers(deps.pool);
     const same = JSON.stringify(saved.definition) === JSON.stringify(d);
     return {
-      text: `Against **${members.length} ${label}** (${peerQuarter()}), we are in line with or better than the median on **${better} of ${judged}** measures.${standouts ? ` ${standouts}.` : ''} ${DEMO}`,
+      text: `Against **${members.length} ${label}** (our ${ourQ} against their ${peerQuarter()} filings, the latest), we are in line with or better than the median on **${better} of ${judged}** measures.${standouts ? ` ${standouts}.` : ''}${sizeNote(members, assets)} ${DEMO}`,
       blocks: [table, list],
       suggestions: same ? ['What is our peer group?'] : [isDefaultPeers(d) ? 'Reset our peer group' : `Make ${phrase(d)} our peer group`, 'What is our peer group?'],
     };
@@ -179,14 +197,14 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       'Side by side',
       ctx.runId,
       'peers.side',
-      [text('measure', 'Measure'), text('ours', 'Ours (demo)'), ...shown.map((m, i) => text(`c${i}`, m[1]))],
+      [text('measure', 'Measure'), text('ours', `Ours, ${oursQuarter(rows)}`), ...shown.map((m, i) => text(`c${i}`, m[1].slice(0, 60)))],
       [
-        ...rows.map((r) => ({ measure: r.label, ours: pct(r.actual, r.places), ...Object.fromEntries(shown.map((m, i) => [`c${i}`, pct(peerValue(m, r.key), r.places)])) })),
         { measure: 'Total assets', ours: assets ? size(assets) : '—', ...Object.fromEntries(shown.map((m, i) => [`c${i}`, size(m[4])])) },
+        ...rows.filter((r) => !bank || shown.some((m) => peerValue(m, r.key) !== null)).map((r) => ({ measure: r.label, ours: pct(r.actual, r.places), ...Object.fromEntries(shown.map((m, i) => [`c${i}`, pct(peerValue(m, r.key), r.places)])) })),
       ],
       peersAsOf(),
     );
-    return { text: `${lead} ${shown.map(named).join('; ')}. ${takeaway ? `We are ${takeaway}. ` : ''}${peerQuarter()} filings. ${DEMO}`, blocks: [table], suggestions: ['What is our peer group?'] };
+    return { text: `${lead} ${shown.map(named).join('; ')}. ${takeaway ? `We are ${takeaway}. ` : ''}Theirs are ${peerQuarter()} filings, the latest; ours are ${oursQuarter(rows)}. ${DEMO}`, blocks: [table], suggestions: ['What is our peer group?'] };
   };
 
   // Us against the saved peer group over the quarters both have: whether we gained or lost ground.
@@ -262,7 +280,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       };
       // The chart keeps the peers' longer path; the table covers the quarters we can compare.
       const listed = [...history].reverse().filter((h) => !has || h.ours !== null);
-      const table = moduleTable(spec, `${one.label} by quarter`, ctx.runId, 'peers.trend_quarters', [text('quarter', 'Quarter'), ...(has ? [text('ours', 'Ours')] : []), text('median', 'Their median'), ...(has && one.good !== 'target' ? [text('rank', 'Us (% beaten)')] : [])], listed.map((h) => ({ quarter: quarterOf(h.end), ...(has ? { ours: pct(h.ours, one.places) } : {}), median: pct(h.median, one.places), ...(has && one.good !== 'target' ? { rank: rank(one, h.end) } : {}) })), peersAsOf());
+      const table = moduleTable(spec, `${one.label} by quarter`, ctx.runId, 'peers.trend_quarters', [text('quarter', 'Quarter'), ...(has ? [text('ours', 'Ours')] : []), text('median', 'Their median'), ...(has && one.good !== 'target' ? [text('rank', '% we beat')] : [])], listed.map((h) => ({ quarter: quarterOf(h.end), ...(has ? { ours: pct(h.ours, one.places) } : {}), median: pct(h.median, one.places), ...(has && one.good !== 'target' ? { rank: rank(one, h.end) } : {}) })), peersAsOf());
       return { text: `${lead} Peers: ${members.length} ${label}. ${DEMO}`, blocks: [chart, table], suggestions: [...(one.key === 'net_interest_margin' ? ['Why is our margin behind peers?'] : []), 'Are we gaining or losing ground on peers?'] };
     }
 
@@ -273,13 +291,13 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       `${span} against ${members.length} peers`,
       ctx.runId,
       'peers.trend',
-      [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('rank', 'Us (% beaten)'), text('ground', 'Ground')],
-      rows.map((r) => ({
+      [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Median now'), text('rank', '% we beat'), text('ground', 'Ground')],
+      rows.filter((r) => !bank || peerAt(members, r.key, to)).map((r) => ({
         measure: r.label,
         ours: noHistory(r) ? (r.actual === null ? '—' : `${pct(r.actual, r.places)} today`) : pair(pct(ours(r, from), r.places), pct(ours(r, to), r.places)),
-        median: pair(pct(peerAt(members, r.key, from)?.median ?? null, r.places), pct(peerAt(members, r.key, to)?.median ?? null, r.places)),
+        median: pct(peerAt(members, r.key, to)?.median ?? null, r.places),
         rank: pair(rank(r, from), rank(r, to)),
-        ground: r.good === 'target' ? 'No better way' : noHistory(r) ? 'No history' : ground(r),
+        ground: r.good === 'target' ? 'Not ranked' : noHistory(r) ? 'No history' : ground(r),
       })),
       peersAsOf(),
     );
@@ -296,7 +314,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     const stillBehind = gained.filter((r) => besidePeers(ours(r, to), peerAt(members, r.key, to)?.median ?? null, r.good as 'up' | 'down', r.places) < 0);
     return {
       text: sentence
-        ? `**${verdict}** From ${span} (the latest ${bank ? 'FDIC' : 'NCUA'} filings), against ${members.length} ${label}, we ${sentence}.${stillBehind.length ? ` We are still behind the median on ${all(stillBehind)}.` : ''} Held means our gap to the median moved by no more than 3 in the last digit. ${DEMO}`
+        ? `**${verdict}** From ${span} (the latest ${bank ? 'FDIC' : 'NCUA'} filings), against ${members.length} ${label}, we ${sentence}.${stillBehind.length ? ` We are still behind the median on ${all(stillBehind)}.` : ''}${held.length ? ' Held means our gap to the median moved by no more than 3 in the last digit.' : ''} ${DEMO}`
         : `There is nothing to judge yet from ${span}. ${DEMO}`,
       blocks: [table],
       suggestions: [lost[0] ? `How has our ${inWords(lost[0].label)} moved against peers?` : 'How has our margin moved against peers?', 'What is our peer group?'],
@@ -395,7 +413,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       : `We're **${side((now.ourMargin - medNow) * 100)}** the peer median in ${quarterOf(to)} (${pct(now.ourMargin, 2)} against ${pct(medNow, 2)}; one bp, or basis point, is 0.01%).`;
     const since = !span || medThen === undefined || medNow === undefined ? '' : ` In ${quarterOf(from)} we were ${side((then.ourMargin - medThen) * 100)} it. Most of the change since is ${moved.said}, ${bp(nowN.n[moved.key] - thenN.n[moved.key])}.`;
     return {
-      text: `${head}${since} Against the peer average the gap is ${Math.abs(nowN.total)} bp and splits into ${parts.slice(0, -1).join(', ')}${parts.length > 1 ? ' and ' : ''}${parts.at(-1) ?? 'nothing material'}.`,
+      text: `${head}${since} Against the peer average the gap is ${Math.abs(nowN.total)} bp and splits into ${parts.slice(0, -1).join(', ')}${parts.length > 1 ? ' and ' : ''}${parts.at(-1) ?? 'nothing material'}. Peers: ${members.length} ${label}.`,
       blocks: [table],
       suggestions: [moved.key === 'cost' ? 'What is our cost of funds?' : moved.key === 'mix' ? 'Show loan balances by category' : 'What is our yield on assets?', 'Are we gaining or losing ground on peers?'],
     };
@@ -516,9 +534,9 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
               summary: `Make ${members.length} ${peerLabel(a)} our peer group`,
               changes: [
                 { label: 'Peer group', before: `${now.length} ${peerLabel(saved.definition)}`, after: `${members.length} ${peerLabel(a)}` },
-                ...rows.map((r) => ({ label: `${r.label}, peer median`, before: pct(r.peer, r.places), after: pct(peerStats(members, r.key)?.median ?? null, r.places) })),
+                ...rows.filter((r) => !bank || r.peer !== null || peerStats(members, r.key)).map((r) => ({ label: `${r.label}, peer median`, before: pct(r.peer, r.places), after: pct(peerStats(members, r.key)?.median ?? null, r.places) })),
               ],
-              text: `This would measure us against **${members.length} ${peerLabel(a)}** everywhere DI compares with peers: the scorecard, ${bank ? 'loan-loss, fee income' : 'net worth, charge-off'}, CAMELS and budget answers. Today we are in line with or better than peers on **${today.better} of ${today.judged}** measures; against this group it would be **${then.better} of ${then.judged}**. ${groupSource(a, members.length)}.`,
+              text: `This would measure us against **${members.length} ${peerLabel(a)}** everywhere DI compares with peers: the scorecard, ${bank ? 'loan-loss, fee income' : 'net worth, charge-off'}, CAMELS and budget answers. Today we are in line with or better than peers on **${today.better} of ${today.judged}** measures; against this group it would be **${then.better} of ${then.judged}**.${sizeNote(members, await deps.assets())} ${groupSource(a, members.length)}.`,
               done: `Saved. Our peers are now ${members.length} ${peerLabel(a)}.`,
               risk: 'medium',
               apply: a,

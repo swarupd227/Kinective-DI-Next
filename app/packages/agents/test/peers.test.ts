@@ -83,7 +83,7 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
   });
   it('compares with a size group and a state, naming the count', async () => {
     const size = await ask('Compare us with credit unions from $1B to $3B');
-    expect(size.text).toMatch(/Against \*\*302 credit unions from \$1B to \$3B in assets\*\* \(Q2 2026\)/);
+    expect(size.text).toMatch(/Against \*\*302 credit unions from \$1B to \$3B in assets\*\* \(our Q3 2026 against their Q2 2026 filings/);
     expect((size.blocks[0] as TableBlock).data.rows).toHaveLength(10);
     const state = await ask('How do we look against Washington credit unions?');
     expect(state.text).toMatch(/18 Washington credit unions/);
@@ -106,7 +106,7 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     expect(one.text).toMatch(/^Our net interest margin went from \d+ bp (above|below) the peer median in Q3 2025 to \*\*\d+ bp (above|below)\*\* it in Q2 2026/);
     expect(one.blocks.map((b) => b.type)).toEqual(['chart', 'table']);
     const growth = await ask('How has our loan growth moved against peers?');
-    expect(growth.text).toMatch(/^Our loan growth is \*\*-?\d+\.\d%\*\* today against a peer median of/);
+    expect(growth.text).toMatch(/^Our loan growth is \*\*[-\u2212]?\d+\.\d%\*\* today against a peer median of/);
     expect((growth.blocks[1] as TableBlock).data.columns).toHaveLength(2);
   });
   it('takes the margin gap apart so the parts add up to it', async () => {
@@ -131,7 +131,7 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     const { block } = await boardAnalyses(semantic, pool, 'credit_union').run('board.scorecard', 'R-board');
     const checked = validateBlock(block);
     expect(checked.ok, JSON.stringify(checked)).toBe(true);
-    expect((block as TableBlock).data.columns.map((c) => c.headerName)).toContain('Peers (% beaten)');
+    expect((block as TableBlock).data.columns.map((c) => c.headerName)).toContain('Vs peers (% we beat)');
   });
   it('proposes a saved group by approval, and saving it moves the scorecard', async () => {
     const card0 = await card();
@@ -194,8 +194,12 @@ describe.skipIf(!bankUp)('bank peer comparisons on the warehouse', () => {
   });
   it('compares by size, state and nearness', async () => {
     const size = await ask('Compare us with banks from $500M to $1B');
-    expect(size.text).toMatch(/Against \*\*\d+ commercial banks from \$500M to \$1B in assets\*\* \(Q2 2026\)/);
+    expect(size.text).toMatch(/Against \*\*\d+ commercial banks from \$500M to \$1B in assets\*\* \(our Q3 2026 against their Q2 2026 filings/);
     expect(size.text).toMatch(/FDIC Call Report filings/);
+    // Every bank under $1B is smaller than this $1.25B one, and the rows no bank files are left out.
+    expect(size.text).toMatch(/All \d+ are smaller than us/);
+    expect((size.blocks[0] as TableBlock).data.rows).toHaveLength(8);
+    expect((size.blocks[1] as TableBlock).data.rows!.map((r) => String(r.name)).join(' ')).not.toMatch(/NATIONAL ASSOCIATION/i);
     expect((await ask('Compare us with Texas banks')).text).toMatch(/Texas commercial banks from \$1B to \$3B/);
     expect((await ask('Which banks are closest to our size?')).blocks[0]!.type).toBe('table');
     expect((await ask('Compare us with Zzyzx Savers')).text).toMatch(/found no bank/);

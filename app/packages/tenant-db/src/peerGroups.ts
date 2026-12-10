@@ -40,6 +40,24 @@ interface Filed {
   quarters: string;
 }
 
+const SMALL_WORDS = ['of', 'and', 'the', 'in', 'for', 'at', 'on'];
+
+/** The FDIC files names in capitals: "FIRST BANK OF OHIO, NATIONAL ASSOCIATION" reads "First Bank of Ohio". */
+export function titled(filed: string) {
+  const s = filed.replace(/,?\s+NATIONAL ASSOCIATION\b/i, '').trim();
+  if (s !== s.toUpperCase()) return s;
+  return s
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w, i) => {
+      if (i && SMALL_WORDS.includes(w)) return w;
+      // Initials stay in capitals: "U.S.", "TBK", "USA". "St." and "Ft." are words.
+      if (/^(?:[a-z]\.){2,},?$|^[b-df-hj-np-tv-xz]{2,4},?$|^(?:usa|bmo),?$/.test(w) && !/^(?:st|ft|mt|jr|sr),?$/.test(w)) return w.toUpperCase();
+      return w.replace(/(^|[-/(.])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase()).replace(/^Mc([a-z])/, (_, c: string) => `Mc${c.toUpperCase()}`);
+    })
+    .join(' ');
+}
+
 /**
  * Turns the database's rows into a universe. Each row's quarters hold, per quarter, the ten shared
  * measures, then loan interest, other interest income, interest paid and loans, then a bank's own three.
@@ -57,7 +75,7 @@ function universeOf(found: Filed[], quarters: string[], measures: readonly strin
     const at = (e: (number | null)[] | null | undefined, i: number) => (bank && BANK_UNFILED.includes(measures[i]!) ? null : e?.[i < SHARED ? i : i + 4]);
     trends[r.id] = measures.map((_, i) => by.map((e) => round(at(e, i), 2)));
     margin[r.id] = by.map((e) => (e && e[SHARED] !== null && e[SHARED] !== undefined ? ([e[SHARED], e[SHARED + 1], e[SHARED + 2], e[SHARED + 3]] as MarginRow) : null));
-    members.push([r.id, r.name, r.city, r.state, Number(r.assets), measures.map((_, i) => round(at(by[last], i), 3)), trends[r.id]![SHARED - 1]!]);
+    members.push([r.id, bank ? titled(r.name) : r.name, bank ? titled(r.city) : r.city, r.state, Number(r.assets), measures.map((_, i) => round(at(by[last], i), 3)), trends[r.id]![SHARED - 1]!]);
     if (bank && !COMMERCIAL.includes(r.class!)) outside.add(r.id);
   }
   return { members, trends, quarters, margin, marginQuarters: quarters, outside };

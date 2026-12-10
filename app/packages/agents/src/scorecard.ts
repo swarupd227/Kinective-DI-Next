@@ -181,7 +181,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
         { field: 'vsPlan', headerName: 'Against plan', type: 'text' },
         { field: 'peer', headerName: 'Peer median', type: 'text' },
         // The rank sits with the verdict: a column of its own pushed the table off a desktop screen.
-        { field: 'vsPeer', headerName: s.rows.some((r) => r.beats != null) ? 'Peers (% beaten)' : 'Against peers', type: 'text' },
+        { field: 'vsPeer', headerName: s.rows.some((r) => r.beats != null) ? 'Vs peers (% we beat)' : 'Against peers', type: 'text' },
         { field: 'trend', headerName: 'Trend', type: 'text' },
       ];
       const block = moduleTable(
