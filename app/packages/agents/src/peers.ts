@@ -1,10 +1,11 @@
-// Choosing your peers: the credit union beside others picked by size, state or name, from NCUA's 5300
-// files, and saving a size or state group as the institution's peers by approval. Code writes every
-// answer and reads the request word for word: no model decides who is compared.
+// Choosing your peers: the institution beside others picked by size, state or name — a credit union
+// from NCUA's 5300 files, a bank from FDIC Call Report data — and saving a size or state group as its
+// peers by approval. Code writes every answer and reads the request word for word: no model decides
+// who is compared.
 import { z } from 'zod';
 import type { ChartBlock } from '@dinext/block-schemas';
 import { CoreError } from '@dinext/di-core';
-import { closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, loadPeerUniverse, PEER_GROUP_FLOOR, peerAt, peerLabel, peerMargin, peerMembers, peerQuarter, peerStats, peerTrendQuarters, peerValue, savedPeers, type MarginParts, savePeerGroup, STATES, type NcuaMember, type PeerDefinition, type Pool } from '@dinext/tenant-db';
+import { cuPeers, isDefaultPeers, PEER_GROUP_FLOOR, peerQuarter, STATES, type MarginParts, type NcuaMember, type PeerDefinition, type PeerSet, type Pool } from '@dinext/tenant-db';
 import { newBlockId } from './answer.ts';
 import { moduleTable, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import { besidePeers, peerHair, type ScorecardRow } from './scorecard.ts';
@@ -35,13 +36,22 @@ const standing = (rows: ScorecardRow[], median: (r: ScorecardRow) => number | nu
 const SAVE = /\b(?:make|save|set|use)\b.*\b(?:our|my|the) peer group\b|\bas (?:our|my) peer group\b|\breset (?:our|the) peer group\b/i;
 const SHOW = /\b(?:what|which|who)(?:'s| is| are)? (?:in )?(?:our|my) peer group\b|\bwho are our peers\b|\bshow (?:our|my|the) peer group\b/i;
 const CLOSEST = /\b(?:closest|nearest|similar) (?:to us )?(?:to |in )?(?:our )?size\b|\bcredit unions (?:our|of our) size\b/i;
-const NAMES = /\bcompare (?:us|ourselves|harborview) (?:with|to|against)\s+(.+?)[?.!]*$/i;
+const NAMES = /\bcompare (?:us|ourselves|harborview|coastal) (?:with|to|against)\s+(.+?)[?.!]*$/i;
 const FILTER = /\b(?:compare|look|stack up|benchmark|how do we|peer group)\b.*\bcredit unions\b|\bcredit unions (?:from|between|over|above|under|below)\b/i;
 // Over time. Net worth is left to its own agent, which already follows peers on it.
 const TREND = /^(?!.*\bnet worth\b)(?=.*\bpeers?\b).*\b(?:gaining|losing|gained|lost) (?:any )?ground\b|^(?!.*\bnet worth\b).*\bpeer trends?\b|^(?!.*\bnet worth\b).*\b(?:moved|changed|trended|trending|moving) (?:against|compared (?:with|to)|relative to|versus|vs\.?) (?:our )?peers\b|^(?!.*\bnet worth\b).*\b(?:against|with|to) (?:our )?peers over (?:time|the (?:last|past) (?:year|few quarters))\b/i;
 // Why the margin differs from peers'.
 const WHY_MARGIN = /\b(?:why|what(?:'s| is)?(?: driving| behind| explains))\b.*\b(?:margin|NIM)\b.*\bpeers?\b|\bwhy (?:have we|did we|are we) (?:lost|lose|losing) ground on (?:our )?(?:net interest )?(?:margin|NIM)\b/i;
-export const PEERS_REQUEST = new RegExp([SAVE, SHOW, CLOSEST, NAMES, FILTER, TREND, WHY_MARGIN].map((r) => r.source).join('|'), 'i');
+// A bank asks about banks. Its filter needs a comparing word or a size, since banks come up in other questions.
+const CLOSEST_BANKS = /\b(?:closest|nearest|similar) (?:to us )?(?:to |in )?(?:our )?size\b|\bbanks (?:our|of our) size\b/i;
+const BANK_FILTER = /\b(?:compare|stack up|benchmark|peer group)\b.*\bbanks\b|\bbanks (?:between|over|above|under|below)\b|\bbanks from \$/i;
+
+type Kind = 'credit_union' | 'bank';
+const wording = (kind: Kind) => (kind === 'bank' ? { closest: CLOSEST_BANKS, filter: BANK_FILTER } : { closest: CLOSEST, filter: FILTER });
+
+/** What the peer answers respond to, for a credit union or a bank. */
+export const peersRequest = (kind: Kind) => new RegExp([SAVE, SHOW, wording(kind).closest, NAMES, wording(kind).filter, TREND, WHY_MARGIN].map((r) => r.source).join('|'), 'i');
+export const PEERS_REQUEST = peersRequest('credit_union');
 
 const MEASURE_WORDS: [RegExp, string][] = [
   [/\b(?:net interest )?margin\b|\bNIM\b/i, 'net_interest_margin'],
@@ -62,7 +72,7 @@ const quarterOf = (end: string) => `Q${Number(end.slice(5, 7)) / 3} ${end.slice(
 const amount = (n: string, unit: string | undefined) => Number(n) * (/^m/i.test(unit ?? '') ? 1e6 : 1e9);
 
 /** The size and state a sentence asks for. */
-export function readFilter(said: string): PeerDefinition {
+export function readFilter(said: string, kind: Kind = 'credit_union'): PeerDefinition {
   const d: PeerDefinition = {};
   const money = String.raw`\$?(\d+(?:\.\d+)?)\s*(billion|million|bn|b|m)?\b`;
   const range = new RegExp(String.raw`\b(?:from|between)\s+${money}\s*(?:to|and|-|–)\s*${money}`, 'i').exec(said);
@@ -72,8 +82,8 @@ export function readFilter(said: string): PeerDefinition {
   } else {
     const over = new RegExp(String.raw`\b(?:over|above|more than)\s+${money}`, 'i').exec(said);
     const under = new RegExp(String.raw`\b(?:under|below|less than|up to)\s+${money}`, 'i').exec(said);
-    // "Over $1B" is the default group, so it needs no floor of its own.
-    if (over && amount(over[1]!, over[2]) !== 1e9) d.min = amount(over[1]!, over[2]);
+    // For a credit union "over $1B" is the default group, so it needs no floor of its own.
+    if (over && !(kind === 'credit_union' && amount(over[1]!, over[2]) === 1e9)) d.min = amount(over[1]!, over[2]);
     if (under) d.max = amount(under[1]!, under[2]);
   }
   // Names, not codes: "in", "or" and "me" are words. The longest first, so West Virginia is not Virginia.
@@ -85,21 +95,27 @@ export function readFilter(said: string): PeerDefinition {
 /** The names a "compare us with …" sentence lists; none when it is describing a group instead. */
 export function readNames(said: string): string[] {
   const rest = NAMES.exec(said.trim())?.[1];
-  if (!rest || /\bcredit unions\b|\bpeers?\b|\bplan\b|\bbudget\b|\blast (year|quarter|month)\b/i.test(rest)) return [];
+  if (!rest || /\bcredit unions\b|\bbanks\b|\bpeers?\b|\bplan\b|\bbudget\b|\blast (year|quarter|month)\b/i.test(rest)) return [];
   return rest.split(/\s*(?:,|;|\band\b)\s*/i).map((n) => n.trim()).filter(Boolean);
 }
 
-const phrase = (d: PeerDefinition) => peerLabel(d).replace(/ in assets$/, '');
-
 export interface PeerDeps {
   pool: Pool;
+  /** Whose peers: credit unions unless told otherwise. */
+  set?: PeerSet;
   scorecard: () => Promise<ScorecardRow[]>;
   /** The institution's total assets on its latest filing, where there is one. */
   assets: () => Promise<number | null>;
 }
 
 export function peersModule(deps: PeerDeps): ModuleSpec {
-  const DEMO = 'Our figures are demo data; the others are NCUA 5300 filings.';
+  const set = deps.set ?? cuPeers;
+  const bank = set.kind === 'bank';
+  const { load: loadPeers, members: peerMembers, label: peerLabel, value: peerValue, stats: peerStats, margin: peerMargin, beaten: groupBeaten, trendQuarters: peerTrendQuarters, at: peerAt, sourceLine: groupSource, find: findByName, closest: closestInSize, saved: savedPeers, save: savePeerGroup } = set;
+  const phrase = (d: PeerDefinition) => peerLabel(d).replace(/ in assets$/, '');
+  const One = bank ? 'Bank' : 'Credit union';
+  const request = peersRequest(set.kind);
+  const DEMO = `Our figures are demo data; the others are ${set.filings} filings.`;
   const need = (ctx: ModuleContext) => {
     if (!ctx.modules.includes('peers')) throw new CoreError('NO_ACCESS', 'Peer comparisons are not part of your access.');
   };
@@ -107,7 +123,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
   const group = async (spec: ModuleSpec, ctx: ModuleContext, d: PeerDefinition) => {
     const members = peerMembers(d);
     const label = peerLabel(d);
-    if (!members.length) return { text: `No federally insured credit union over $1B matches “${label}” in ${peerQuarter()}. DI holds only those over $1B.`, suggestions: ['What is our peer group?'] };
+    if (!members.length) return { text: `No federally insured ${set.one} matches “${label}” in ${peerQuarter()}.`, suggestions: ['What is our peer group?'] };
     if (members.length < PEER_GROUP_FLOOR) return side(spec, ctx, members, `There are only **${members.length}** ${label}, too few for a median or rank, so here they are side by side${members.length > NAMED_LIMIT ? ` (the ${NAMED_LIMIT} largest)` : ''}.`);
     const rows = await deps.scorecard();
     const ahead: string[] = [];
@@ -128,7 +144,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     const { better, judged } = standing(rows, (r) => peerStats(members, r.key)?.median ?? null);
     const standouts = [ahead.length ? `ahead on ${some(ahead)}` : '', behind.length ? `behind on ${some(behind)}` : ''].filter(Boolean).join('; ').replace(/^./, (c) => c.toUpperCase());
     const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', 'Ours'), text('median', 'Their median'), text('against', 'Us (% beaten)'), text('count', 'Filed')], found, peersAsOf());
-    const list = moduleTable(spec, members.length > 20 ? 'Group’s 20 largest' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', 'Credit union'), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
+    const list = moduleTable(spec, members.length > 20 ? 'Group’s 20 largest' : 'Who is in the group', ctx.runId, 'peers.members', [text('name', One), text('place', 'City'), text('assets', 'Total assets')], members.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
     const saved = await savedPeers(deps.pool);
     const same = JSON.stringify(saved.definition) === JSON.stringify(d);
     return {
@@ -280,7 +296,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     const stillBehind = gained.filter((r) => besidePeers(ours(r, to), peerAt(members, r.key, to)?.median ?? null, r.good as 'up' | 'down', r.places) < 0);
     return {
       text: sentence
-        ? `**${verdict}** From ${span} (the latest NCUA filings), against ${members.length} ${label}, we ${sentence}.${stillBehind.length ? ` We are still behind the median on ${all(stillBehind)}.` : ''} Held means our gap to the median moved by no more than 3 in the last digit. ${DEMO}`
+        ? `**${verdict}** From ${span} (the latest ${bank ? 'FDIC' : 'NCUA'} filings), against ${members.length} ${label}, we ${sentence}.${stillBehind.length ? ` We are still behind the median on ${all(stillBehind)}.` : ''} Held means our gap to the median moved by no more than 3 in the last digit. ${DEMO}`
         : `There is nothing to judge yet from ${span}. ${DEMO}`,
       blocks: [table],
       suggestions: [lost[0] ? `How has our ${inWords(lost[0].label)} moved against peers?` : 'How has our margin moved against peers?', 'What is our peer group?'],
@@ -293,20 +309,28 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     const { definition } = await savedPeers(deps.pool);
     const members = peerMembers(definition);
     const label = peerLabel(definition);
-    const [filed] = (await deps.pool.query("SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, code, amount FROM cr_value WHERE code IN ('010', '025B', '110', '119', '115', '350')")) as unknown as [{ q: string; code: string; amount: number }[]];
+    // The lines of our own report. A bank's margin is measured on earning assets (interest-bearing
+    // balances, securities and loans), a credit union's on total assets, as each one's peers are.
+    const codes = bank ? ['RCON0071', 'RCON1754', 'RCON1773', 'RCON2122', 'RIAD4010', 'RIAD4107', 'RIAD4073'] : ['010', '025B', '110', '119', '115', '350'];
+    const base = bank ? 'earning assets' : 'assets';
+    const [filed] = (await deps.pool.query("SELECT DATE_FORMAT(quarter_end, '%Y-%m-%d') AS q, code, amount FROM cr_value WHERE code IN (?)", [codes])) as unknown as [{ q: string; code: string; amount: number }[]];
     const ourParts = (end: string): MarginParts | null => {
       const of = (code: string) => {
         const row = filed.find((f) => f.q === end && f.code === code);
         return row ? Number(row.amount) : null;
       };
-      const [assets, loans, onLoans, income, paid] = [of('010'), of('025B'), of('110'), of('115'), of('350')];
+      const earning = ['RCON0071', 'RCON1754', 'RCON1773', 'RCON2122'].map(of);
+      const [assets, loans, onLoans, income, paid] = bank
+        ? [earning.some((v) => v === null) ? null : earning.reduce((n, v) => n! + v!, 0), of('RCON2122'), of('RIAD4010'), of('RIAD4107'), of('RIAD4073')]
+        : [of('010'), of('025B'), of('110'), of('115'), of('350')];
       if (!assets || loans === null || onLoans === null || income === null || paid === null) return null;
-      const loanInterest = onLoans - (of('119') ?? 0);
+      // A 5300 reports interest refunded to members apart; it comes off loan interest.
+      const loanInterest = onLoans - (bank ? 0 : (of('119') ?? 0));
       const annual = (v: number) => ((v * 12) / Number(end.slice(5, 7)) / assets) * 100;
       return { loanInterest: annual(loanInterest), otherInterest: annual(income - loanInterest), interestPaid: annual(paid), loans: (loans / assets) * 100 };
     };
     const both = peerTrendQuarters().filter((end) => ourParts(end) && peerMargin(members, end));
-    if (!both.length) return { text: 'DI has no quarter where both our 5300 and the peers’ filings can be taken apart.' };
+    if (!both.length) return { text: `DI has no quarter where both our ${bank ? 'Call Report' : '5300'} and the peers’ filings can be taken apart.` };
     const [from, to] = [both[0]!, both.at(-1)!];
     const split = (end: string) => {
       const [us, them] = [ourParts(end)!, peerMargin(members, end)!];
@@ -340,10 +364,10 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     const [nowN, thenN] = [whole(now), whole(then)];
     const yieldOf = (p: MarginParts) => (p.loanInterest / p.loans) * 100;
     const lines = [
-      { key: 'mix' as const, label: 'How much we lend (loans, % of assets)', ours: pct(now.us.loans, 1), theirs: pct(now.them.loans, 1), say: now.parts.mix < 0 ? 'lending less of our balance sheet' : 'lending more of our balance sheet', said: `we lend ${now.parts.mix < 0 ? 'less' : 'more'} of our balance sheet (loans are ${pct(now.us.loans, 1)} of assets against ${pct(now.them.loans, 1)})` },
+      { key: 'mix' as const, label: `How much we lend (loans, % of ${base})`, ours: pct(now.us.loans, 1), theirs: pct(now.them.loans, 1), say: now.parts.mix < 0 ? 'lending less of our balance sheet' : 'lending more of our balance sheet', said: `we lend ${now.parts.mix < 0 ? 'less' : 'more'} of our balance sheet (loans are ${pct(now.us.loans, 1)} of ${base} against ${pct(now.them.loans, 1)})` },
       { key: 'rate' as const, label: 'What loans earn (yield on loans)', ours: pct(yieldOf(now.us), 2), theirs: pct(yieldOf(now.them), 2), say: `loans earning ${now.parts.rate < 0 ? 'less' : 'more'}`, said: `what our loans earn (${pct(yieldOf(now.us), 2)} against ${pct(yieldOf(now.them), 2)} for peers)` },
-      { key: 'other' as const, label: 'Investment and cash income (% of assets)', ours: pct(now.us.otherInterest, 2), theirs: pct(now.them.otherInterest, 2), say: `investments and cash earning ${now.parts.other < 0 ? 'less' : 'more'}`, said: `investment and cash income (${pct(now.us.otherInterest, 2)} of assets against ${pct(now.them.otherInterest, 2)})` },
-      { key: 'cost' as const, label: 'Interest we pay (% of assets)', ours: pct(now.us.interestPaid, 2), theirs: pct(now.them.interestPaid, 2), say: `paying ${now.parts.cost < 0 ? 'more' : 'less'} for money`, said: `what we pay for money (${pct(now.us.interestPaid, 2)} of assets against ${pct(now.them.interestPaid, 2)} for peers)` },
+      { key: 'other' as const, label: `Investment and cash income (% of ${base})`, ours: pct(now.us.otherInterest, 2), theirs: pct(now.them.otherInterest, 2), say: `investments and cash earning ${now.parts.other < 0 ? 'less' : 'more'}`, said: `investment and cash income (${pct(now.us.otherInterest, 2)} of ${base} against ${pct(now.them.otherInterest, 2)})` },
+      { key: 'cost' as const, label: `Interest we pay (% of ${base})`, ours: pct(now.us.interestPaid, 2), theirs: pct(now.them.interestPaid, 2), say: `paying ${now.parts.cost < 0 ? 'more' : 'less'} for money`, said: `what we pay for money (${pct(now.us.interestPaid, 2)} of ${base} against ${pct(now.them.interestPaid, 2)} for peers)` },
     ];
     const moved = [...lines].sort((a, b) => Math.abs(nowN.n[b.key] - thenN.n[b.key]) - Math.abs(nowN.n[a.key] - thenN.n[a.key]))[0]!;
     const span = from !== to;
@@ -360,7 +384,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
         ],
         peersAsOf(),
       ),
-      subtitle: `The parts split the gap to the peer average (${pct(now.theirMargin, 2)}; ours is ${Math.abs(nowN.total)} bp ${nowN.total < 0 ? 'lower' : 'higher'}), because averages add up and medians don't. Our figures are demo data; the others are NCUA 5300 filings.`.slice(0, 200),
+      subtitle: `The parts split the gap to the peer average (${pct(now.theirMargin, 2)}; ours is ${Math.abs(nowN.total)} bp ${nowN.total < 0 ? 'lower' : 'higher'}), because averages add up and medians don't. ${DEMO}`.slice(0, 200),
     };
     const median = (end: string) => peerAt(members, 'net_interest_margin', end)?.median;
     const [medNow, medThen] = [median(to), median(from)];
@@ -381,11 +405,11 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     id: 'peers',
     prefix: 'peers',
     agent: 'Peer Comparison',
-    request: PEERS_REQUEST,
-    exact: PEERS_REQUEST,
+    request,
+    exact: request,
     complete: true,
-    noAccess: 'Comparing with other credit unions and choosing the peer group is for leadership and analysts.',
-    sources: [{ kind: 'table', label: 'NCUA 5300 filings', ref: 'table:fin_benchmark' }],
+    noAccess: `Comparing with other ${set.noun} and choosing the peer group is for leadership and analysts.`,
+    sources: [{ kind: 'table', label: `${set.filings} filings`, ref: 'table:fin_benchmark' }],
     prompt: () => 'Peer comparisons are read from the request by code.',
     plan: (said) => {
       if (WHY_MARGIN.test(said)) return { tool: 'peers_margin', args: {} };
@@ -393,17 +417,17 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
         const metric = readMeasure(said);
         return { tool: 'peers_trend', args: metric ? { metric } : {} };
       }
-      if (SAVE.test(said)) return { tool: 'peers_save', args: /\breset\b|\ball credit unions\b|\bdefault\b/i.test(said) ? {} : readFilter(said) };
+      if (SAVE.test(said)) return { tool: 'peers_save', args: /\breset\b|\ball (?:credit unions|banks)\b|\bdefault\b/i.test(said) ? {} : readFilter(said, set.kind) };
       if (SHOW.test(said)) return { tool: 'peers_show', args: {} };
-      if (CLOSEST.test(said)) return { tool: 'peers_closest', args: {} };
+      if (wording(set.kind).closest.test(said)) return { tool: 'peers_closest', args: {} };
       const names = readNames(said);
       if (names.length) return { tool: 'peers_named', args: { names } };
-      return { tool: 'peers_compare', args: readFilter(said) };
+      return { tool: 'peers_compare', args: readFilter(said, set.kind) };
     },
     tools: [
       {
         name: 'peers_compare',
-        description: 'Our scorecard measures against credit unions picked by size or state.',
+        description: `Our scorecard measures against ${set.noun} picked by size or state.`,
         input: z.object({ min: z.number().optional(), max: z.number().optional(), state: z.string().length(2).optional() }).strict(),
         run: async (a: PeerDefinition, ctx) => {
           need(ctx);
@@ -430,17 +454,17 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       },
       {
         name: 'peers_named',
-        description: 'Our scorecard measures beside named credit unions.',
+        description: `Our scorecard measures beside named ${set.noun}.`,
         input: z.object({ names: z.array(z.string().min(2).max(80)).min(1).max(8) }).strict(),
         run: async (a: { names: string[] }, ctx) => {
           need(ctx);
-          await loadPeerUniverse(deps.pool);
+          await loadPeers(deps.pool);
           const chosen: NcuaMember[] = [];
           const unsure: string[] = [];
           for (const n of a.names) {
-            const found = findCreditUnions(n);
+            const found = findByName(n);
             if (found.length === 1) chosen.push(found[0]!);
-            else if (!found.length) unsure.push(`I found no credit union over $1B called “${n}”.`);
+            else if (!found.length) unsure.push(`I found no ${set.one} called “${n}”.`);
             else unsure.push(`“${n}” could be ${found.slice(0, 4).map(named).join('; ')}${found.length > 4 ? ` or ${found.length - 4} more` : ''}. Give its full name.`);
           }
           if (unsure.length) return { text: unsure.join(' ') };
@@ -449,13 +473,13 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       },
       {
         name: 'peers_closest',
-        description: 'The credit unions nearest our total assets, side by side.',
+        description: `The ${set.noun} nearest our total assets, side by side.`,
         input: z.object({}).strict(),
         run: async (_: unknown, ctx) => {
           need(ctx);
           const assets = await deps.assets();
           if (!assets) return { text: 'DI has no filed total assets for us to measure size against.' };
-          await loadPeerUniverse(deps.pool);
+          await loadPeers(deps.pool);
           return side(spec, ctx, closestInSize(assets, 4), `Nearest our ${size(assets)} of assets:`);
         },
       },
@@ -468,8 +492,8 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
           const saved = await savedPeers(deps.pool);
           const members = peerMembers(saved.definition);
           return {
-            text: `Our peer group is **${members.length} ${peerLabel(saved.definition)}** (${peerQuarter()}, NCUA 5300 data)${saved.savedBy ? `, saved by ${saved.savedBy}` : ', DI’s default'}. The scorecard and net worth answers measure against its medians.`,
-            suggestions: [`Compare us with ${phrase(saved.definition)}`, ...(isDefaultPeers(saved.definition) ? ['Compare us with credit unions from $1B to $3B'] : ['Reset our peer group'])],
+            text: `Our peer group is **${members.length} ${peerLabel(saved.definition)}** (${peerQuarter()}, ${set.filings} data)${saved.savedBy ? `, saved by ${saved.savedBy}` : ', DI’s default'}. The scorecard and ${bank ? 'loan-loss' : 'net worth'} answers measure against its medians.`,
+            suggestions: [`Compare us with ${phrase(saved.definition)}`, ...(isDefaultPeers(saved.definition) ? [bank ? 'Compare us with banks from $500M to $1B' : 'Compare us with credit unions from $1B to $3B'] : ['Reset our peer group'])],
           };
         },
       },
@@ -481,7 +505,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
           need(ctx);
           const saved = await savedPeers(deps.pool);
           const members = peerMembers(a);
-          if (members.length < PEER_GROUP_FLOOR) return { text: `A saved peer group needs at least ${PEER_GROUP_FLOOR} credit unions; ${peerLabel(a)} has ${members.length}. Widen the size range or drop the state.` };
+          if (members.length < PEER_GROUP_FLOOR) return { text: `A saved peer group needs at least ${PEER_GROUP_FLOOR} ${set.noun}; ${peerLabel(a)} has ${members.length}. Widen the size range or drop the state.` };
           if (JSON.stringify(saved.definition) === JSON.stringify(a)) return { text: `That is already our peer group: ${members.length} ${peerLabel(a)}.` };
           const now = peerMembers(saved.definition);
           const rows = await deps.scorecard();
@@ -494,7 +518,7 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
                 { label: 'Peer group', before: `${now.length} ${peerLabel(saved.definition)}`, after: `${members.length} ${peerLabel(a)}` },
                 ...rows.map((r) => ({ label: `${r.label}, peer median`, before: pct(r.peer, r.places), after: pct(peerStats(members, r.key)?.median ?? null, r.places) })),
               ],
-              text: `This would measure us against **${members.length} ${peerLabel(a)}** everywhere DI compares with peers: the scorecard, net worth, charge-off, CAMELS and budget answers. Today we are in line with or better than peers on **${today.better} of ${today.judged}** measures; against this group it would be **${then.better} of ${then.judged}**. ${groupSource(a, members.length)}.`,
+              text: `This would measure us against **${members.length} ${peerLabel(a)}** everywhere DI compares with peers: the scorecard, ${bank ? 'loan-loss, fee income' : 'net worth, charge-off'}, CAMELS and budget answers. Today we are in line with or better than peers on **${today.better} of ${today.judged}** measures; against this group it would be **${then.better} of ${then.judged}**. ${groupSource(a, members.length)}.`,
               done: `Saved. Our peers are now ${members.length} ${peerLabel(a)}.`,
               risk: 'medium',
               apply: a,

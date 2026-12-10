@@ -4,7 +4,7 @@
 // the Board report and the Executive dashboard lead with how the institution is doing against plan.
 import type { Block, DiTake, TableBlock } from '@dinext/block-schemas';
 import type { SemanticService } from '@dinext/semantic';
-import { groupBeaten, isDefaultPeers, ncuaPeersBeaten, peerLabel, peerMembers, savedPeers, type Pool } from '@dinext/tenant-db';
+import { bankPeers, cuPeers, isDefaultPeers, ncuaPeersBeaten, type Pool } from '@dinext/tenant-db';
 import { askLink, moduleTable, withRowActions } from './moduleAgent.ts';
 import type { ReportAnalyses } from './report.ts';
 
@@ -90,7 +90,7 @@ export const besidePeers = (actual: number | null, peer: number | null, good: 'u
 };
 
 /** Under the scorecard's title. A block's subtitle holds 200 characters, whichever peer group is named. */
-export const scorecardNote = (peers: string) => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 NCUA medians. ±3 in the last digit is In line. Trend: 5 quarters, oldest first. Ours: demo data.`;
+export const scorecardNote = (peers: string, filer: 'NCUA' | 'FDIC' = 'NCUA') => `Plan: 2026 budget. Peers: ${peers}, Q2 2026 ${filer} medians. ±3 in the last digit is In line. Trend: 5 quarters, oldest first. Ours: demo data.`.slice(0, 200);
 
 /** The take's headline holds 300 characters: name as many behind-plan measures as fit, then count the rest. */
 export const scorecardHeadline = (ahead: number, judged: number, better: number, peered: number, behind: string[]) => {
@@ -113,8 +113,10 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   const end = svc.build.latestMonthEnd;
   const time = { grain: 'quarter' as const, from: quarterStart(end, 4), to: end.slice(0, 7) };
   const ctx = { canViewSql: false };
-  const saved = institutionType === 'bank' ? {} : (await savedPeers(pool)).definition;
-  const group = isDefaultPeers(saved) ? null : peerMembers(saved);
+  const peerSet = institutionType === 'bank' ? bankPeers : cuPeers;
+  const saved = (await peerSet.saved(pool)).definition;
+  // A credit union's default group has its ranks worked out ahead; any other group is ranked here.
+  const group = institutionType === 'credit_union' && isDefaultPeers(saved) ? null : peerSet.members(saved);
   const rows: ScorecardRow[] = [];
   for (const l of lines) {
     let trend: (number | null)[] = [];
@@ -139,10 +141,10 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
     const peer = ref('peer', l.key);
     const p = versus(actual, plan, l.good, l.places);
     const q = l.good === 'target' ? versus(actual, peer, l.good, l.places) : besidePeers(actual, peer, l.good, l.places);
-    // A rank only beside a median that came from NCUA's files; a target has no better direction.
-    const ranked = actual !== null && l.good !== 'target' && bench.some((x) => x.kind === 'peer' && x.metric === l.key && /NCUA 5300/.test(x.source));
+    // A rank only beside a median that came from regulators' filings; a target has no better direction.
+    const ranked = actual !== null && l.good !== 'target' && bench.some((x) => x.kind === 'peer' && x.metric === l.key && /NCUA 5300|FDIC Call Report/.test(x.source));
     const shown = ranked ? Number(actual!.toFixed(l.places)) : 0;
-    const beats = !ranked ? null : group ? groupBeaten(group, l.key, shown, l.good as 'up' | 'down') : ncuaPeersBeaten(l.key, shown, l.good as 'up' | 'down');
+    const beats = !ranked ? null : group ? peerSet.beaten(group, l.key, shown, l.good as 'up' | 'down') : ncuaPeersBeaten(l.key, shown, l.good as 'up' | 'down');
     const ends = trend.map((_, i) => new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)) - 3 * (trend.length - 1 - i), 0)).toISOString().slice(0, 10));
     rows.push({ beats, key: l.key, good: l.good, label: l.label, actual, plan, peer, trend, ends, places: l.places,vsPlan: actual === null || plan === null ? '—' : p > 0 ? 'Ahead' : p < 0 ? 'Behind' : 'On plan', vsPeer: actual === null || peer === null ? '—' : l.good === 'target' ? (q === 0 ? 'In line' : actual > peer ? 'Higher' : 'Lower') : q > 0 ? 'Better' : q < 0 ? 'Worse' : 'In line' });
   }
@@ -152,7 +154,7 @@ export async function boardScorecard(svc: SemanticService, pool: Pool, instituti
   const peered = rows.filter((r) => r.vsPeer === 'Better' || r.vsPeer === 'In line' || r.vsPeer === 'Worse').length;
   const behind = rows.filter((r) => r.vsPlan === 'Behind');
   const headline = scorecardHeadline(ahead, judged, better, peered, behind.map((b) => `${b.label.toLowerCase().replace(/, 12 months$/, '')} (${fmt(b.actual, b.places)} vs ${fmt(b.plan, b.places)})`));
-  return { rows, headline, behind, asOf: end, peers: peerLabel(saved) };
+  return { rows, headline, behind, asOf: end, peers: peerSet.label(saved) };
 }
 
 /** What drives each board measure (E5): the answers to open when it is behind plan. */
@@ -195,7 +197,7 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
       // A measure behind plan opens what drives it (E5).
       const acted = withRowActions(block, s.rows.map((r) => (r.vsPlan === 'Behind' && DRIVERS[r.key] ? { actions: DRIVERS[r.key]!.map((d) => ({ label: d.label, link: askLink(d.ask) })) } : undefined)));
       return {
-        block: { ...acted, subtitle: institutionType === 'bank' ? 'Plan: 2026 budget. Peers: commercial banks $1–3B, Q2 2026 medians from FDIC filings. ±3 in the last digit is In line. Trend: 5 quarters, oldest first. Ours: demo data.' : scorecardNote(s.peers) } as Block,
+        block: { ...acted, subtitle: scorecardNote(s.peers, institutionType === 'bank' ? 'FDIC' : 'NCUA') } as Block,
         take: { headline: s.headline, action: first ? { label: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?`, ask: `Why is ${first.label.toLowerCase().replace(/, 12 months$/, '')} behind plan?` } : { label: 'What changed since last quarter?', ask: 'What changed since last quarter-end?' } },
       };
     },

@@ -102,13 +102,15 @@ def main(folder):
             ratios = ratios_of(row, year_ago.get(c), year_end.get(c), month)
             if end == latest:
                 ratios_now[c] = ratios
-            quarters[c].append([None if k not in ratios else round(ratios[k], 3) for k in MEASURES] + margin_of(row, month))
+            of = lambda keys: [None if k not in ratios else round(ratios[k], 3) for k in keys]
+            # Per quarter: the ten shared measures, the four margin parts, then the three only banks have.
+            quarters[c].append(of(MEASURES) + margin_of(row, month) + of(BANK_ONLY))
 
     now = filed[latest]
     rows = [[c, (now[c].get('NAMEFULL') or '').strip(), (now[c].get('CITY') or '').strip(), now[c].get('STALP') or '', round(now[c]['ASSET'] * 1000), now[c].get('BKCLASS') or '', quarters[c]] for c in sorted(group, key=lambda c: -now[c]['ASSET'])]
     os.makedirs(os.path.join(HERE, '..', 'data'), exist_ok=True)
     with gzip.open(os.path.join(HERE, '..', 'data', 'fdic-banks.json.gz'), 'wt', encoding='utf-8', compresslevel=9) as f:
-        json.dump({'measures': MEASURES, 'quarters': HISTORY, 'banks': rows}, f, separators=(',', ':'))
+        json.dump({'measures': MEASURES, 'bankOnly': BANK_ONLY, 'quarters': HISTORY, 'banks': rows}, f, separators=(',', ':'))
 
     peers = [c for c in group if now[c].get('BKCLASS') in COMMERCIAL and 1_000_000 <= now[c]['ASSET'] <= 3_000_000]
     lines = ''

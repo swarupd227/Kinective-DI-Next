@@ -46,4 +46,4 @@ export { ESP_TXN_DDL, TXN_CODES, generateTransactions30 } from './espTransaction
 export { ESP_OWNER_DDL, generateOwners } from './espOwners.ts';
 export { ESP_ACCOUNT_COLUMNS, ESP_ACCOUNT_DDL, generateAccounts, holdingNumberOf, memberNumberOf } from './espAccounts.ts';
 export { ncuaPeersBeaten } from './ncuaPeerSource.ts';
-export { PEER_GROUP_FLOOR, STATES, closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, loadPeerUniverse, peerAt, peerLabel, peerTrendQuarters, peerMargin, type MarginParts, peerMembers, peerQuarter, peerStats, peerValue, savedPeers, savePeerGroup, type NcuaMember, type PeerDefinition } from './peerGroups.ts';
+export { bankPeers, cuPeers, type PeerSet, PEER_GROUP_FLOOR, STATES, closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, loadPeerUniverse, peerAt, peerLabel, peerTrendQuarters, peerMargin, type MarginParts, peerMembers, peerQuarter, peerStats, peerValue, savedPeers, savePeerGroup, type NcuaMember, type PeerDefinition } from './peerGroups.ts';

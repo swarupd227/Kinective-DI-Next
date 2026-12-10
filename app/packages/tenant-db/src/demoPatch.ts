@@ -152,6 +152,25 @@ async function bankPeers(c: Conn) {
   return `${rows.length} peer medians from FDIC filings`;
 }
 
+/** Every bank's Call Report figures by quarter from the FDIC, for choosing bank peers (data/fdic-banks.json.gz). */
+async function fdicUniverse(c: Conn) {
+  const file = JSON.parse(gunzipSync(readFileSync(new URL('../data/fdic-banks.json.gz', import.meta.url))).toString('utf-8')) as { measures: string[]; quarters: string[]; banks: [string, string, string, string, number, string, (number[] | null)[]][] };
+  await c.query('DROP TABLE IF EXISTS fdic_bank');
+  await c.query('DROP TABLE IF EXISTS fdic_period');
+  await c.query('CREATE TABLE fdic_bank (cert VARCHAR(10) PRIMARY KEY, name VARCHAR(160) NOT NULL, city VARCHAR(80) NOT NULL, state VARCHAR(2) NOT NULL, assets BIGINT NOT NULL, class VARCHAR(4) NOT NULL, quarters LONGTEXT NOT NULL)');
+  await c.query('CREATE TABLE fdic_period (idx TINYINT PRIMARY KEY, quarter_end DATE NOT NULL)');
+  await c.query('INSERT INTO fdic_period (idx, quarter_end) VALUES ?', [file.quarters.map((q, i) => [i, q])]);
+  for (let i = 0; i < file.banks.length; i += 200) {
+    await c.query('INSERT INTO fdic_bank (cert, name, city, state, assets, class, quarters) VALUES ?', [file.banks.slice(i, i + 200).map((b) => [b[0], b[1], b[2], b[3], b[4], b[5], JSON.stringify(b[6])])]);
+  }
+  // The group someone saves, and the grants to save it.
+  await c.query('CREATE TABLE IF NOT EXISTS fin_peer_group (id TINYINT PRIMARY KEY, definition VARCHAR(500) NOT NULL, saved_by VARCHAR(80) NOT NULL, saved_at DATETIME NOT NULL, approval_id VARCHAR(48) NOT NULL)');
+  const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
+  for (const table of ['fin_peer_group', 'fin_benchmark']) await c.query(`GRANT INSERT, UPDATE ON \`${db!.d}\`.\`${table}\` TO 'dinext'@'%'`);
+  for (const table of ['fdic_bank', 'fdic_period']) await c.query(`GRANT SELECT ON \`${db!.d}\`.\`${table}\` TO 'dinext'@'%'`);
+  return `${file.banks.length} banks over ${file.quarters.length} quarters`;
+}
+
 async function once(c: Conn, id: string, step: () => Promise<string>) {
   const [done] = await q<{ n: number }>(c, 'SELECT COUNT(*) AS n FROM meta_patch WHERE patch_id = ?', [id]);
   if (Number(done?.n)) return console.log(`  ${id}: already applied`);
@@ -477,6 +496,7 @@ for (const t of TENANTS) {
     if (await has(c, 'esp_com_items')) await once(c, 'e3-leavers', () => leavers(c, cu ? ['user:9229', 'Dana Lee', null] : ['user:7001', 'Elena Ortiz', null]));
     if (await has(c, 'esp_com_items')) await once(c, `referrals-fresh-${ago(0)}`, () => referralsFresh(c));
     if (!cu && (await has(c, 'fin_benchmark'))) await once(c, 'fdic-bank-peers-2026-06', () => bankPeers(c));
+    if (!cu && (await has(c, 'fin_benchmark'))) await once(c, 'fdic-bank-universe-2026-06', () => fdicUniverse(c));
     if (cu) {
       if (await has(c, 'cr_value')) await once(c, 'allowance-ties', () => allowanceTies(c));
       if (await has(c, 'cr_value')) await once(c, 'capital-ties', () => capitalTies(c));

@@ -4,8 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateBlock, type Block, type TableBlock } from '@dinext/block-schemas';
 import { ApprovalStore } from '@dinext/di-core';
 import { SemanticService } from '@dinext/semantic';
-import { loadPeerUniverse, savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
-import { ModuleGateway, PEERS_REQUEST, peersModule, readFilter, readNames, runModuleOffline, type ModuleSpec, type RunSink } from '../src/index.ts';
+import { bankPeers, loadPeerUniverse, savedPeers, savePeerGroup, tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
+import { ModuleGateway, PEERS_REQUEST, peersModule, peersRequest, readFilter, readNames, runModuleOffline, type ModuleSpec, type RunSink } from '../src/index.ts';
 import { readMeasure } from '../src/peers.ts';
 import { boardAnalyses, boardScorecard } from '../src/scorecard.ts';
 
@@ -29,6 +29,13 @@ describe('reading a peer request', () => {
     for (const q of ['How has our net worth ratio moved against peers?', 'Are we losing ground on member growth?']) expect(PEERS_REQUEST.test(q), q).toBe(false);
     expect(readMeasure('How has our margin moved against peers?')).toBe('net_interest_margin');
     expect(readMeasure('Are we gaining or losing ground on peers?')).toBeUndefined();
+  });
+  it('hears a bank ask about banks', () => {
+    const bank = peersRequest('bank');
+    for (const q of ['Compare us with banks from $500M to $1B', 'Compare us with Texas banks', 'Which banks are closest to our size?', 'Why is our margin behind peers?', 'Who are our peers?']) expect(bank.test(q), q).toBe(true);
+    for (const q of ['How much could we borrow from the Federal Home Loan Banks?', 'How do we move deposits from other banks?']) expect(bank.test(q), q).toBe(false);
+    expect(readFilter('Compare us with banks over $1B', 'bank')).toEqual({ min: 1e9 });
+    expect(readNames('Compare us with Texas banks')).toEqual([]);
   });
   it('leaves other questions about peers to their own agents', () => {
     for (const q of ['How do we compare with peers on net worth, and are they seeing the same pattern?', 'How does our net charge-off ratio compare with plan and peers?', 'How are we doing against plan?']) expect(PEERS_REQUEST.test(q), q).toBe(false);
@@ -140,5 +147,83 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
     expect(card1.rows.map((r) => r.peer)).not.toEqual(card0.rows.map((r) => r.peer));
     await savePeerGroup(pool, {}, { by: 'Dana Lee', approvalId: 'test' });
     expect((await card()).rows.map((r) => r.peer)).toEqual(card0.rows.map((r) => r.peer));
+  });
+});
+
+const bankUp = await warehouseAvailable('dinext_t_test_bank').then((ok) => ok && tenantPool('dinext_t_test_bank').query('SELECT 1 FROM fdic_bank LIMIT 1').then(() => true, () => false));
+
+describe.skipIf(!bankUp)('bank peer comparisons on the warehouse', () => {
+  let pool: Pool;
+  let spec: ModuleSpec;
+  let gateway: ModuleGateway;
+  let card: () => ReturnType<typeof boardScorecard>;
+  const ask = async (said: string) => {
+    const texts: string[] = [];
+    const blocks: Block[] = [];
+    const sink: RunSink = { signal: new AbortController().signal, routing: () => {}, plan: () => 'blk_plan00000000', step: () => {}, text: async (m) => void texts.push(m), block: async (b) => {
+      const checked = validateBlock(b);
+      expect(checked.ok, JSON.stringify(checked)).toBe(true);
+      blocks.push(b);
+    }, suggestion: () => {} };
+    const out = await runModuleOffline(spec, { runId: 'R-peers', threadId: `thr_${Math.random().toString(36).slice(2, 10)}`, text: said, user: { id: 'user:7001', name: 'Elena Ortiz', title: 'Chief Financial Officer' }, tenant: { name: 'Test bank' }, modules: ['peers'] }, { gateway }, sink);
+    return { text: texts.join(' '), blocks, out };
+  };
+  beforeAll(async () => {
+    pool = tenantPool('dinext_t_test_bank');
+    await bankPeers.load(pool);
+    const semantic = await SemanticService.create(pool, 'test_bank', 'bank');
+    card = () => boardScorecard(semantic, pool, 'bank');
+    spec = peersModule({ pool, set: bankPeers, scorecard: async () => (await card()).rows, assets: async () => 1.25e9 });
+    gateway = new ModuleGateway(new ApprovalStore(pool), [spec]);
+  });
+  afterAll(async () => {
+    await bankPeers.save(pool, {}, { by: 'test', approvalId: 'test' });
+    await pool.query('DELETE FROM fin_peer_group').catch(() => {});
+  });
+
+  it('has the default group the scorecard names, with its medians', async () => {
+    const group = bankPeers.members({});
+    expect(group).toHaveLength(534);
+    expect(bankPeers.label({})).toBe('commercial banks from $1B to $3B in assets');
+    const rows = (await card()).rows;
+    for (const key of ['return_on_assets', 'net_interest_margin', 'efficiency_ratio']) expect(Math.abs(bankPeers.stats(group, key)!.median - rows.find((r) => r.key === key)!.peer!), key).toBeLessThan(0.02);
+    // Banks do not file a 60-day delinquency or a customer count.
+    expect(bankPeers.stats(group, 'delinquency_ratio_60_plus')).toBeNull();
+    expect(bankPeers.stats(group, 'member_growth')).toBeNull();
+    expect(rows.find((r) => r.key === 'return_on_assets')!.beats).toEqual(expect.any(Number));
+  });
+  it('compares by size, state and nearness', async () => {
+    const size = await ask('Compare us with banks from $500M to $1B');
+    expect(size.text).toMatch(/Against \*\*\d+ commercial banks from \$500M to \$1B in assets\*\* \(Q2 2026\)/);
+    expect(size.text).toMatch(/FDIC Call Report filings/);
+    expect((await ask('Compare us with Texas banks')).text).toMatch(/Texas commercial banks from \$1B to \$3B/);
+    expect((await ask('Which banks are closest to our size?')).blocks[0]!.type).toBe('table');
+    expect((await ask('Compare us with Zzyzx Savers')).text).toMatch(/found no bank/);
+  });
+  it('follows peers over time', async () => {
+    const all = await ask('Are we gaining or losing ground on peers?');
+    expect(all.text).toMatch(/\(the latest FDIC filings\)/);
+    const one = await ask('How has our margin moved against peers?');
+    expect(one.blocks.map((b) => b.type)).toEqual(['chart', 'table']);
+  });
+  it('takes the margin gap apart on earning assets', async () => {
+    const why = await ask('Why is our margin behind peers?');
+    expect(why.text).toMatch(/^We're \*\*\d+ bp (below|above)\*\* the peer median in Q2 2026/);
+    const rows = (why.blocks[0] as TableBlock).data.rows!;
+    expect(String(rows[0]!.part)).toContain('earning assets');
+    const bp = (v: unknown) => Number(String(v).replace('\u2212', '-').replace(/[^-\d]/g, ''));
+    for (const col of ['effect', 'was', 'change']) expect(rows.slice(0, 4).reduce((n, r) => n + bp(r[col]), 0)).toBe(bp(rows[4]![col]));
+    const nim = (await card()).rows.find((r) => r.key === 'net_interest_margin')!;
+    expect(rows[4]!.ours).toBe(`${nim.trend[nim.ends!.indexOf('2026-06-30')]!.toFixed(2)}%`);
+  });
+  it('saves a group by approval and the scorecard follows', async () => {
+    const before = await card();
+    expect((await ask('Make banks from $500M to $1B our peer group')).out.outcome).toBe('approval');
+    await bankPeers.save(pool, { min: 5e8, max: 1e9 }, { by: 'Elena Ortiz', approvalId: 'test' });
+    const after = await card();
+    expect(after.peers).toBe('commercial banks from $500M to $1B in assets');
+    expect(after.rows.map((r) => r.peer)).not.toEqual(before.rows.map((r) => r.peer));
+    const { block } = await boardAnalyses(await SemanticService.create(pool, 'test_bank', 'bank'), pool, 'bank').run('board.scorecard', 'R-board');
+    expect(validateBlock(block).ok).toBe(true);
   });
 });
