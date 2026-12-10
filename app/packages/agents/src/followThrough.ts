@@ -6,7 +6,22 @@ import { CoreError, CURED_UNDER_DAYS, type FollowThroughService } from '@dinext/
 import { aboutPeople, moduleTable, type ModuleContext, type ModuleSpec, type ModuleWork } from './moduleAgent.ts';
 
 export const COLLECTIONS_RESULT = /\b(?:did|has|have) (?:the )?collections? (?:work|worked|help|helped)\b|\bhow (?:are|is) (?:the )?loans? (?:we|I) sent to collections\b|\bloans? (?:we|I) sent to collections\b|\bcollections? results?\b|\bdid (?:it|that|they) cure\b/i;
-export const RENEWAL_RESULT = /\b(?:did|have|has) (?:the )?retention calls? (?:work|worked|help|helped)\b|\bhow many (?:certificates|CDs) renewed\b|\brenewals? (?:after|from) (?:the )?(?:retention )?calls?\b|\bretention (?:call )?results?\b/i;
+// Asking how retention calls turned out, however it is put. Asking to create or list them isn't this.
+const CALLS = '(?:(?:the|our|those|these|my) )?retention calls?';
+export const RENEWAL_RESULT = new RegExp(
+  [
+    `\\b(?:did|do|does|have|has) ${CALLS} (?:(?:actually|really) )?(?:work(?:ed|ing)?|help(?:ed)?|pa(?:y|id) off|ma(?:ke|de) (?:a|any) difference|succeed(?:ed)?)\\b`,
+    `\\b(?:are|were|is|was) ${CALLS} (?:(?:actually|really) )?(?:effective|successful|a success|working|helping|paying off|worth(?: it| doing| the effort)?)\\b`,
+    `\\bhow (?:effective|successful) (?:are|were|is|was|have been) ${CALLS}\\b`,
+    `\\bhow (?:did|have|are|were) ${CALLS} (?:go(?:ne|ing)?|do(?:ne|ing)?|perform(?:ed|ing)?|turn(?:ed)? out|work(?:ed|ing)?)\\b`,
+    `\\bdid (?:the|our|those) (?:retention )?calls? keep (?:the money|the deposits|them|members|customers)\\b`,
+    '\\bhow many (?:certificates|CDs) renewed\\b',
+    '\\brenewals? (?:after|from) (?:the )?(?:retention )?calls?\\b',
+    `\\b(?:results?|outcomes?|effectiveness|success) of ${CALLS}\\b`,
+    '\\bretention (?:call )?(?:results?|outcomes?)\\b',
+  ].join('|'),
+  'i',
+);
 const NO_ACCESS = 'Follow-through on collections and retention calls is for leaders who send them.';
 const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 const on = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });

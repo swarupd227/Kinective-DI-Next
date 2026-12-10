@@ -74,6 +74,11 @@ describe('the requests that act', () => {
     const ft = followThroughModule({} as FollowThroughService);
     expect(ft.plan('How are the loans we sent to collections doing?', {} as never)).toEqual({ tool: 'ft_collections', args: {} });
     expect(ft.plan('Did the retention calls work?', {} as never)).toEqual({ tool: 'ft_renewals', args: {} });
+    for (const q of ['Are the retention calls effective?', 'How effective were our retention calls?', 'Have the retention calls helped?', 'Are retention calls worth it?', 'How did the retention calls go?', 'Did the calls keep the money?', 'What was the outcome of the retention calls?', 'Show retention call results']) {
+      expect(ft.request.test(q), q).toBe(true);
+      expect(ft.plan(q, {} as never), q).toEqual({ tool: 'ft_renewals', args: {} });
+    }
+    for (const q of ['Create retention calls for the at-risk certificates maturing in the next 30 days', 'Create retention calls for the top 10 members moving money out', 'Show my retention calls', 'Who needs a retention call?']) expect(ft.request.test(q), q).toBe(false);
   });
 
   it('shows the path to the next referral tier, or says new referrals are needed (S3)', () => {
