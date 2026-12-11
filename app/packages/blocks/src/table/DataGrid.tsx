@@ -143,6 +143,8 @@ export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', fi
           pinned: c.pinned,
           hide: c.hidden,
           flex: Math.min(3, Math.max(1, Math.round(longest / 16))),
+          // A pinned column doesn't flex, so it takes its stated width rather than the grid's default of 200.
+          width: c.pinned ? c.width : undefined,
           // A column narrows only as far as its widest number or word, so values are never cut to "…";
           // a crowded grid scrolls sideways instead.
           // Short phrases are capped at 200px so a six-column report table fits its card; past that
