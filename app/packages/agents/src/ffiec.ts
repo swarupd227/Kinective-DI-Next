@@ -41,8 +41,8 @@ const SCHEDULES: [RegExp, string][] = [
   [/\brc\b|balance sheet|assets|liabilit/i, 'RC'],
 ];
 
-/** A long 5300 caption, cut at its first comma so a draft stays readable. */
-const shortName = (name: string) => (name.length > 60 ? name.split(',')[0]! : name);
+/** A long 5300 caption, cut at its first comma so a draft or a table stays readable. */
+export const shortName = (name: string) => (name.length > 40 && name.includes(',') ? name.split(',')[0]! : name);
 
 /**
  * An explanation drafted from the Call Report's own figures (E4): the change, where it sits against the

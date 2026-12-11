@@ -147,7 +147,7 @@ describe.skipIf(!up)('more modules against the warehouse', () => {
       const table = r.blocks[0] as Extract<Block, { type: 'table' }>;
       expect(validateBlock(table).ok).toBe(true);
       expect(table.data.rows!.map((x) => x.gl)).toEqual(['1795', '2310', '1188']);
-      expect(table.data.rows![0]).toMatchObject({ likely: 'Prepaid and other assets', balance: 9850 });
+      expect(table.data.rows![0]).toMatchObject({ likely: '009C All Other Assets', balance: 9850 });
     });
 
     it('builds total loans from Schedule A’s loan types, tying to the warehouse', async () => {

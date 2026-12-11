@@ -2,6 +2,8 @@
 // and records to check. They read the same DI Core services the agents use, under the same purview,
 // so a page and an answer always agree. Changes happen in a task, behind an approval card.
 import { RAMP_COLUMNS, bankText, cfoScorecard, rampRows } from '@dinext/agents';
+/** A long 5300 caption, cut at its first comma so the table stays readable. */
+const shortName = (name: string) => (name.length > 40 && name.includes(',') ? name.split(',')[0]! : name);
 import type { SemanticService } from '@dinext/semantic';
 import type { AppTile, AppView, AppViewId, Block, ListBlock, TableBlock } from '@dinext/block-schemas';
 import { FundingRiskService, memberNumber, WorkflowDefService, WorksheetService, TaskService, workToday, CampaignService, CollectionsService, IndirectService, ProspectService, attritionBand, CalendarService, CalendarStore, CallReportService, DataLogService, DelinquencyService, DQ_BUCKETS, IrrService, LiquidityService, pctAgainst, MEMBERSHIP_BENCHMARKS, MembershipService, FILE_FOLDERS, FILE_LIBRARY, FileStore, foldersFor, GovernanceService, IssueService, OnboardingService, OperationsService, RetentionService, SAVED_QUERIES, SegService, type CalendarEvent, type CoreContext } from '@dinext/di-core';
@@ -596,6 +598,7 @@ export function createAppViews(deps: ViewDeps) {
       const due = new Date(`${q.dueDate}T00:00:00Z`).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
       const v = (code: string) => lines.find((l) => l.code === code);
       const needed = ready.explanations.filter((e) => e.status === 'Needed');
+      const toExplain = moved.filter((l) => l.explanation).sort((a, b) => Number(a.explanation!.status !== 'Needed') - Number(b.explanation!.status !== 'Needed'));
       const cols = [text('code', 'Account'), text('name', 'Line'), { field: 'prior', headerName: q.priorLabel ?? 'Prior', type: 'currency' as const }, { field: 'current', headerName: q.label, type: 'currency' as const }, text('pct', 'Change')];
       const rowsOf = (ls: typeof lines) => ls.map((l) => ({ code: l.code, name: l.name, prior: l.prior ?? 0, current: l.current ?? 0, pct: l.text ?? (l.pct === null ? '' : `${l.pct}%`) }));
       const filed = (ls: typeof lines) => ls.filter((l) => l.kind === 'total' || (l.current ?? 0) !== 0 || l.text);
@@ -629,7 +632,10 @@ export function createAppViews(deps: ViewDeps) {
             ? [
                 withList(
                   withRows(
-                    table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), text('name', 'Name'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('lastPosted', 'Last posted'), text('likely', 'Likely 5300 line'), text('note', 'Why it is open')], ready.uncategorized.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' }))),
+                    table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), text('name', 'Name'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('likely', 'Likely 5300 line')], ready.uncategorized.map((g) => {
+                      const line = cr.lineFor(lines, g.likelyLine);
+                      return { gl: g.glNumber, name: g.name, balance: g.balance, likely: line ? `${line.code} ${shortName(line.name)}` : (g.likelyLine ?? 'Not suggested') };
+                    })),
                     ready.uncategorized.map((g) => {
                       const line = cr.lineFor(lines, g.likelyLine);
                       return line ? { actions: [{ label: `Map to ${line.code}`, link: askLink(`Map GL ${g.glNumber} to ${line.code}`) }] } : {};
@@ -641,11 +647,12 @@ export function createAppViews(deps: ViewDeps) {
             : []),
           ...(rec?.items.length ? [table(`Against your prepared 5300: ${rec.matched} of ${rec.compared} lines match`, 'callreport.reconcile', [text('code', 'Account'), text('name', 'Line'), { field: 'prepared', headerName: 'Prepared', type: 'currency' }, { field: 'di', headerName: 'DI', type: 'currency' }, { field: 'difference', headerName: 'Difference', type: 'currency' }, text('pct', '% difference'), text('settled', 'Settled')], rec.items.map((i) => ({ code: i.code, name: i.name, prepared: i.prepared, di: i.di, difference: i.difference, pct: i.pct === null ? '' : `${i.pct}%`, settled: i.resolution ? `${i.resolution.resolution}: ${i.resolution.reason}` : i.follows ? 'Follows from a line under it' : 'Open' })))] : []),
           ...(adjustments.length ? [table('Manual adjustments', 'callreport.adjustments', [text('code', 'Account'), text('name', 'Line'), { field: 'amount', headerName: 'Amount', type: 'currency' }, text('reason', 'Reason'), text('note', 'Note'), text('by', 'By')], adjustments.map((a) => ({ code: a.code, name: a.name, amount: a.amount, reason: a.reason, note: a.note, by: a.by })))] : []),
-          ...(moved.length
+          // Only the lines the check asks about, those still to write first.
+          ...(toExplain.length
             ? [
                 withRows(
-                  table(`Moved more than 25% since ${q.priorLabel}`, 'callreport.variance', [...cols, text('explanation', 'Explanation')], moved.map((l) => ({ ...rowsOf([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' }))),
-                  moved.map((l) => ({ link: askLink(`How is ${l.code} calculated?`), ...(l.explanation?.status === 'Needed' ? { actions: [{ label: 'Draft explanation', link: askLink(`Draft the explanation for ${l.code}`) }] } : {}) })),
+                  table(`Large changes since ${q.priorLabel} to explain`, 'callreport.variance', [text('code', 'Account'), text('name', 'Line'), { field: 'current', headerName: q.label, type: 'currency' }, text('pct', 'Change'), text('explanation', 'Explanation')], toExplain.map((l) => ({ code: l.code, name: shortName(l.name), current: l.current ?? 0, pct: `${l.pct}%`, explanation: l.explanation!.status }))),
+                  toExplain.map((l) => ({ link: askLink(`How is ${l.code} calculated?`), ...(l.explanation!.status === 'Needed' ? { actions: [{ label: 'Draft explanation', link: askLink(`Draft the explanation for ${l.code}`) }] } : {}) })),
                 ),
               ]
             : []),

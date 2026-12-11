@@ -194,6 +194,8 @@ export const withTableActions = (block: Block, actions: { label: string; ask: st
   return { ...block, data: { ...block.data, tableActions: actions.slice(0, 3).map((a) => ({ label: a.label.slice(0, 48), link: askLink(a.ask) })) } };
 };
 
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
 /** A request handed to DI from a row: "/c/new?q=…". */
 export const askLink = (question: string) => `/c/new?q=${encodeURIComponent(question)}`;
 
@@ -282,7 +284,8 @@ export function moduleCard(spec: Pick<ModuleSpec, 'agent' | 'sources'>, d: Modul
       operation: d.approval.operation,
       requestedBy: { kind: 'agent_run', runId: input.runId, agent: spec.agent, onBehalfOf: input.user.id, onBehalfOfName: input.user.name },
       // Every change the approver is agreeing to, up to what the card can hold.
-      preview: { kind: 'diff', changes: d.payload.changes.slice(0, 40) },
+      // A long name is cut to what the card holds, never left to fail the whole card.
+      preview: { kind: 'diff', changes: d.payload.changes.slice(0, 40).map((c) => ({ label: cut(c.label, 60), before: cut(c.before, 400), after: cut(c.after, 400) })) },
       affected: { records: d.payload.records ?? 1, users: 0, external: d.payload.external ?? 0 },
       confirmation: { methods: high ? ['click', 'keyboard'] : ['click', 'keyboard', 'voice'], typedValue: d.payload.typed ?? null, stepUp: Boolean(d.payload.stepUp), secondApprover: d.payload.secondApprover ?? null, noteRequired: false },
       editablePlan: false,
