@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MembershipService } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { validateBlock, type Block } from '@dinext/block-schemas';
-import { membershipModule } from '../src/membership.ts';
+import { ageBand, membershipModule } from '../src/membership.ts';
 import { GOAL_REQUEST } from '../src/index.ts';
 
 describe('membership questions', () => {
@@ -26,6 +26,13 @@ describe('membership questions', () => {
     expect(plan('Show membership changes in Sep 2026')).toMatchObject({ tool: 'mem_drill', args: { month: 'Sep 2026' } });
     expect(plan('Show members aged 25–34 by branch')).toMatchObject({ tool: 'mem_drill', args: { age: '25–34' } });
     expect(spec.exact!.test('Show membership at Eastgate')).toBe(true);
+    expect(plan('Show members aged 65+ at Eastgate without a loan')).toMatchObject({ tool: 'mem_drill', args: { age: '65+', no_loan_at: 'Eastgate' } });
+  });
+
+  it('reads an age band however it is typed, and refuses one it doesn’t keep', () => {
+    for (const said of ['65+', '65 and over', '65 or older', 'over 65', '65 plus']) expect(ageBand(said), said).toBe('65+');
+    for (const said of ['18–24', '18-24', '18 to 24']) expect(ageBand(said), said).toBe('18–24');
+    for (const said of ['65', '65 ', '30', 'seniors']) expect(ageBand(said), said).toBeNull();
   });
 
   it('leaves at-risk members and their follow-ups to the Relationship Manager and the Goal agent', () => {
@@ -104,7 +111,17 @@ describe.skipIf(!up)('membership on the warehouse', () => {
     const a = await run({ age: '25–34' });
     const pa = await svc.penetration({}, '25–34');
     expect(pa.branches.reduce((s, y) => s + y.members, 0)).toBe(pa.now.members);
-    for (const out of [b, r, m, a]) for (const bl of out.blocks ?? []) expect(validateBlock(bl)).toMatchObject({ ok: true });
+    // From an age band's branch to the people: those with no loan, the largest depositors first.
+    const people = await svc.withoutLoan('65+', bs[0]!.branch);
+    expect(people!.total).toBeGreaterThanOrEqual(people!.reachable);
+    expect(people!.members.every((x) => x.age >= 65)).toBe(true);
+    expect(people!.members.map((x) => x.balance)).toEqual([...people!.members.map((x) => x.balance)].sort((x, y) => y - x));
+    expect(await svc.withoutLoan('65+', bs[0]!.branch, { purviewBranches: [] })).toBeNull();
+    const n = await run({ age: '65 and over', no_loan_at: bs[0]!.branch });
+    expect(n.text).toContain('have no loan');
+    const odd = await run({ age: '65' });
+    expect(odd.text).toContain('Which one do you mean?');
+    for (const out of [b, r, m, a, n]) for (const bl of out.blocks ?? []) expect(validateBlock(bl)).toMatchObject({ ok: true });
   });
 
   it('keeps former members out of the member table', async () => {

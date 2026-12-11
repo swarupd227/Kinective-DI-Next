@@ -3,6 +3,7 @@
 // checking, a loan, direct deposit and active digital banking, and products per member, by branch and age
 // band. From the month-end member history and the closed-membership extract, under the viewer's purview.
 import type { Pool } from '@dinext/tenant-db';
+import { outreachSuppression } from './suppression.ts';
 
 const rows = async <T>(pool: Pool, sql: string, params: unknown[] = []) => (await pool.query(sql, params))[0] as T[];
 const day = (v: unknown) => String(v instanceof Date ? v.toISOString() : v).slice(0, 10);
@@ -102,6 +103,33 @@ export class MembershipService {
     const total = data.reduce((s, r) => s + Number(r.n), 0);
     const firstYear = data.reduce((s, r) => s + Number(r.firstYear), 0);
     return { total, firstYearPct: pct(firstYear, total), reasons: data.map((r) => ({ reason: r.reason, count: Number(r.n), pct: pct(Number(r.n), total) })) };
+  }
+
+  /**
+   * The members of an age band at one branch with no open loan: how many, how many can be contacted, and
+   * those with the most on deposit. Null when the band or the branch isn't one the viewer has.
+   */
+  async withoutLoan(band: string, branch: string, scope: MembershipScope = {}, limit = 25) {
+    if (!(MEMBER_AGE_BANDS as readonly string[]).includes(band) || (scope.purviewBranches && !scope.purviewBranches.includes(branch))) return null;
+    const [low, high] = band.endsWith('+') ? [parseInt(band, 10), 150] : band.split('–').map(Number);
+    const age = 'TIMESTAMPDIFF(YEAR, p.birth_date, (SELECT MAX(month_end) FROM hist_member_month))';
+    const found = await rows<{ party_id: number; name: string; age: number; joined: unknown; balance: unknown; accounts: unknown }>(
+      this.pool,
+      `SELECT p.party_id, CONCAT(p.first_name, ' ', p.last_name) AS name, ${age} AS age, p.join_date AS joined, COALESCE(d.balance, 0) AS balance, COALESCE(d.accounts, 0) AS accounts
+       FROM cdm_party p JOIN cdm_location b ON b.int_id = p.primary_branch_id
+       LEFT JOIN (SELECT party_id, SUM(balance) AS balance, COUNT(*) AS accounts FROM cdm_deposit_account WHERE close_date IS NULL GROUP BY party_id) d ON d.party_id = p.party_id
+       WHERE p.is_member = 1 AND b.name = ? AND ${age} BETWEEN ? AND ?
+         AND NOT EXISTS (SELECT 1 FROM cdm_loan l WHERE l.party_id = p.party_id AND l.close_date IS NULL)
+       ORDER BY balance DESC, p.party_id`,
+      [branch, low, high],
+    );
+    const suppressed = await outreachSuppression(this.pool);
+    const reachable = found.filter((m) => !suppressed(m.party_id));
+    return {
+      total: found.length,
+      reachable: reachable.length,
+      members: reachable.slice(0, limit).map((m) => ({ partyId: m.party_id, name: m.name, age: Number(m.age), since: day(m.joined).slice(0, 4), accounts: Number(m.accounts), balance: Number(m.balance) })),
+    };
   }
 
   /** Relationship depth at the latest month-end: overall, by branch and by age band, with a year earlier. */

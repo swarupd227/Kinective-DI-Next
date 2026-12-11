@@ -2,8 +2,8 @@
 // leave, growth by branch, relationship depth by branch and age band, and how new members are doing.
 // Read-only and under the viewer's purview.
 import { z } from 'zod';
-import { CoreError, MEMBERSHIP_BENCHMARKS, type EngagementService, type MembershipService } from '@dinext/di-core';
-import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { CoreError, MEMBER_AGE_BANDS, MEMBERSHIP_BENCHMARKS, type EngagementService, type MembershipService } from '@dinext/di-core';
+import { aboutPeople, askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const NO_ACCESS = 'Membership growth isn’t part of your DI access. It is for executives, the finance and marketing teams and branch managers.';
 const guard = (ctx: ModuleContext) => {
@@ -23,13 +23,23 @@ export const APPLICATION_REQUEST =
 /**
  * A row of any membership answer opens the next level: a branch (its months, why its members leave, its age
  * bands), a reason (where, and who left most recently), a month (which branches, which reasons) or an age band
- * (by branch).
+ * (by branch, and from there the members at one branch with no loan).
  */
-export const MEM_DRILL = /^show (?:membership at (.+?)|members who left: (.+?)|membership changes in (.+?)|members aged (.+?) by branch)[.?]?$/i;
+export const MEM_DRILL = /^show (?:membership at (.+?)|members who left: (.+?)|membership changes in (.+?)|members aged (.+?) by branch|members aged (.+?) at (.+?) without a loan)[.?]?$/i;
+
+/** The band someone means by "65+", "65 and over", "over 65" or "18 to 24"; null when it isn't one DI keeps. */
+export function ageBand(said: string) {
+  const t = said.toLowerCase().trim();
+  const range = /^(\d{2})\s*(?:-|–|to)\s*(\d{2})$/.exec(t);
+  const up = /^(\d{2})\s*(?:\+|plus|(?:and|or) (?:over|older|up|above))$/.exec(t) ?? /^(?:over|above) (\d{2})$/.exec(t);
+  const wanted = range ? `${range[1]}–${range[2]}` : up ? `${up[1]}+` : t;
+  return MEMBER_AGE_BANDS.find((b) => b === wanted) ?? null;
+}
 const branchAsk = (b: string) => askLink(`Show membership at ${b}`);
 const reasonAsk = (r: string) => askLink(`Show members who left: ${r.toLowerCase()}`);
 const monthAsk = (m: string) => askLink(`Show membership changes in ${m}`);
 const ageAsk = (a: string) => askLink(`Show members aged ${a} by branch`);
+const noLoanAsk = (a: string, b: string) => askLink(`Show members aged ${a} at ${b} without a loan`);
 const col = (field: string, headerName: string, type: 'text' | 'count' = 'text') => ({ field, headerName, type });
 
 /** apps: membership applications (ESP phase 7), where loaded. */
@@ -58,7 +68,7 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
     plan: (text) => {
       const t = text.toLowerCase();
       const asked = MEM_DRILL.exec(text.trim());
-      if (asked) return { tool: 'mem_drill', args: { branch: asked[1], reason: asked[2], month: asked[3], age: asked[4] } };
+      if (asked) return { tool: 'mem_drill', args: { branch: asked[1], reason: asked[2], month: asked[3], age: asked[4] ?? asked[5], no_loan_at: asked[6] } };
       if (APPLICATION_REQUEST.test(text)) return { tool: 'mem_applications', args: {} };
       if (/\bnew (members|customers)\b.*\b(stay|stick|leav|doing)|first year/.test(t)) return { tool: 'mem_new_members', args: {} };
       if (/why|reason|closed memberships?/.test(t)) return { tool: 'mem_exits', args: {} };
@@ -69,9 +79,9 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
     tools: [
       {
         name: 'mem_drill',
-        description: 'The next level of a membership answer: pass one of branch (a branch’s months, reasons for leaving and age bands), reason (where members left for that reason, and who left most recently), month (such as Sep 2026: joins and exits by branch and the reasons) or age (an age band such as 25–34, by branch).',
-        input: z.object({ branch: z.string().max(60).optional(), reason: z.string().max(60).optional(), month: z.string().max(20).optional(), age: z.string().max(10).optional() }).strict(),
-        run: async (a: { branch?: string; reason?: string; month?: string; age?: string }, ctx: ModuleContext) => {
+        description: 'The next level of a membership answer: pass one of branch (a branch’s months, reasons for leaving and age bands), reason (where members left for that reason, and who left most recently), month (such as Sep 2026: joins and exits by branch and the reasons) or age (an age band such as 25–34, by branch). Pass age with no_loan_at, a branch, to list that branch’s members of that age who have no loan.',
+        input: z.object({ branch: z.string().max(60).optional(), reason: z.string().max(60).optional(), month: z.string().max(20).optional(), age: z.string().max(40).optional(), no_loan_at: z.string().max(60).optional() }).strict(),
+        run: async (a: { branch?: string; reason?: string; month?: string; age?: string; no_loan_at?: string }, ctx: ModuleContext) => {
           guard(ctx);
           const mine = ctx.purviewBranches;
           if (a.branch) {
@@ -120,14 +130,29 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
               suggestions: [`Show membership at ${worst.branch}`, 'Why are members leaving?'],
             };
           }
-          if (a.age) {
-            const [p, all] = await Promise.all([svc.penetration(scope(ctx), a.age), svc.penetration(scope(ctx))]);
-            if (!p.now.members) return { text: `DI has no members aged ${a.age} in your view.` };
+          const band = a.age ? ageBand(a.age) : null;
+          if (a.age && !band) {
+            return { text: `DI groups members by age as ${MEMBER_AGE_BANDS.slice(0, -1).join(', ')} and ${MEMBER_AGE_BANDS.at(-1)}. Which one do you mean?`, suggestions: ['Show penetration by age band'] };
+          }
+          if (band && a.no_loan_at) {
+            const name = (await svc.branches(scope(ctx))).find((b) => b.branch.toLowerCase() === a.no_loan_at!.toLowerCase())?.branch;
+            const d = name ? await svc.withoutLoan(band, name, scope(ctx)) : null;
+            if (!name || !d) return { text: `${a.no_loan_at} isn’t one of your branches.` };
+            const held = d.total - d.reachable;
+            return {
+              text: `**${n0(d.total)}** members aged ${band} at **${name}** have no loan.${held ? ` ${n0(held)} shouldn’t be contacted now (they opted out, were contacted recently or have died), which leaves ${n0(d.reachable)}.` : ''}${d.members.length ? ` ${d.members.length < d.reachable ? `Here are the ${d.members.length} with the most on deposit` : 'Here they are'}; open one to see their record.` : ''}`,
+              blocks: d.members.length ? [aboutPeople(moduleTable(spec, `Aged ${band} at ${name}, no loan`, ctx.runId, 'mem.age.noloan', [col('name', 'Member'), col('age', 'Age', 'count'), col('since', 'Member since'), col('accounts', 'Deposit accounts', 'count'), { field: 'balance', headerName: 'On deposit', type: 'currency' as const }], d.members.map((m) => ({ name: m.name, age: m.age, since: m.since, accounts: m.accounts, balance: Math.round(m.balance) }))), d.members.map((m) => m.partyId))] : [],
+              suggestions: [`Show membership at ${name}`, `Show members aged ${band} by branch`],
+            };
+          }
+          if (band) {
+            const [p, all] = await Promise.all([svc.penetration(scope(ctx), band), svc.penetration(scope(ctx))]);
+            if (!p.now.members) return { text: `DI has no members aged ${band} in your view.` };
             const thin = [...p.branches].sort((x, y) => x.loan - y.loan)[0]!;
             return {
-              text: `Members aged **${a.age}** number ${n0(p.now.members)}: ${p1(p.now.checking)} have checking, ${p1(p.now.loan)} a loan and ${p1(p.now.digital)} are active on digital banking, with ${p.now.productsPerMember.toFixed(2)} products each against ${all.now.productsPerMember.toFixed(2)} for all members.${p.branches.length > 1 ? ` ${thin.branch} has the fewest with a loan (${p1(thin.loan)}).` : ''}`,
-              blocks: [withRowActions(moduleTable(spec, `Members aged ${a.age}, by branch`, ctx.runId, 'mem.age.branches', [col('branch', 'Branch'), col('members', 'Members', 'count'), col('checking', 'Checking'), col('loan', 'A loan'), col('digital', 'Digital, active'), col('ppm', 'Products each')], p.branches.map((r) => ({ branch: r.branch, members: r.members, checking: p1(r.checking), loan: p1(r.loan), digital: p1(r.digital), ppm: r.productsPerMember.toFixed(2) }))), p.branches.map((r) => ({ link: branchAsk(r.branch) })))],
-              suggestions: ctx.modules.includes('campaigns') ? [`Build an audience of members aged ${a.age} without a loan`] : [],
+              text: `Members aged **${band}** number ${n0(p.now.members)}: ${p1(p.now.checking)} have checking, ${p1(p.now.loan)} a loan and ${p1(p.now.digital)} are active on digital banking, with ${p.now.productsPerMember.toFixed(2)} products each against ${all.now.productsPerMember.toFixed(2)} for all members.${p.branches.length > 1 ? ` ${thin.branch} has the fewest with a loan (${p1(thin.loan)}).` : ''} Open a branch to see who they are.`,
+              blocks: [withRowActions(moduleTable(spec, `Members aged ${band}, by branch`, ctx.runId, 'mem.age.branches', [col('branch', 'Branch'), col('members', 'Members', 'count'), col('checking', 'Checking'), col('loan', 'A loan'), col('digital', 'Digital, active'), col('ppm', 'Products each')], p.branches.map((r) => ({ branch: r.branch, members: r.members, checking: p1(r.checking), loan: p1(r.loan), digital: p1(r.digital), ppm: r.productsPerMember.toFixed(2) }))), p.branches.map((r) => ({ link: noLoanAsk(band, r.branch) })))],
+              suggestions: ctx.modules.includes('campaigns') ? [`Build an audience of members aged ${band} without a loan`] : [],
             };
           }
           return { text: 'Say which branch, reason, month or age band to look at.' };
