@@ -47,6 +47,8 @@ export function titled(filed: string) {
   const s = filed.replace(/,?\s+NATIONAL ASSOCIATION\b/i, '').trim();
   if (s !== s.toUpperCase()) return s;
   return s
+    // Filed apart: "MC GREGOR" is McGregor.
+    .replace(/\bMC (?=[A-Z])/g, 'MC')
     .toLowerCase()
     .split(/\s+/)
     .map((w, i) => {

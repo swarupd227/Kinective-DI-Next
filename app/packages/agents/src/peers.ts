@@ -161,13 +161,14 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
     const { better, judged } = standing(rows, (r) => peerStats(members, r.key)?.median ?? null);
     const standouts = [ahead.length ? `ahead on ${some(ahead)}` : '', behind.length ? `behind on ${some(behind)}` : ''].filter(Boolean).join('; ').replace(/^./, (c) => c.toUpperCase());
     const table = moduleTable(spec, `Against ${members.length} ${label}`, ctx.runId, 'peers.compare', [text('measure', 'Measure'), text('ours', `Ours, ${ourQ}`), text('median', `Median, ${peerQuarter()}`), text('against', 'Vs peers (% we beat)'), text('count', 'Filed')], found, peersAsOf());
+    const compare = { ...table, subtitle: 'In line means within 3 in the last digit of the median, so two measures with a similar share beaten can read differently.' };
     const near = assets ? [...members].sort((a, b) => Math.abs(a[4] - assets) - Math.abs(b[4] - assets)) : members;
     const list = moduleTable(spec, members.length > 20 ? (assets ? 'The 20 closest to our size' : 'Group’s 20 largest') : 'Who is in the group', ctx.runId, 'peers.members', [text('name', One), text('place', 'City'), text('assets', 'Total assets')], near.slice(0, 20).map((m) => ({ name: m[1], place: `${m[2]}, ${m[3]}`, assets: size(m[4]) })), peersAsOf());
     const saved = await savedPeers(deps.pool);
     const same = JSON.stringify(saved.definition) === JSON.stringify(d);
     return {
       text: `Against **${members.length} ${label}** (our ${ourQ} against their ${peerQuarter()} filings, the latest), we are in line with or better than the median on **${better} of ${judged}** measures.${standouts ? ` ${standouts}.` : ''}${sizeNote(members, assets)} ${DEMO}`,
-      blocks: [table, list],
+      blocks: [compare, list],
       suggestions: same ? ['What is our peer group?'] : [isDefaultPeers(d) ? 'Reset our peer group' : `Make ${phrase(d)} our peer group`, 'What is our peer group?'],
     };
   };
@@ -259,14 +260,14 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
         lead =
           then === null || latest === null
             ? `Our ${words} was **${pct(now, one.places)}** in ${quarterOf(to)}.`
-            : `Our ${words} went from ${side_(first - then)} the peer median in ${quarterOf(from)} to **${side_(now - latest)}** it in ${quarterOf(to)}: their median ${went_(then, latest)} while ours ${went_(first, now)}.${verdict === '—' ? '' : verdict === 'Held' ? ' We have **held** our ground.' : ` We have **${verdict.toLowerCase()} ground**.`} Now ${pct(now, one.places)} against ${pct(latest, one.places)}.`;
+            : `Our ${words} went from ${side_(first - then)} the peer median in ${quarterOf(from)} to **${side_(now - latest)}** it in ${quarterOf(to)} (${pct(now, one.places)} against ${pct(latest, one.places)}): their median ${went_(then, latest)} while ours ${went_(first, now)}${verdict === '—' ? '' : verdict === 'Held' ? ', so we have **held** our ground' : `, so we have **${verdict.toLowerCase()} ground**`}.`;
       }
       const chart: ChartBlock = {
         id: newBlockId('cht'),
         type: 'chart',
         version: '2.0.0',
         title: has ? `${one.label}: us and the peer median` : `${one.label}: the peer median`,
-        subtitle: `${members.length} ${label}`.slice(0, 200),
+        subtitle: `${members.length} ${label}${has ? `. Our figures start in ${quarterOf(from)}, so the table does too.` : ''}`.slice(0, 200),
         provenance: { agent: spec.agent, runId: ctx.runId, operations: ['peers.trend'], sources: spec.sources },
         freshness: { kind: 'nightly_build', asOf: `${peersAsOf()}T00:00:00Z` },
         a11y: { summary: `Line chart of ${words} by quarter, ${has ? 'ours and ' : ''}the peer median.` },
@@ -307,14 +308,15 @@ export function peersModule(deps: PeerDeps): ModuleSpec {
       return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : (words[0] ?? '');
     };
     const [gained, lost, held] = [went('Gained'), went('Lost'), went('Held')];
-    const verdict = gained.length > lost.length ? 'Mostly gaining.' : lost.length > gained.length ? 'Mostly losing ground.' : gained.length ? 'Mixed.' : 'Holding.';
+    const judged = gained.length + lost.length + held.length;
+    const verdict = gained.length > lost.length ? `Gaining ground on ${gained.length} of ${judged}.` : lost.length > gained.length ? `Losing ground on ${lost.length} of ${judged}.` : gained.length ? 'Mixed.' : 'Holding.';
     const ranks = lost.length === 1 && rank(lost[0]!, from) !== '—' ? ` (we beat ${rank(lost[0]!, from)} of peers then, ${rank(lost[0]!, to)} now)` : '';
     const parts = [gained.length ? `gained ground on ${all(gained)}` : '', held.length ? `held on ${all(held)}` : '', lost.length ? `lost ground on ${all(lost)}${ranks}` : ''].filter(Boolean);
     const sentence = parts.length > 1 ? `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}` : (parts[0] ?? '');
     const stillBehind = gained.filter((r) => besidePeers(ours(r, to), peerAt(members, r.key, to)?.median ?? null, r.good as 'up' | 'down', r.places) < 0);
     return {
       text: sentence
-        ? `**${verdict}** From ${span} (the latest ${bank ? 'FDIC' : 'NCUA'} filings), against ${members.length} ${label}, we ${sentence}.${stillBehind.length ? ` We are still behind the median on ${all(stillBehind)}.` : ''}${held.length ? ' Held means our gap to the median moved by no more than 3 in the last digit.' : ''} ${DEMO}`
+        ? `**${verdict}** From ${span} (the latest ${bank ? 'FDIC' : 'NCUA'} filings), against ${members.length} ${label}, we ${sentence}.${stillBehind.length ? ` In ${quarterOf(to)} we were still behind the median on ${all(stillBehind)}.` : ''}${held.length ? ' Held means our gap to the median moved by no more than 3 in the last digit.' : ''} ${DEMO}`
         : `There is nothing to judge yet from ${span}. ${DEMO}`,
       blocks: [table],
       suggestions: [lost[0] ? `How has our ${inWords(lost[0].label)} moved against peers?` : 'How has our margin moved against peers?', 'What is our peer group?'],

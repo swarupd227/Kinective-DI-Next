@@ -142,13 +142,13 @@ export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', fi
           headerName: c.headerName,
           pinned: c.pinned,
           hide: c.hidden,
-          width: c.width,
-          flex: c.width ? undefined : Math.min(3, Math.max(1, Math.round(longest / 16))),
+          flex: Math.min(3, Math.max(1, Math.round(longest / 16))),
           // A column narrows only as far as its widest number or word, so values are never cut to "…";
           // a crowded grid scrolls sideways instead.
           // Short phrases are capped at 200px so a six-column report table fits its card; past that
           // they wrap at word breaks.
-          minWidth: Math.min(200, Math.max(64, Math.round(unbroken * CHAR_PX) + CELL_PADDING_PX)),
+          // A table with many columns can say how narrow one may go, and its values wrap there.
+          minWidth: c.width ?? Math.min(200, Math.max(64, Math.round(unbroken * CHAR_PX) + CELL_PADDING_PX)),
           sort: sort?.find((s) => s.field === c.field)?.dir,
           type: isNum ? 'rightAligned' : undefined,
           // A column's own cellClass replaces the one from its type, so the alignment is repeated here.

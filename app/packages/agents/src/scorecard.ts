@@ -174,15 +174,17 @@ export function boardAnalyses(svc: SemanticService, pool: Pool, institutionType:
     keys: ['board.scorecard'],
     async run(_key, runId): Promise<{ block: Block; take?: DiTake }> {
       const s = await boardScorecard(svc, pool, institutionType);
+      // Eight columns with the row's next step: each says how narrow it may go, so the table fits a laptop
+      // screen, and on a narrower one the measure stays in view while the rest scrolls.
       const cols: TableBlock['data']['columns'] = [
-        { field: 'measure', headerName: 'Measure', type: 'text' },
-        { field: 'actual', headerName: 'Actual', type: 'text' },
-        { field: 'plan', headerName: 'Plan', type: 'text' },
-        { field: 'vsPlan', headerName: 'Against plan', type: 'text' },
-        { field: 'peer', headerName: 'Peer median', type: 'text' },
+        { field: 'measure', headerName: 'Measure', type: 'text', width: 150, pinned: 'left' },
+        { field: 'actual', headerName: 'Actual', type: 'text', width: 72 },
+        { field: 'plan', headerName: 'Plan', type: 'text', width: 72 },
+        { field: 'vsPlan', headerName: 'Against plan', type: 'text', width: 82 },
+        { field: 'peer', headerName: 'Peer median', type: 'text', width: 78 },
         // The rank sits with the verdict: a column of its own pushed the table off a desktop screen.
-        { field: 'vsPeer', headerName: s.rows.some((r) => r.beats != null) ? 'Vs peers (% we beat)' : 'Against peers', type: 'text' },
-        { field: 'trend', headerName: 'Trend', type: 'text' },
+        { field: 'vsPeer', headerName: s.rows.some((r) => r.beats != null) ? 'Vs peers (% we beat)' : 'Against peers', type: 'text', width: 96 },
+        { field: 'trend', headerName: 'Trend', type: 'text', width: 118 },
       ];
       const block = moduleTable(
         { agent: 'Report Builder', sources: [{ kind: 'table', label: institutionType === 'bank' ? 'The Call Report, month-end history and the 2026 plan' : 'The 5300, month-end history and the 2026 plan', ref: 'table:fin_benchmark' }] },

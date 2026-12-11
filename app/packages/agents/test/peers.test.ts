@@ -99,7 +99,7 @@ describe.skipIf(!up)('peer comparisons on the warehouse', () => {
   });
   it('says where we gained or lost ground, and follows one measure by quarter', async () => {
     const all = await ask('Are we gaining or losing ground on peers?');
-    expect(all.text).toMatch(/^\*\*(Mostly gaining|Mostly losing ground|Mixed)\.\*\* From Q3 2025 to Q2 2026 \(the latest NCUA filings\)/);
+    expect(all.text).toMatch(/^\*\*(Gaining ground on \d+ of \d+|Losing ground on \d+ of \d+|Mixed)\.\*\* From Q3 2025 to Q2 2026 \(the latest NCUA filings\)/);
     expect(all.text).toMatch(/we (gained ground|lost ground)/);
     expect((all.blocks[0] as TableBlock).data.rows).toHaveLength(10);
     const one = await ask('How has our margin moved against peers?');
