@@ -124,9 +124,10 @@ export class MembershipService {
       [branch, low, high],
     );
     const suppressed = await outreachSuppression(this.pool);
-    const reachable = found.filter((m) => !suppressed(m.party_id));
+    const living = found.filter((m) => suppressed(m.party_id) !== 'deceased');
+    const reachable = living.filter((m) => !suppressed(m.party_id));
     return {
-      total: found.length,
+      total: living.length,
       reachable: reachable.length,
       members: reachable.slice(0, limit).map((m) => ({ partyId: m.party_id, name: m.name, age: Number(m.age), since: day(m.joined).slice(0, 4), accounts: Number(m.accounts), balance: Number(m.balance) })),
     };

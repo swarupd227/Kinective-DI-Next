@@ -35,6 +35,13 @@ export function ageBand(said: string) {
   const wanted = range ? `${range[1]}–${range[2]}` : up ? `${up[1]}+` : t;
   return MEMBER_AGE_BANDS.find((b) => b === wanted) ?? null;
 }
+
+/** The band a single age falls in ("65" is in 65+), or null below the youngest band. */
+export function bandHolding(said: string) {
+  if (!/^\d{2,3}$/.test(said.trim())) return null;
+  const age = Number(said);
+  return MEMBER_AGE_BANDS.find((b) => age >= parseInt(b, 10) && (b.endsWith('+') || age <= Number(b.split('–')[1]))) ?? null;
+}
 const branchAsk = (b: string) => askLink(`Show membership at ${b}`);
 const reasonAsk = (r: string) => askLink(`Show members who left: ${r.toLowerCase()}`);
 const monthAsk = (m: string) => askLink(`Show membership changes in ${m}`);
@@ -130,9 +137,11 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
               suggestions: [`Show membership at ${worst.branch}`, 'Why are members leaving?'],
             };
           }
-          const band = a.age ? ageBand(a.age) : null;
+          const exact = a.age ? ageBand(a.age) : null;
+          const band = exact ?? (a.age ? bandHolding(a.age) : null);
+          const falls = band && !exact ? `${a.age!.trim()} falls in the ${band} band. ` : '';
           if (a.age && !band) {
-            return { text: `DI groups members by age as ${MEMBER_AGE_BANDS.slice(0, -1).join(', ')} and ${MEMBER_AGE_BANDS.at(-1)}. Which one do you mean?`, suggestions: ['Show penetration by age band'] };
+            return { text: `DI groups members by age as ${MEMBER_AGE_BANDS.slice(0, -1).join(', ')} and ${MEMBER_AGE_BANDS.at(-1)}. Which one do you mean?`, suggestions: MEMBER_AGE_BANDS.map((b) => `Show members aged ${b} by branch`) };
           }
           if (band && a.no_loan_at) {
             const name = (await svc.branches(scope(ctx))).find((b) => b.branch.toLowerCase() === a.no_loan_at!.toLowerCase())?.branch;
@@ -140,7 +149,7 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             if (!name || !d) return { text: `${a.no_loan_at} isn’t one of your branches.` };
             const held = d.total - d.reachable;
             return {
-              text: `**${n0(d.total)}** members aged ${band} at **${name}** have no loan.${held ? ` ${n0(held)} shouldn’t be contacted now (they opted out, were contacted recently or have died), which leaves ${n0(d.reachable)}.` : ''}${d.members.length ? ` ${d.members.length < d.reachable ? `Here are the ${d.members.length} with the most on deposit` : 'Here they are'}; open one to see their record.` : ''}`,
+              text: `**${n0(d.total)}** members aged ${band} at **${name}** have no loan.${held ? ` ${n0(held)} shouldn’t be contacted now (they opted out or were contacted recently), which leaves ${n0(d.reachable)}.` : ''}${d.members.length ? ` ${d.members.length < d.reachable ? `Here are the ${d.members.length} with the most on deposit` : 'Here they are'}; open one to see their record.` : ''} Counted from today’s records, so it can differ slightly from the month-end table.`,
               blocks: d.members.length ? [aboutPeople(moduleTable(spec, `Aged ${band} at ${name}, no loan`, ctx.runId, 'mem.age.noloan', [col('name', 'Member'), col('age', 'Age', 'count'), col('since', 'Member since'), col('accounts', 'Deposit accounts', 'count'), { field: 'balance', headerName: 'On deposit', type: 'currency' as const }], d.members.map((m) => ({ name: m.name, age: m.age, since: m.since, accounts: m.accounts, balance: Math.round(m.balance) }))), d.members.map((m) => m.partyId))] : [],
               suggestions: [`Show membership at ${name}`, `Show members aged ${band} by branch`],
             };
@@ -150,7 +159,7 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             if (!p.now.members) return { text: `DI has no members aged ${band} in your view.` };
             const thin = [...p.branches].sort((x, y) => x.loan - y.loan)[0]!;
             return {
-              text: `Members aged **${band}** number ${n0(p.now.members)}: ${p1(p.now.checking)} have checking, ${p1(p.now.loan)} a loan and ${p1(p.now.digital)} are active on digital banking, with ${p.now.productsPerMember.toFixed(2)} products each against ${all.now.productsPerMember.toFixed(2)} for all members.${p.branches.length > 1 ? ` ${thin.branch} has the fewest with a loan (${p1(thin.loan)}).` : ''} Open a branch to see who they are.`,
+              text: `${falls}Members aged **${band}** number ${n0(p.now.members)}: ${p1(p.now.checking)} have checking, ${p1(p.now.loan)} a loan and ${p1(p.now.digital)} are active on digital banking, with ${p.now.productsPerMember.toFixed(2)} products each against ${all.now.productsPerMember.toFixed(2)} for all members.${p.branches.length > 1 ? ` ${thin.branch} has the fewest with a loan (${p1(thin.loan)}).` : ''} Open a branch to see who has no loan.`,
               blocks: [withRowActions(moduleTable(spec, `Members aged ${band}, by branch`, ctx.runId, 'mem.age.branches', [col('branch', 'Branch'), col('members', 'Members', 'count'), col('checking', 'Checking'), col('loan', 'A loan'), col('digital', 'Digital, active'), col('ppm', 'Products each')], p.branches.map((r) => ({ branch: r.branch, members: r.members, checking: p1(r.checking), loan: p1(r.loan), digital: p1(r.digital), ppm: r.productsPerMember.toFixed(2) }))), p.branches.map((r) => ({ link: noLoanAsk(band, r.branch) })))],
               suggestions: ctx.modules.includes('campaigns') ? [`Build an audience of members aged ${band} without a loan`] : [],
             };
@@ -253,7 +262,7 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             return {
               text: `${lead} Relationships are deepest at **${peak.band}** (${peak.productsPerMember.toFixed(2)} products). Only **${p1(lowLoan.loan)}** of members aged ${lowLoan.band} have a loan, and **${lowDigital.band}** is least digital (${p1(lowDigital.digital)}).`,
               // Each age band can become an audience of its members without a loan, for the marketing platform (D6).
-              blocks: [withRowActions(moduleTable(spec, 'Penetration by age band', ctx.runId, 'mem.penetration.age', [{ field: 'band', headerName: 'Age', type: 'text' }, { field: 'members', headerName: 'Members', type: 'count' }, ...cols], p.ages.map((x) => ({ band: x.band, ...row(x) }))), p.ages.map((x) => ({ link: ageAsk(x.band), ...(ctx.modules.includes('campaigns') ? { actions: [{ label: 'Build an audience', link: askLink(`Build an audience of members aged ${x.band} without a loan`) }] } : {}) })))],
+              blocks: [withRowActions(moduleTable(spec, 'Penetration by age band', ctx.runId, 'mem.penetration.age', [{ field: 'band', headerName: 'Age', type: 'text' }, { field: 'members', headerName: 'Members', type: 'count' }, ...cols], p.ages.map((x) => ({ band: x.band, ...row(x) }))), p.ages.map((x) => ({ link: ageAsk(x.band) })))],
               suggestions: ctx.modules.includes('campaigns') ? [`Build an audience of members aged ${lowLoan.band} without a loan`] : [],
             };
           }

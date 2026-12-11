@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MembershipService } from '@dinext/di-core';
 import { tenantPool, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { validateBlock, type Block } from '@dinext/block-schemas';
-import { ageBand, membershipModule } from '../src/membership.ts';
+import { ageBand, bandHolding, membershipModule } from '../src/membership.ts';
 import { GOAL_REQUEST } from '../src/index.ts';
 
 describe('membership questions', () => {
@@ -33,6 +33,8 @@ describe('membership questions', () => {
     for (const said of ['65+', '65 and over', '65 or older', 'over 65', '65 plus']) expect(ageBand(said), said).toBe('65+');
     for (const said of ['18–24', '18-24', '18 to 24']) expect(ageBand(said), said).toBe('18–24');
     for (const said of ['65', '65 ', '30', 'seniors']) expect(ageBand(said), said).toBeNull();
+    // One age is answered with the band that holds it.
+    expect([bandHolding('65'), bandHolding('30'), bandHolding('24'), bandHolding('12'), bandHolding('seniors')]).toEqual(['65+', '25–34', '18–24', null, null]);
   });
 
   it('leaves at-risk members and their follow-ups to the Relationship Manager and the Goal agent', () => {
@@ -119,8 +121,8 @@ describe.skipIf(!up)('membership on the warehouse', () => {
     expect(await svc.withoutLoan('65+', bs[0]!.branch, { purviewBranches: [] })).toBeNull();
     const n = await run({ age: '65 and over', no_loan_at: bs[0]!.branch });
     expect(n.text).toContain('have no loan');
-    const odd = await run({ age: '65' });
-    expect(odd.text).toContain('Which one do you mean?');
+    expect((await run({ age: '65' })).text).toContain('65 falls in the 65+ band');
+    expect((await run({ age: 'seniors' })).text).toContain('Which one do you mean?');
     for (const out of [b, r, m, a, n]) for (const bl of out.blocks ?? []) expect(validateBlock(bl)).toMatchObject({ ok: true });
   });
 

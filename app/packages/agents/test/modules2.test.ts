@@ -300,7 +300,8 @@ describe.skipIf(!up)('more modules against the warehouse', () => {
 
     it('shows what suppression removed, and adds up', async () => {
       const { out, r } = await run(cmp, turn('Build an audience of members with no auto loan', 'thr_m2'));
-      expect(r.texts[0]).toMatch(/after removing .* opt-outs/);
+      // Who matched first, then who is left to contact.
+      expect(r.texts[0]).toMatch(/have no Auto loan\. After removing .* who opted out .* can be contacted/);
       const changes = out.approval!.card.data.preview.kind === 'diff' ? out.approval!.card.data.preview.changes : [];
       const num = (l: string) => Number(changes.find((c) => c.label.startsWith(l))?.after.replace(/,/g, '') ?? 0);
       expect(num('Matched') - num('Deceased') - num('Marketing') - num('Recent')).toBe(num('Audience'));
