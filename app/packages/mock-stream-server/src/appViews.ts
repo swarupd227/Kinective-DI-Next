@@ -632,7 +632,7 @@ export function createAppViews(deps: ViewDeps) {
             ? [
                 withList(
                   withRows(
-                    table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), text('name', 'Name'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('likely', 'Likely 5300 line')], ready.uncategorized.map((g) => {
+                    table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), { ...text('name', 'Name'), width: 160 }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { ...text('likely', 'Likely 5300 line'), width: 160 }], ready.uncategorized.map((g) => {
                       const line = cr.lineFor(lines, g.likelyLine);
                       return { gl: g.glNumber, name: g.name, balance: g.balance, likely: line ? `${line.code} ${shortName(line.name)}` : (g.likelyLine ?? 'Not suggested') };
                     })),
@@ -651,7 +651,7 @@ export function createAppViews(deps: ViewDeps) {
           ...(toExplain.length
             ? [
                 withRows(
-                  table(`Large changes since ${q.priorLabel} to explain`, 'callreport.variance', [text('code', 'Account'), text('name', 'Line'), { field: 'current', headerName: q.label, type: 'currency' }, text('pct', 'Change'), text('explanation', 'Explanation')], toExplain.map((l) => ({ code: l.code, name: shortName(l.name), current: l.current ?? 0, pct: `${l.pct}%`, explanation: l.explanation!.status }))),
+                  table(`Large changes since ${q.priorLabel} to explain`, 'callreport.variance', [text('code', 'Account'), { ...text('name', 'Line'), width: 120 }, { field: 'current', headerName: q.label, type: 'currency' }, text('pct', 'Change'), { ...text('explanation', 'Explanation'), width: 110 }], toExplain.map((l) => ({ code: l.code, name: shortName(l.name), current: l.current ?? 0, pct: `${l.pct}%`, explanation: l.explanation!.status }))),
                   toExplain.map((l) => ({ link: askLink(`How is ${l.code} calculated?`), ...(l.explanation!.status === 'Needed' ? { actions: [{ label: 'Draft explanation', link: askLink(`Draft the explanation for ${l.code}`) }] } : {}) })),
                 ),
               ]

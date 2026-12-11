@@ -343,7 +343,7 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
   const lineRows = (ls: CallReportLine[]) => ls.map((l) => ({ code: l.code, name: l.name, prior: l.prior ?? 0, current: l.current ?? 0, change: l.pct === null ? '' : `${l.pct}%` }));
   const lineCols = (prior: string, current: string) => [{ field: 'code', headerName: 'Account', type: 'text' as const }, { field: 'name', headerName: 'Line', type: 'text' as const }, { field: 'prior', headerName: prior, type: 'currency' as const }, { field: 'current', headerName: current, type: 'currency' as const }, { field: 'change', headerName: 'Change', type: 'text' as const }];
   // Few enough columns that each row's Map button stays on a laptop screen.
-  const glCols = [{ field: 'gl', headerName: 'GL account', type: 'text' as const }, { field: 'name', headerName: 'Name', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'likely', headerName: 'Likely 5300 line', type: 'text' as const }];
+  const glCols = [{ field: 'gl', headerName: 'GL account', type: 'text' as const }, { field: 'name', headerName: 'Name', type: 'text' as const, width: 160 }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'likely', headerName: 'Likely 5300 line', type: 'text' as const, width: 160 }];
   /** The uncategorized accounts, each row offering its mapping, and one action for all of them. */
   const glBlock = async (gl: Awaited<ReturnType<CallReportService['uncategorized']>>, runId: string) => {
     const lines = await cr.lines();
@@ -817,7 +817,7 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
             const codes = open.map((l) => l.code);
             const named = open.map((l) => `${shortName(l.name)} (**${l.code}**), ${(l.change ?? 0) >= 0 ? 'up' : 'down'} ${Math.abs(l.pct ?? 0)}%`);
             return {
-              text: `**${open.length} ${open.length === 1 ? 'line needs' : 'lines need'} an explanation** before filing: ${named.join(' and ')}. The check covers balance sheet lines that moved more than 25% and $250,000, so other lines that moved don’t need one.`,
+              text: `**${open.length} ${open.length === 1 ? 'line needs' : 'lines need'} an explanation** before filing: ${named.join(named.length > 2 ? '; ' : ', and ')}. The check covers balance sheet lines that moved more than 25% and $250,000, so other lines that moved don’t need one.`,
               blocks: [
                 withTableActions(
                   withRowActions(
@@ -827,7 +827,8 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
                   open.length > 1 ? [{ label: 'Draft every explanation needed', ask: draftAsk(codes) }] : [],
                 ),
               ],
-              suggestions: [draftAsk(codes), 'Show all 5300 lines that moved 25% or more'],
+              // With more than one line the table already offers to draft them all.
+              suggestions: [...(open.length > 1 ? [] : [draftAsk(codes)]), 'Show all 5300 lines that moved 25% or more'],
             };
           }
           const v = await cr.variance(a.min_pct, a.schedule);
