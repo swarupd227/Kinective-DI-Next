@@ -188,8 +188,23 @@ const YEAR_TO_DATE = (l: { schedule: string; section: string; code: string }) =>
 
 const quarterLabel = (end: string) => `Q${Math.ceil(Number(end.slice(5, 7)) / 3)} ${end.slice(0, 4)}`;
 
+/** What a GL account's suggested line is called, where that isn't the 5300 line's own name. */
+const SUGGESTED_5300_LINE: [RegExp, string][] = [
+  [/^(prepaid and )?other assets$/, '009C'],
+  [/^accrued liabilit/, '825'],
+];
+
 export class CallReportService {
   constructor(private readonly pool: Pool) {}
+
+  /** The input line a GL account goes on: by its code, by the line's name, or by what the suggestion calls it. */
+  lineFor(lines: CallReportLine[], named: string | null): CallReportLine | null {
+    if (!named) return null;
+    const c = named.trim().toLowerCase();
+    const inputs = lines.filter((l) => l.kind === 'input');
+    const code = SUGGESTED_5300_LINE.find(([re]) => re.test(c))?.[1];
+    return inputs.find((l) => l.code.toLowerCase() === c) ?? inputs.find((l) => l.name.toLowerCase() === c) ?? inputs.find((l) => l.code === code) ?? null;
+  }
 
   /** Which form this institution files (the 5300 or the FFIEC 051), its edition, and where it's filed. */
   async form() {
@@ -412,12 +427,19 @@ export class CallReportService {
     const glOpen = uncategorized.reduce((s, g) => s + g.balance, 0);
     const glCheck = (c: CallReportCheck): CallReportCheck =>
       c.name !== 'GL accounts categorized' ? c : { ...c, passed: !uncategorized.length, detail: uncategorized.length ? `${uncategorized.length} uncategorized GL ${uncategorized.length === 1 ? 'account' : 'accounts'}, totalling ${new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(glOpen)}.` : 'Every GL account is mapped to a Call Report item.' };
+    // Likewise the explanations: one written in DI clears its share of the warning straight away.
+    const [explained, quarter] = await Promise.all([this.explanations(), this.quarters()]);
+    const explainCheck = (c: CallReportCheck): CallReportCheck => {
+      if (c.name !== 'Large balance changes are explained' || !c.codes.length) return c;
+      const open = c.codes.filter((code) => explained.find((e) => e.code === code)?.status !== 'Written').length;
+      return { ...c, passed: !open, detail: open ? `${open} of ${c.codes.length} lines that moved more than 25% from ${quarter.priorLabel} still ${open === 1 ? 'needs' : 'need'} an explanation.` : `Every line that moved more than 25% from ${quarter.priorLabel} is explained.` };
+    };
     const checks: CallReportCheck[] = (await rows<Record<string, unknown>>(this.pool, "SELECT * FROM cr_check ORDER BY status = 'Pass', severity, name"))
-      .map((c) => glCheck({ name: c.name as string, passed: c.status === 'Pass', detail: c.detail as string, severity: (c.severity as 'Error' | 'Warning') ?? 'Error', editCode: (c.edit_code as string | null) ?? null, codes: String(c.codes ?? '').split(',').filter(Boolean) }))
+      .map((c) => explainCheck(glCheck({ name: c.name as string, passed: c.status === 'Pass', detail: c.detail as string, severity: (c.severity as 'Error' | 'Warning') ?? 'Error', editCode: (c.edit_code as string | null) ?? null, codes: String(c.codes ?? '').split(',').filter(Boolean) })))
       .sort((a, b) => Number(a.passed) - Number(b.passed));
     const failed = checks.filter((c) => !c.passed);
     const errors = failed.filter((c) => c.severity === 'Error');
-    return { quarter: await this.quarters(), checks, failed, errors, warnings: failed.filter((c) => c.severity === 'Warning'), ready: !errors.length, uncategorized, explanations: await this.explanations() };
+    return { quarter, checks, failed, errors, warnings: failed.filter((c) => c.severity === 'Warning'), ready: !errors.length, uncategorized, explanations: explained };
   }
 
   /** GL accounts with no 5300 line: what the "GL accounts categorized" check counts. */

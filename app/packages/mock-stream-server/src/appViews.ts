@@ -625,10 +625,30 @@ export function createAppViews(deps: ViewDeps) {
         blocks: [
           table('Edits', 'dq.status_report', [text('name', 'Edit'), text('severity', 'Type'), text('result', 'Result'), text('detail', 'Detail')], ready.checks.map((c) => ({ name: c.editCode ? `${c.editCode}: ${c.name}` : c.name, severity: c.severity, result: c.passed ? 'Passed' : 'Failed', detail: c.detail }))),
           // The accounts behind a failed mapping check sit right under it.
-          ...(ready.uncategorized.length ? [table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), text('name', 'Name'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('lastPosted', 'Last posted'), text('likely', 'Likely 5300 line'), text('note', 'Why it is open')], ready.uncategorized.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' })))] : []),
+          ...(ready.uncategorized.length
+            ? [
+                withList(
+                  withRows(
+                    table('Uncategorized GL accounts', 'callreport.gl_uncategorized', [text('gl', 'GL account'), text('name', 'Name'), { field: 'balance', headerName: 'Balance', type: 'currency' }, text('lastPosted', 'Last posted'), text('likely', 'Likely 5300 line'), text('note', 'Why it is open')], ready.uncategorized.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' }))),
+                    ready.uncategorized.map((g) => {
+                      const line = cr.lineFor(lines, g.likelyLine);
+                      return line ? { actions: [{ label: `Map to ${line.code}`, link: askLink(`Map GL ${g.glNumber} to ${line.code}`) }] } : {};
+                    }),
+                  ),
+                  ready.uncategorized.length > 1 ? [{ label: 'Map them all', ask: `Map the ${ready.uncategorized.length} uncategorized GL accounts to their likely lines` }] : [],
+                ),
+              ]
+            : []),
           ...(rec?.items.length ? [table(`Against your prepared 5300: ${rec.matched} of ${rec.compared} lines match`, 'callreport.reconcile', [text('code', 'Account'), text('name', 'Line'), { field: 'prepared', headerName: 'Prepared', type: 'currency' }, { field: 'di', headerName: 'DI', type: 'currency' }, { field: 'difference', headerName: 'Difference', type: 'currency' }, text('pct', '% difference'), text('settled', 'Settled')], rec.items.map((i) => ({ code: i.code, name: i.name, prepared: i.prepared, di: i.di, difference: i.difference, pct: i.pct === null ? '' : `${i.pct}%`, settled: i.resolution ? `${i.resolution.resolution}: ${i.resolution.reason}` : i.follows ? 'Follows from a line under it' : 'Open' })))] : []),
           ...(adjustments.length ? [table('Manual adjustments', 'callreport.adjustments', [text('code', 'Account'), text('name', 'Line'), { field: 'amount', headerName: 'Amount', type: 'currency' }, text('reason', 'Reason'), text('note', 'Note'), text('by', 'By')], adjustments.map((a) => ({ code: a.code, name: a.name, amount: a.amount, reason: a.reason, note: a.note, by: a.by })))] : []),
-          ...(moved.length ? [table(`Moved more than 25% since ${q.priorLabel}`, 'callreport.variance', [...cols, text('explanation', 'Explanation')], moved.map((l) => ({ ...rowsOf([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' })))] : []),
+          ...(moved.length
+            ? [
+                withRows(
+                  table(`Moved more than 25% since ${q.priorLabel}`, 'callreport.variance', [...cols, text('explanation', 'Explanation')], moved.map((l) => ({ ...rowsOf([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' }))),
+                  moved.map((l) => ({ link: askLink(`How is ${l.code} calculated?`), ...(l.explanation?.status === 'Needed' ? { actions: [{ label: 'Draft explanation', link: askLink(`Draft the explanation for ${l.code}`) }] } : {}) })),
+                ),
+              ]
+            : []),
           table('Net worth (Schedule G)', 'callreport.capital', cols, rowsOf(filed(lines.filter((l) => l.schedule === 'G' || l.schedule === 'H')))),
           table('Statement of Financial Condition', 'callreport.sfc', cols, rowsOf(sched('SFC'))),
           table('Statement of Income and Expense (year to date)', 'callreport.sie', cols, rowsOf(sched('SIE'))),

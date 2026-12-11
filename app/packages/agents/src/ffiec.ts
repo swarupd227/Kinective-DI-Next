@@ -41,13 +41,38 @@ const SCHEDULES: [RegExp, string][] = [
   [/\brc\b|balance sheet|assets|liabilit/i, 'RC'],
 ];
 
+/** A long 5300 caption, cut at its first comma so a draft stays readable. */
+const shortName = (name: string) => (name.length > 60 ? name.split(',')[0]! : name);
+
+/**
+ * An explanation drafted from the Call Report's own figures (E4): the change, where it sits against the
+ * prior four quarters, and the item on the same schedule that moved most. The reason behind it is the
+ * person's to add, so the draft says what the figures show and nothing more.
+ */
+export async function draftExplanation(cr: CallReportService, code: string) {
+  const amount = (n: number) => (Math.abs(n) >= 1e6 ? m(n) : dollars(n));
+  const [q, l, hist] = await Promise.all([cr.quarters(), cr.line(code), cr.history(code)]);
+  const cur = l.current ?? 0;
+  const prior = l.prior ?? 0;
+  const diff = cur - prior;
+  const pct = prior ? (diff / prior) * 100 : null;
+  const earlier = hist.slice(0, -1).slice(-4).map((h) => h.amount);
+  const lo = earlier.length ? Math.min(...earlier) : null;
+  const hi = earlier.length ? Math.max(...earlier) : null;
+  const range = lo === null || hi === null ? '' : cur > hi ? ` It is the highest of the last ${earlier.length + 1} quarters; the prior ${earlier.length} ran from ${amount(lo)} to ${amount(hi)}.` : cur < lo ? ` It is the lowest of the last ${earlier.length + 1} quarters; the prior ${earlier.length} ran from ${amount(lo)} to ${amount(hi)}.` : ` It is within the range of the prior ${earlier.length} quarters, ${amount(lo)} to ${amount(hi)}.`;
+  const peer = (await cr.variance(10, l.schedule)).find((v) => v.code !== l.code);
+  const where = /^R[CI]/.test(l.schedule) ? `On ${l.schedule}` : 'On the same schedule';
+  const related = peer ? ` ${where}, ${peer.code} ${shortName(peer.name)} also ${(peer.change ?? 0) >= 0 ? 'rose' : 'fell'} ${Math.abs(peer.pct ?? 0)}%.` : '';
+  const text = `${shortName(l.name)} (${l.code}) ${diff >= 0 ? 'rose' : 'fell'} to ${amount(cur)} at ${q.label} from ${amount(prior)} at ${q.priorLabel}, ${diff >= 0 ? 'up' : 'down'} ${amount(Math.abs(diff))}${pct !== null ? ` (${Math.abs(pct).toFixed(1)}%)` : ''}.${range}${related}`;
+  return { line: l, text: text.slice(0, 400) };
+}
+
 export function ffiecModule(cr: CallReportService): ModuleSpec {
   const change = (l: CallReportLine) => (l.change === null ? '' : `${l.change >= 0 ? 'up' : 'down'} ${dollars(Math.abs(l.change))}${l.pct !== null ? ` (${Math.abs(l.pct)}%)` : ''}`);
   const lineRows = (ls: CallReportLine[]) => ls.map((l) => ({ code: l.code, name: l.name, prior: l.prior ?? 0, current: l.current ?? 0, change: l.pct === null ? '' : `${l.pct}%` }));
   const lineCols = (prior: string, current: string) => [{ field: 'code', headerName: 'Item', type: 'text' as const }, { field: 'name', headerName: 'Caption', type: 'text' as const }, { field: 'prior', headerName: prior, type: 'currency' as const }, { field: 'current', headerName: current, type: 'currency' as const }, { field: 'change', headerName: 'Change', type: 'text' as const }];
   const glCols = [{ field: 'gl', headerName: 'GL account', type: 'text' as const }, { field: 'name', headerName: 'Name', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'lastPosted', headerName: 'Last posted', type: 'text' as const }, { field: 'likely', headerName: 'Likely schedule', type: 'text' as const }, { field: 'note', headerName: 'Why it is open', type: 'text' as const }];
   const value = async (code: string) => (await cr.lines()).find((l) => l.code === code);
-  const amount = (n: number) => (Math.abs(n) >= 1e6 ? m(n) : dollars(n));
   /** Maps each account, then says where the filing stands, so the next step is plain. */
   const mapAll = async (p: { glNumber: string; code: string; from: string | null; balance: number }[], meta: { approvalId: string }, ctx: ModuleContext) => {
     for (const [i, g] of p.entries()) await cr.mapGl(g, { by: ctx.user.name, approvalId: p.length > 1 ? `${meta.approvalId}.${i}` : meta.approvalId });
@@ -70,26 +95,7 @@ export function ffiecModule(cr: CallReportService): ModuleSpec {
       const item = await itemFor(g.likelyLine);
       return item ? { actions: [{ label: `Map to ${item.code}`, link: askLink(`Map GL ${g.glNumber} to ${item.code}`) }] } : undefined;
     }));
-  /**
-   * An explanation drafted from the Call Report's own figures (E4): the change, where it sits against the
-   * prior four quarters, and the item on the same schedule that moved most. The reason behind it is the
-   * person's to add, so the draft says what the figures show and nothing more.
-   */
-  const draftFor = async (code: string) => {
-    const [q, l, hist] = await Promise.all([cr.quarters(), cr.line(code), cr.history(code)]);
-    const cur = l.current ?? 0;
-    const prior = l.prior ?? 0;
-    const diff = cur - prior;
-    const pct = prior ? (diff / prior) * 100 : null;
-    const earlier = hist.slice(0, -1).slice(-4).map((h) => h.amount);
-    const lo = earlier.length ? Math.min(...earlier) : null;
-    const hi = earlier.length ? Math.max(...earlier) : null;
-    const range = lo === null || hi === null ? '' : cur > hi ? ` It is the highest of the last ${earlier.length + 1} quarters; the prior ${earlier.length} ran from ${amount(lo)} to ${amount(hi)}.` : cur < lo ? ` It is the lowest of the last ${earlier.length + 1} quarters; the prior ${earlier.length} ran from ${amount(lo)} to ${amount(hi)}.` : ` It is within the range of the prior ${earlier.length} quarters, ${amount(lo)} to ${amount(hi)}.`;
-    const peer = (await cr.variance(10, l.schedule)).find((v) => v.code !== l.code);
-    const related = peer ? ` On ${l.schedule}, ${peer.code} ${peer.name} also ${(peer.change ?? 0) >= 0 ? 'rose' : 'fell'} ${Math.abs(peer.pct ?? 0)}%.` : '';
-    const text = `${l.name} (${l.code}) ${diff >= 0 ? 'rose' : 'fell'} to ${amount(cur)} at ${q.label} from ${amount(prior)} at ${q.priorLabel}, ${diff >= 0 ? 'up' : 'down'} ${amount(Math.abs(diff))}${pct !== null ? ` (${Math.abs(pct).toFixed(1)}%)` : ''}.${range}${related}`;
-    return { line: l, text: text.slice(0, 400) };
-  };
+  const draftFor = (code: string) => draftExplanation(cr, code);
   const spec: ModuleSpec = {
     id: 'callreport',
     prefix: 'cr',

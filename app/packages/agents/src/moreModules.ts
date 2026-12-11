@@ -5,7 +5,8 @@
 import { z } from 'zod';
 import { type ReferralService, CALL_REPORT_EDITION, CR_ADJUST_REASONS, CR_RESOLUTIONS, type CrAdjustReason, type CrResolution, CAPABILITIES, CLASSES, CoreError, SEG_STAGES, USER_CLASSES, type CallReportLine, type CallReportService, stampUtc, csvCells, type FileStore, type ApiService, type CampaignService, type EngagementService, type GeographyService, type CollectionsService, type WatchedLoan, type OperationsService, type SegService } from '@dinext/di-core';
 import { money } from './pipelineAgent.ts';
-import { aboutPeople, askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { withTableActions, aboutPeople, askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { draftExplanation } from './ffiec.ts';
 import type { Block } from '@dinext/block-schemas';
 import { newBlockId } from './answer.ts';
 
@@ -317,6 +318,11 @@ export function overQuarters(history: { label: string; ratio: number }[]) {
   return ` It has ${way} since ${first.label}, from ${first.ratio.toFixed(2)}% to ${last.ratio.toFixed(2)}% at ${last.label} (${bp === 0 ? 'no change' : `${bp > 0 ? 'up' : 'down'} ${Math.abs(bp)} bp`} in all).`;
 }
 
+/** The fixes a 5300 needs, answered the same way every time, from wherever they're asked. */
+const CR_FIX = /\bdraft (?:the |all (?:the )?|every )?explanations?(?: needed)?(?:\s*[.?!]?$| for (?:the )?(?:5300|(?:[A-Z]{2}\d{4}|\d{3}[A-Z]\d?|\d{3})\b))|\bdraft\b[^?!]*\bexplanations?\b[^?!]*\b5300\b|\blines? (?:still )?needs? (?:an )?explanations?\b|\buncategori[sz]ed gl\b|\bgl accounts? (?:are|is) (?:still )?(?:uncategori[sz]ed|unmapped)\b|\bmap (?:the )?(?:\d+ )?(?:uncategori[sz]ed|unmapped) gl\b|^\s*map gl \d{4} to\b|\bhow is (?:line )?(?:[A-Z]{2}\d{4}|\d{3}[A-Z]\d?) calculated\b/i;
+const accountsPhrase = (n: number) => (n === 1 ? 'the uncategorized GL account to its likely line' : `the ${n} uncategorized GL accounts to their likely lines`);
+const draftAsk = (codes: string[]) => `Draft the explanation${codes.length === 1 ? '' : 's'} for ${codes.join(' and ')}`;
+
 export function callReportModule(cr: CallReportService, files: FileStore | null = null): ModuleSpec {
   const noAccess = 'The 5300 Call Report is for credit unions with the module. A bank call report is scoped separately by Kinective.';
   const need = (ctx: ModuleContext) => guard(ctx, 'callreport', noAccess);
@@ -338,9 +344,38 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
   const lineCols = (prior: string, current: string) => [{ field: 'code', headerName: 'Account', type: 'text' as const }, { field: 'name', headerName: 'Line', type: 'text' as const }, { field: 'prior', headerName: prior, type: 'currency' as const }, { field: 'current', headerName: current, type: 'currency' as const }, { field: 'change', headerName: 'Change', type: 'text' as const }];
   const glCols = [{ field: 'gl', headerName: 'GL account', type: 'text' as const }, { field: 'name', headerName: 'Name', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'lastPosted', headerName: 'Last posted', type: 'text' as const }, { field: 'likely', headerName: 'Likely 5300 line', type: 'text' as const }, { field: 'note', headerName: 'Why it is open', type: 'text' as const }];
   const glRows = (gl: Awaited<ReturnType<CallReportService['uncategorized']>>) => gl.map((g) => ({ gl: g.glNumber, name: g.name, balance: g.balance, lastPosted: g.lastPosted, likely: g.likelyLine ?? 'Not suggested', note: g.note ?? '' }));
+  /** The uncategorized accounts, each row offering its mapping, and one action for all of them. */
+  const glBlock = async (gl: Awaited<ReturnType<CallReportService['uncategorized']>>, runId: string) => {
+    const lines = await cr.lines();
+    const actions = gl.map((g) => {
+      const line = cr.lineFor(lines, g.likelyLine);
+      return line ? { actions: [{ label: `Map to ${line.code}`, link: askLink(`Map GL ${g.glNumber} to ${line.code}`) }] } : undefined;
+    });
+    const mappable = actions.filter(Boolean).length;
+    return withTableActions(withRowActions(moduleTable(spec, 'Uncategorized GL accounts', runId, 'callreport.gl_uncategorized', glCols, glRows(gl)), actions), mappable > 1 ? [{ label: 'Map them all', ask: `Map ${accountsPhrase(mappable)}` }] : []);
+  };
+  /** Where the filing stands after a fix, so the next step is plain. */
+  const standing = async () => {
+    const r = await cr.readiness();
+    const needed = r.explanations.filter((e) => e.status === 'Needed').map((e) => e.code);
+    const text = r.errors.length ? ` ${r.errors.length} ${r.errors.length === 1 ? 'error still blocks' : 'errors still block'} submission: ${r.errors.map((c) => c.detail).join(' ')}` : needed.length ? ' No error blocks submission now.' : ' No error blocks submission, and every large change is explained.';
+    return { text: `${text}${needed.length ? ` ${needed.length} ${needed.length === 1 ? 'line still needs' : 'lines still need'} an explanation.` : ''}`, suggestions: [...(r.uncategorized.length ? [`Map ${accountsPhrase(r.uncategorized.length)}`] : []), ...(needed.length ? [draftAsk(needed)] : []), 'Are we ready to file the 5300?'] };
+  };
+  type Mapping = { glNumber: string; code: string; from: string | null; balance: number };
+  const mapAll = async (p: Mapping[], meta: { approvalId: string }, ctx: ModuleContext) => {
+    for (const [i, g] of p.entries()) await cr.mapGl(g, { by: ctx.user.name, approvalId: p.length > 1 ? `${meta.approvalId}.${i}` : meta.approvalId });
+    const now = await standing();
+    return { text: `${p.length === 1 ? `GL ${p[0]!.glNumber} now maps to ${p[0]!.code}.` : `Mapped ${p.length} GL accounts: ${p.map((g) => `${g.glNumber} to ${g.code}`).join(', ')}.`}${now.text}`, suggestions: now.suggestions };
+  };
+  const explainAll = async (p: { code: string; explanation: string }[], by: string) => {
+    for (const e of p) await cr.explain(e.code, e.explanation, by);
+    const now = await standing();
+    return { text: `Wrote the ${p.length === 1 ? 'explanation' : 'explanations'} for ${p.map((e) => e.code).join(' and ')}.${now.text}`, suggestions: now.suggestions };
+  };
   const spec: ModuleSpec = {
     id: 'callreport',
     prefix: 'cr',
+    exact: CR_FIX,
     agent: 'Call Report',
     request: /\b5300\b|\bcall report\b|\btrial balance\b|\bcharge-?offs? and recover(?:y|ies) (?:upload|file)\b|\bmap (?:gl )?\d{4} to\b|\bprepared (?:5300|figures?|numbers)\b|\bmanual adjustments?\b|\b(?:di|di’s|di's|the prepared figure|our figure) is (?:correct|right) on\b|\badjust (?:line )?\d{3}[A-Z]?\d?\b|\bexplanation for (?:line )?\d{3}[A-Z]?\d?\b|\bready to file\b|\bschedule [A-I]\b|\bline \d{3}[A-Z]?\b|\b(how is|why did) \d{3}[A-Z]?\b|\buncategori[sz]ed gl\b|\bgl accounts? (are|is) (uncategori[sz]ed|unmapped)\b|\bnet worth ratio\b|\bwell capitali[sz]ed\b|\bcculr\b|\bpca\b/i,
     noAccess,
@@ -353,13 +388,13 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
 - "What moved more than 10% since last quarter?", "which lines need an explanation?": cr_variance.
 - "Show schedule A delinquency", "show the balance sheet", "show charge-offs": cr_schedule with the schedule (SFC, SIE, A, B, D, G) and, for Schedule A, a section word.
 - "What's our net worth ratio?", "show it by quarter", "how has it trended?", "are we well capitalized?", "are we on the CCULR?": cr_capital. It returns every quarter on file.
-- "Draft explanations for the lines that moved": cr_variance, then write one short draft per line from its figures in your message, saying a person adds them in the 5300 workspace.
+- "Draft the explanations", "draft the explanation for AS0007": cr_explain_draft, from the report's own figures, for approval.
 - "Check our figures against DI", "where do we differ from our prepared 5300?": cr_reconcile.
 - "DI is correct on 013 because…", "the prepared figure is right on 370, adjust DI", "that's explained: …": cr_resolve (resolution DI correct, Prepared correct or Explained, with the person's reason).
 - "Adjust 003 by $412,600 for loans locked after the build": cr_adjust (amount, reason Timing, Participation, Mapping, Off-core loans, Correction or Other, and a note). "Show the manual adjustments": cr_adjustments.
 - "Use this explanation for 003: …": cr_explain_write.
 - "Show the loan trial balance", "deposit trial balance": cr_trial_balance (kind loan or deposit), each category's core balance against the 5300 lines it feeds.
-- "Map GL 1795 to line AS0013": cr_gl_map (gl, code), which also carries its balance into the line.
+- "Map GL 1795 to line 009C": cr_gl_map (gl, code), which also carries its balance into the line. "Map the uncategorized GL accounts" (to their likely lines): cr_gl_map_suggested.
 - "Loan 12345 belongs on 370, not 385: it's a used vehicle": cr_loan_override (loan_id, to, reason).
 - "Load the charge-off file", "check our charge-offs and recoveries upload": cr_chargeoff_upload (file uploaded on the Files page).
 - Every change needs approval. You never submit the 5300: say a person does that.`,
@@ -367,6 +402,11 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
       const t = clean(text);
       const lineCode = [...text.matchAll(new RegExp(code.source, 'g'))].map((m) => m[1]!).find((c) => c !== '5300');
       const because = /\b(?:because|since|as|:)\s+(.{5,300})$/i.exec(text)?.[1]?.trim();
+      if (/\bdraft\b[^?!]*\bexplanations?\b/i.test(t) && !/\bexplanation\b[^:]*:\s*.{10,}/i.test(text)) {
+        const codes = [...new Set([...text.matchAll(/\b([A-Z]{2}\d{4}|\d{3}[A-Z]\d?|\d{3})\b/g)].map((m) => m[1]!))];
+        return { tool: 'cr_explain_draft', args: codes.length ? { codes } : {} };
+      }
+      if (/\blines? (?:still )?needs? (?:an )?explanations?\b/i.test(t)) return { tool: 'cr_variance', args: { min_pct: 25 } };
       // Settling a difference from the prepared figures, adjusting a line, writing an explanation.
       if (lineCode && /\b(?:di|di’s|di's)(?: figure)? is (?:correct|right)\b/i.test(t)) return { tool: 'cr_resolve', args: { code: lineCode, resolution: 'DI correct', reason: because ?? 'DI’s figure agrees with the source records.' } };
       if (lineCode && /\b(?:prepared|our|cu|credit union’s|credit union's)(?: figure| amount| number)? is (?:correct|right)\b|\badjust di\b/i.test(t)) return { tool: 'cr_resolve', args: { code: lineCode, resolution: 'Prepared correct', reason: because ?? 'The prepared figure agrees with the source records.' } };
@@ -385,6 +425,7 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
       if (/\btrial balance\b/i.test(t)) return { tool: 'cr_trial_balance', args: { kind: /\bdeposit|share/i.test(t) ? 'deposit' : 'loan' } };
       const glm = /\bmap\s+(?:gl\s+(?:account\s+)?)?(\d{4})\b[^.?!]*?\bto\s+(?:line\s+)?([A-Z0-9]{3,8})\b/i.exec(text);
       if (glm) return { tool: 'cr_gl_map', args: { gl: glm[1]!, code: glm[2]!.toUpperCase() } };
+      if (/\bmap\b/i.test(t) && /\buncategori[sz]ed\b|\bunmapped\b/i.test(t)) return { tool: 'cr_gl_map_suggested', args: {} };
       const lo = /\bloan\s+#?(\d{3,})\b[^.?!]*?\b(?:belongs|goes|is|should be|report(?:ed)?)\s+(?:on|under|in|to|as)\s+(?:line\s+)?([A-Z0-9]{3,8})\b/i.exec(text);
       if (lo) return { tool: 'cr_loan_override', args: { loan_id: Number(lo[1]), to: lo[2]!.toUpperCase(), reason: (because ?? 'Reported on the line that fits the loan.').slice(0, 300) } };
       if (/\bcharge-?offs?\b[^.?!]*\b(?:upload|file|csv|load)\b|\b(?:upload|file|csv|load)\b[^.?!]*\b(?:charge-?offs?|recoveries)\b/i.test(t)) return { tool: 'cr_chargeoff_upload', args: { file: /\b([\w.-]+\.csv)\b/i.exec(text)?.[1] ?? '' } };
@@ -450,9 +491,60 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
             },
           };
         },
-        apply: async (p: { glNumber: string; code: string; from: string | null; balance: number }, meta, ctx) => {
-          await cr.mapGl(p, { by: ctx.user.name, approvalId: meta.approvalId });
+        apply: async (p: Mapping, meta, ctx) => mapAll([p], meta, ctx),
+      },
+      {
+        name: 'cr_gl_map_suggested',
+        description: 'Prepare mapping every uncategorized GL account to its likely 5300 line, in one approval. Accounts with no likely line are left for a person to name. Needs approval.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          need(ctx);
+          const [gl, lines] = await Promise.all([cr.uncategorized(), cr.lines()]);
+          if (!gl.length) return { text: 'Every GL account is mapped to a 5300 line.' };
+          const planned = gl.flatMap((g) => {
+            const line = cr.lineFor(lines, g.likelyLine);
+            return line ? [{ g, line }] : [];
+          });
+          if (!planned.length) return { text: 'None of the uncategorized accounts has a likely line. Name the line for each, such as “Map GL 1795 to 009C”.' };
+          const total = planned.reduce((s, x) => s + x.g.balance, 0);
+          const left = gl.length - planned.length;
+          return {
+            change: {
+              summary: `Map ${planned.length} GL ${planned.length === 1 ? 'account' : 'accounts'} to ${planned.length === 1 ? 'its likely line' : 'their likely lines'}`,
+              changes: planned.map((x) => ({ label: `GL ${x.g.glNumber} ${x.g.name}`.slice(0, 80), before: `Uncategorized, ${dollars(x.g.balance)}`, after: `${x.line.code} ${x.line.name}`.slice(0, 80) })),
+              text: `I’ve prepared mapping ${planned.length === 1 ? 'the account' : `the ${planned.length} accounts`}, **${dollars(total)}** in all: ${planned.map((x) => `**${x.g.glNumber}** to ${x.line.code} ${x.line.name}`).join(', ')}.${left ? ` ${left} ${left === 1 ? 'has' : 'have'} no likely line, so ${left === 1 ? 'it stays' : 'they stay'} for you to name.` : ' That clears the error blocking submission.'}`,
+              done: `Mapped ${planned.length} GL ${planned.length === 1 ? 'account' : 'accounts'}.`,
+              risk: 'medium',
+              records: planned.length,
+              apply: planned.map((x) => ({ glNumber: x.g.glNumber, code: x.line.code, from: null, balance: x.g.balance })),
+            },
+          };
         },
+        apply: async (p: Mapping[], meta, ctx) => mapAll(p, meta, ctx),
+      },
+      {
+        name: 'cr_explain_draft',
+        description: 'Prepare the explanations NCUA asks for on large changes, drafted from the report’s own figures, for the account codes given or every line still needing one. The person adds the business reason or approves. Needs approval.',
+        input: z.object({ codes: z.array(z.string().min(3).max(12)).min(1).max(10).optional() }).strict(),
+        run: async (a: { codes?: string[] }, ctx) => {
+          need(ctx);
+          const was = await cr.explanations();
+          const codes = a.codes?.map((c) => c.toUpperCase()) ?? was.filter((e) => e.status === 'Needed').map((e) => e.code);
+          if (!codes.length) return { text: 'No line needs an explanation this quarter.' };
+          const drafts = await Promise.all(codes.map((c) => draftExplanation(cr, c)));
+          return {
+            change: {
+              summary: `${drafts.length === 1 ? 'Explanation' : 'Explanations'} for ${codes.join(' and ')}`.slice(0, 200),
+              changes: drafts.map((d) => ({ label: `${d.line.code} ${d.line.name}`.slice(0, 60), before: was.find((e) => e.code === d.line.code)?.explanation ?? 'Needed', after: d.text })),
+              text: `I’ve drafted ${drafts.length === 1 ? 'the explanation' : `${drafts.length} explanations`} from the report’s own figures:\n\n${drafts.map((d) => `**${d.line.code}**: ${d.text}`).join('\n\n')}\n\nThe figures say what changed, not why. To add the business reason, say “Use this explanation for ${drafts[0]!.line.code}: …”; or approve to save ${drafts.length === 1 ? 'it' : 'them'} as written.`,
+              done: `Wrote the ${drafts.length === 1 ? 'explanation' : 'explanations'} for ${codes.join(' and ')}.`,
+              risk: 'low',
+              records: drafts.length,
+              apply: drafts.map((d) => ({ code: d.line.code, explanation: d.text })),
+            },
+          };
+        },
+        apply: async (p: { code: string; explanation: string }[], _meta, ctx) => explainAll(p, ctx.user.name),
       },
       {
         name: 'cr_loan_override',
@@ -554,11 +646,12 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
           const errText = r.errors.length ? ` ${r.errors.length} ${r.errors.length === 1 ? 'error blocks' : 'errors block'} submission: ${r.errors.map((c) => `${c.name}: ${c.detail}`).join(' ')}${glText}` : '';
           const warnText = r.warnings.length ? ` ${r.warnings.length} ${r.warnings.length === 1 ? 'warning needs' : 'warnings need'} an explanation: ${r.warnings.map((c) => c.detail).join(' ')}` : '';
           const checks = moduleTable(spec, 'Edits', ctx.runId, 'dq.status_report', [{ field: 'name', headerName: 'Edit', type: 'text' }, { field: 'severity', headerName: 'Type', type: 'text' }, { field: 'result', headerName: 'Result', type: 'text' }, { field: 'detail', headerName: 'Detail', type: 'text' }], r.checks.map((c) => ({ name: c.editCode ? `${c.editCode}: ${c.name}` : c.name, severity: c.severity, result: c.passed ? 'Passed' : 'Failed', detail: c.detail })));
-          const accounts = gl.length ? [moduleTable(spec, 'Uncategorized GL accounts', ctx.runId, 'callreport.gl_uncategorized', glCols, glRows(gl))] : [];
+          const accounts = gl.length ? [await glBlock(gl, ctx.runId)] : [];
+          const needed = r.explanations.filter((e) => e.status === 'Needed').map((e) => e.code);
           return {
             text: r.ready && !r.warnings.length ? `The ${q.label} 5300 is **ready to review**: every edit passed. It’s due **${due}** in CUOnline, and filing stays with you.` : r.ready ? `The ${q.label} 5300 has no blocking errors.${warnText} It’s due **${due}** in CUOnline.` : `The ${q.label} 5300 **isn’t ready yet**.${errText}${warnText} It’s due **${due}** in CUOnline.`,
             blocks: [checks, ...accounts],
-            suggestions: [...(gl.length ? ['Which GL accounts are uncategorized?'] : []), ...(r.warnings.length ? ['Which lines need an explanation?'] : []), 'What’s our net worth ratio?'],
+            suggestions: [...(gl.length ? [`Map ${accountsPhrase(gl.length)}`] : []), ...(needed.length ? [draftAsk(needed)] : []), ...(r.warnings.length ? ['Which lines need an explanation?'] : []), 'What’s our net worth ratio?'],
           };
         },
       },
@@ -666,7 +759,7 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
             },
           };
         },
-        apply: async (p: { code: string; explanation: string }, _meta, ctx) => cr.explain(p.code, p.explanation, ctx.user.name),
+        apply: async (p: { code: string; explanation: string }, _meta, ctx) => explainAll([p], ctx.user.name),
       },
       {
         name: 'cr_uncategorized',
@@ -678,8 +771,9 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
           if (!gl.length) return { text: 'Every GL account is mapped to a 5300 line.' };
           const total = gl.reduce((n, g) => n + g.balance, 0);
           return {
-            text: `**${gl.length} GL ${gl.length === 1 ? 'account has' : 'accounts have'}** no 5300 line yet, totalling **${dollars(total)}**. The largest is **${gl[0]!.glNumber}** ${gl[0]!.name} at ${dollars(gl[0]!.balance)}. Mapping them is a person’s change in the 5300 workspace; DI only reads them.`,
-            blocks: [moduleTable(spec, 'Uncategorized GL accounts', ctx.runId, 'callreport.gl_uncategorized', glCols, glRows(gl))],
+            text: `**${gl.length} GL ${gl.length === 1 ? 'account has' : 'accounts have'}** no 5300 line yet, totalling **${dollars(total)}**, and that blocks filing. The largest is **${gl[0]!.glNumber}** ${gl[0]!.name} at ${dollars(gl[0]!.balance)}. I can map ${gl.length === 1 ? 'it' : 'them'} to ${gl.length === 1 ? 'its likely line' : 'their likely lines'} for your approval.`,
+            blocks: [await glBlock(gl, ctx.runId)],
+            suggestions: [`Map ${accountsPhrase(gl.length)}`],
           };
         },
       },
@@ -717,8 +811,16 @@ export function callReportModule(cr: CallReportService, files: FileStore | null 
           const needed = v.filter((l) => l.explanation?.status === 'Needed');
           return {
             text: `**${v.length} ${v.length === 1 ? 'line' : 'lines'}** moved ${a.min_pct}% or more from ${q.priorLabel}${a.schedule ? ` in schedule ${a.schedule.toUpperCase()}` : ''}. The largest is **${v[0]!.code}**, ${v[0]!.name}, ${change(v[0]!)}.${needed.length ? ` ${needed.length} still ${needed.length === 1 ? 'needs' : 'need'} an explanation before filing: ${needed.map((l) => `**${l.code}**`).join(', ')}.` : ''}`,
-            blocks: [moduleTable(spec, `Changes from ${q.priorLabel}`, ctx.runId, 'callreport.variance', [...lineCols(q.priorLabel ?? 'Prior', q.label), { field: 'explanation', headerName: 'Explanation', type: 'text' }], v.map((l) => ({ ...lineRows([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' })))],
-            suggestions: [`How is ${v[0]!.code} calculated?`],
+            blocks: [
+              withTableActions(
+                withRowActions(
+                  moduleTable(spec, `Changes from ${q.priorLabel}`, ctx.runId, 'callreport.variance', [...lineCols(q.priorLabel ?? 'Prior', q.label), { field: 'explanation', headerName: 'Explanation', type: 'text' }], v.map((l) => ({ ...lineRows([l])[0]!, explanation: l.explanation ? (l.explanation.explanation ?? 'Needed') : '' }))),
+                  v.map((l) => ({ link: askLink(`How is ${l.code} calculated?`), ...(l.explanation?.status === 'Needed' ? { actions: [{ label: 'Draft explanation', link: askLink(draftAsk([l.code])) }] } : {}) })),
+                ),
+                needed.length > 1 ? [{ label: 'Draft every explanation needed', ask: draftAsk(needed.map((l) => l.code)) }] : [],
+              ),
+            ],
+            suggestions: [...(needed.length ? [draftAsk(needed.map((l) => l.code))] : []), `How is ${v[0]!.code} calculated?`],
           };
         },
       },
