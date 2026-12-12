@@ -41,8 +41,8 @@ export function rank(rows: BankInCounty[], year: number, extra = 0): { banks: Ra
 export const shortName = (name: string) => name.replace(/,? National Association$/i, '');
 export const money = (v: number) => (v >= 1e9 ? `$${(v / 1e9).toFixed(v >= 1e11 ? 0 : 1)}B` : `$${(v / 1e6).toFixed(0)}M`);
 const percent = (v: number) => `${v.toFixed(v < 1 ? 2 : 1)}%`;
-const points = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(Math.abs(v) < 1 ? 2 : 1)} pts`);
-const text = (field: string, headerName: string) => ({ field, headerName, type: 'text' as const });
+const points = (v: number | null) => (v === null ? '—' : Math.abs(v) < 0.005 ? '0.00 pts' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(Math.abs(v) < 1 ? 2 : 1)} pts`);
+const text = (field: string, headerName: string, width?: number) => ({ field, headerName, type: 'text' as const, ...(width ? { width } : {}) });
 
 export function marketShareModule(deps: { pool: Pool }): ModuleSpec {
   const service = new MarketShareService(deps.pool);
@@ -71,8 +71,8 @@ export function marketShareModule(deps: { pool: Pool }): ModuleSpec {
     const top = found[0]!;
     const best = [...found].sort((a, b) => b.share - a.share)[0]!;
     const changeHead = baseYear < years.latest ? `Change since ${baseYear}` : 'Change';
-    const table = moduleTable(spec, 'Our deposit share by county', ctx.runId, 'market.ours', [text('county', 'County'), text('branches', 'Our branches'), text('deposits', 'Our deposits'), text('share', 'Our share'), text('change', changeHead), text('place', 'Our rank'), text('leader', 'Leader'), text('leaderShare', 'Leader’s share')],
-      found.map((f) => ({ county: `${f.county}, ${f.state}`, branches: String(f.branches), deposits: money(f.deposits), share: percent(f.share), change: points(f.change), place: `${f.place} of ${f.banks}`, leader: f.leader ? shortName(f.leader.name) : '—', leaderShare: f.leader ? percent(f.leader.share) : '—' })), `${years.latest}-06-30`);
+    const table = moduleTable(spec, 'Our deposit share by county', ctx.runId, 'market.ours', [text('county', 'County', 116), text('branches', 'Our branches', 80), text('deposits', 'Our deposits', 84), text('share', 'Our share', 68), text('change', changeHead, 90), text('place', 'Our rank', 76), text('leader', 'Leader (share)', 160)],
+      found.map((f) => ({ county: `${f.county}, ${f.state}`, branches: String(f.branches), deposits: money(f.deposits), share: percent(f.share), change: points(f.change), place: `${f.place} of ${f.banks}`, leader: f.leader ? ` ()` : '—' })), `${years.latest}-06-30`);
     return {
       text: [
         `Most of our deposits are in **${top.county} County, ${top.state}**: **${percent(top.share)}** of the market, ${top.place} of ${top.banks}${top.place > 1 && top.leader ? `, behind ${shortName(top.leader.name)} at ${percent(top.leader.share)}` : ''}.`,
