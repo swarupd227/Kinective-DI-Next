@@ -171,6 +171,38 @@ async function fdicUniverse(c: Conn) {
   return `${file.banks.length} banks over ${file.quarters.length} quarters`;
 }
 
+/** The demo's branches are not real places, so for market share each region is given a real Washington county. */
+const DEMO_COUNTIES: Record<string, string> = { North: 'Snohomish', South: 'Pierce', Central: 'King', Coast: 'Kitsap', Metro: 'King', Inland: 'Yakima' };
+
+/** Every bank's deposits by county at each June 30, from the FDIC (data/fdic-sod.json.gz), and where our branches are. */
+async function marketDeposits(c: Conn) {
+  const file = JSON.parse(gunzipSync(readFileSync(new URL('../data/fdic-sod.json.gz', import.meta.url))).toString('utf-8')) as { years: Record<string, [string, string, string, string, number, string, number][]> };
+  await c.query('DROP TABLE IF EXISTS sod_county');
+  await c.query('CREATE TABLE sod_county (state CHAR(2) NOT NULL, county VARCHAR(60) NOT NULL, year SMALLINT NOT NULL, cert VARCHAR(10) NOT NULL, name VARCHAR(160) NOT NULL, branches INT NOT NULL, deposits BIGINT NOT NULL, PRIMARY KEY (state, county, year, cert), KEY (county))');
+  let total = 0;
+  for (const [year, branches] of Object.entries(file.years)) {
+    const by = new Map<string, [string, string, number, string, string, number, number]>();
+    for (const [cert, name, county, state, , , deposits] of branches) {
+      if (!county || !state) continue;
+      const key = `${state}|${county.toLowerCase()}|${cert}`;
+      const row = by.get(key) ?? [state, county, Number(year), cert, name, 0, 0];
+      row[5] += 1;
+      row[6] += deposits;
+      by.set(key, row);
+    }
+    const rows = [...by.values()];
+    for (let i = 0; i < rows.length; i += 2000) await c.query('INSERT INTO sod_county (state, county, year, cert, name, branches, deposits) VALUES ?', [rows.slice(i, i + 2000)]);
+    total += rows.length;
+  }
+  await c.query('CREATE TABLE IF NOT EXISTS branch_market (int_id INT PRIMARY KEY, county VARCHAR(60) NOT NULL, state CHAR(2) NOT NULL)');
+  const places = await q<{ int_id: number; region: string }>(c, 'SELECT int_id, region FROM cdm_location');
+  const mapped = places.flatMap((p) => (DEMO_COUNTIES[p.region] ? [[p.int_id, DEMO_COUNTIES[p.region], 'WA']] : []));
+  if (mapped.length) await c.query('REPLACE INTO branch_market (int_id, county, state) VALUES ?', [mapped]);
+  const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
+  for (const table of ['sod_county', 'branch_market']) await c.query(`GRANT SELECT ON \`${db!.d}\`.\`${table}\` TO 'dinext'@'%'`);
+  return `${total} bank-county-year rows, ${mapped.length} branches placed`;
+}
+
 async function once(c: Conn, id: string, step: () => Promise<string>) {
   const [done] = await q<{ n: number }>(c, 'SELECT COUNT(*) AS n FROM meta_patch WHERE patch_id = ?', [id]);
   if (Number(done?.n)) return console.log(`  ${id}: already applied`);
@@ -497,6 +529,7 @@ for (const t of TENANTS) {
     if (await has(c, 'esp_com_items')) await once(c, `referrals-fresh-${ago(0)}`, () => referralsFresh(c));
     if (!cu && (await has(c, 'fin_benchmark'))) await once(c, 'fdic-bank-peers-2026-06', () => bankPeers(c));
     if (!cu && (await has(c, 'fin_benchmark'))) await once(c, 'fdic-bank-universe-2026-06', () => fdicUniverse(c));
+    if (await has(c, 'hist_deposit_month')) await once(c, 'fdic-sod-2026-06', () => marketDeposits(c));
     if (cu) {
       if (await has(c, 'cr_value')) await once(c, 'allowance-ties', () => allowanceTies(c));
       if (await has(c, 'cr_value')) await once(c, 'capital-ties', () => capitalTies(c));
