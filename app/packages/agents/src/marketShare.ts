@@ -71,8 +71,8 @@ export function marketShareModule(deps: { pool: Pool }): ModuleSpec {
     const top = found[0]!;
     const best = [...found].sort((a, b) => b.share - a.share)[0]!;
     const changeHead = baseYear < years.latest ? `Change since ${baseYear}` : 'Change';
-    const table = moduleTable(spec, 'Our deposit share by county', ctx.runId, 'market.ours', [text('county', 'County', 116), text('branches', 'Our branches', 80), text('deposits', 'Our deposits', 84), text('share', 'Our share', 68), text('change', changeHead, 90), text('place', 'Our rank', 76), text('leader', 'Leader (share)', 160)],
-      found.map((f) => ({ county: `${f.county}, ${f.state}`, branches: String(f.branches), deposits: money(f.deposits), share: percent(f.share), change: points(f.change), place: `${f.place} of ${f.banks}`, leader: f.leader ? ` ()` : '—' })), `${years.latest}-06-30`);
+    const table = moduleTable(spec, 'Our deposit share by county', ctx.runId, 'market.ours', [text('county', 'County', 122), text('deposits', 'Our deposits', 84), text('share', 'Our share', 68), text('change', changeHead, 90), text('place', 'Our rank', 76), text('leader', 'Leader (share)', 234)],
+      found.map((f) => ({ county: `${f.county}, ${f.state}`, deposits: money(f.deposits), share: percent(f.share), change: points(f.change), place: `${f.place} of ${f.banks}`, leader: f.leader ? `${shortName(f.leader.name)} (${percent(f.leader.share)})` : '—' })), `${years.latest}-06-30`);
     return {
       text: [
         `Most of our deposits are in **${top.county} County, ${top.state}**: **${percent(top.share)}** of the market, ${top.place} of ${top.banks}${top.place > 1 && top.leader ? `, behind ${shortName(top.leader.name)} at ${percent(top.leader.share)}` : ''}.`,

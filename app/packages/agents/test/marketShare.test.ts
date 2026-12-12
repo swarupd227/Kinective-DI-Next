@@ -1,6 +1,6 @@
 // Deposit market share: what a request is heard as, and how a county is ranked.
 import { describe, expect, it } from 'vitest';
-import { MARKET_REQUEST, rank, readCounty } from '../src/marketShare.ts';
+import { MARKET_REQUEST, marketShareModule, rank, readCounty } from '../src/marketShare.ts';
 
 describe('market share requests', () => {
   it('hears a market share ask, and leaves loans and depositors to others', () => {
@@ -21,5 +21,19 @@ describe('market share requests', () => {
     const { banks, total } = rank([row('a', 100), row('b', 300), row('c', 999, 2022)], 2026, 100);
     expect(total).toBe(500);
     expect(banks.map((b) => [b.cert, b.share])).toEqual([['b', 60], ['a', 20]]);
+  });
+
+  it('names who leads each of our counties, with their share', async () => {
+    const pool = {
+      query: async (sql: string) => {
+        if (sql.includes('MAX(year)')) return [[{ latest: 2026, first: 2026 }]];
+        if (sql.includes('hist_deposit_month')) return [[{ county: 'King', state: 'WA', year: 2026, branches: 2, deposits: 100_000 }]];
+        return [[{ year: 2026, cert: '1', name: 'First Bank, National Association', branches: 3, deposits: 300 }]];
+      },
+    };
+    const module = marketShareModule({ pool: pool as never });
+    const answer = await module.tools[0]!.run({} as never,{ modules: ['market'], runId: 'r' } as never);
+    const table = (answer as unknown as { blocks: { data: { rows: Record<string, string>[] } }[] }).blocks[0]!;
+    expect(table.data.rows[0]!.leader).toBe('First Bank (75.0%)');
   });
 });
