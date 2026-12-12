@@ -1,6 +1,6 @@
-"""Downloads the FDIC's Summary of Deposits (every bank branch's deposits, as of each June 30) for chosen states.
+"""Downloads the FDIC's Summary of Deposits (every bank branch's deposits, as of each June 30), nationwide.
 
-    python fdic-sod.py <folder to keep the downloads in> [states, default WA]
+    python fdic-sod.py <folder to keep the downloads in> [states such as WA,OR; default every state]
 
 The figures come from the FDIC's public BankFind service (https://api.fdic.gov/banks/sod); no key is needed.
 The downloads stay outside the repository. Deposit amounts are thousands of dollars. Writes
@@ -19,7 +19,7 @@ def download(folder, state, year):
     if not os.path.exists(path):
         rows, offset = [], 0
         while True:
-            query = urllib.parse.urlencode({'filters': f'YEAR:{year} AND STALPBR:{state}', 'fields': FIELDS, 'limit': 10000, 'offset': offset, 'format': 'json'})
+            query = urllib.parse.urlencode({'filters': f'YEAR:{year}' if state == 'US' else f'YEAR:{year} AND STALPBR:{state}', 'fields': FIELDS, 'limit': 10000, 'offset': offset, 'format': 'json'})
             request = urllib.request.Request(f'https://api.fdic.gov/banks/sod?{query}', headers={'User-Agent': 'peer-data-loader'})
             with urllib.request.urlopen(request, timeout=300) as answer:
                 body = json.load(answer)
@@ -41,7 +41,7 @@ def download(folder, state, year):
 
 def main():
     folder = sys.argv[1]
-    states = sys.argv[2].split(',') if len(sys.argv) > 2 else ['WA']
+    states = sys.argv[2].split(',') if len(sys.argv) > 2 else ['US']
     os.makedirs(folder, exist_ok=True)
     out = {}
     for year in YEARS:
