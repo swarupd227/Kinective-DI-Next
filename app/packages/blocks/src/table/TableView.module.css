@@ -137,3 +137,28 @@
 .fixed > .loading {
   height: 100%;
 }
+
+/* A value with a note: it reads as a link, and the note opens under it. */
+.noteToggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--color-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.note {
+  display: block;
+  font-size: var(--type-caption-size);
+  line-height: 1.4;
+  white-space: normal;
+}
+
+@media (pointer: coarse) {
+  .noteToggle {
+    min-height: var(--target-min);
+  }
+}

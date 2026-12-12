@@ -113,13 +113,15 @@ export const tableData = z.strictObject({
    * What each row opens and what can be done with it, by position in `rows`: `link` opens the record
    * the row stands for (a loan on the member's record, an application, a GL account), and up to three
    * actions are DI Next links, where "/c/new?q=…" hands the request to DI. A row without an entry is
-   * plain. Links are relative paths only (spec 11.4).
+   * plain. Links are relative paths only (spec 11.4). `notes`, by column field, is what was written
+   * about a value: the value becomes a button that shows it in place.
    */
   rowActions: z
     .array(
       z.strictObject({
         link: z.string().regex(/^\/[^/]/).optional(),
         actions: z.array(z.strictObject({ label: z.string().max(30), link: z.string().regex(/^\/[^/]/) })).max(3).optional(),
+        notes: z.record(z.string(), z.string().max(400)).optional(),
       }),
     )
     .max(500)

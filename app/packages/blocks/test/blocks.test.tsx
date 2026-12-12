@@ -289,6 +289,21 @@ describe('table', () => {
   });
 });
 
+describe('table notes', () => {
+  it('shows what was written about a value when it is pressed, and hides it again', async () => {
+    const user = userEvent.setup();
+    const block = { ...tableFixture, data: { columns: [{ field: 'code', headerName: 'Account', type: 'text' as const }, { field: 'settled', headerName: 'Settled', type: 'text' as const }], rows: [{ code: '013', settled: 'Explained' }, { code: '018', settled: 'Open' }], rowCount: 2, rowActions: [{ notes: { settled: 'Cleared after the build (Priya Shah)' } }, {}] } } as Block;
+    renderBlock(<BlockRenderer block={block} />, { onNavigate: () => {} });
+    const value = await screen.findByRole('button', { name: 'Explained, note on 013' }, { timeout: 30000 });
+    expect(screen.queryByText('Cleared after the build (Priya Shah)')).toBeNull();
+    await user.click(value);
+    expect(screen.getByText('Cleared after the build (Priya Shah)')).toBeInTheDocument();
+    await user.click(value);
+    expect(screen.queryByText('Cleared after the build (Priya Shah)')).toBeNull();
+    expect(screen.queryByRole('button', { name: /note on 018/ })).toBeNull();
+  }, 60000);
+});
+
 describe('report canvas (spec 8.5, 8.9)', () => {
   it('re-runs in place when a control changes, without a conversation turn (spec 8.5)', async () => {
     const rerun = { ...reportCanvasFixture, id: 'blk_rptAlcoDraft0002', data: { ...reportCanvasFixture.data, periodLabel: 'Aug 2026', controls: reportCanvasFixture.data.controls.map((c) => (c.id === 'period' ? { ...c, value: '2026-08' } : c)) } };

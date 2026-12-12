@@ -8,6 +8,7 @@ import { Button, Menu, TextInput } from '@dinext/ui';
 import { useBlockHost } from '../context.tsx';
 import { formatDateCell, formatValue } from '../format.ts';
 import styles from './TableView.module.css';
+import { NoteValue } from './NoteValue.tsx';
 import { ROW_INDEX, type RowNav } from './rowNav.ts';
 
 // AG Grid (about 1 MB of code and styles) loads only when a grid is drawn: a phone shows most tables
@@ -72,7 +73,9 @@ function Stacked({ columns, rows, label, nav, onNavigate }: { columns: Column[];
               {rest.map((c) => (
                 <div key={c.field} className={styles.pair}>
                   <dt>{c.headerName}</dt>
-                  <dd className={NUMERIC.has(c.type ?? 'text') ? 'dn-num' : undefined}>{cell(c, r[c.field])}</dd>
+                  <dd className={NUMERIC.has(c.type ?? 'text') ? 'dn-num' : undefined}>
+                    {row?.notes?.[c.field] ? <NoteValue value={String(cell(c, r[c.field]))} note={row.notes[c.field]!} row={String(title)} /> : cell(c, r[c.field])}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -100,7 +103,7 @@ export default function TableView({ block }: { block: TableBlock }) {
   // Each row keeps its position, so its link and actions follow it through sorting and search.
   const rows = useMemo(() => (rowActions?.length ? raw.map((r, i) => ({ ...r, [ROW_INDEX]: i })) : raw), [raw, rowActions]);
   const nav = useMemo<RowNav | undefined>(
-    () => (rowActions?.length && host.onNavigate ? { links: rowActions.map((a) => a?.link), actions: rowActions.map((a) => a?.actions), onNavigate: host.onNavigate } : undefined),
+    () => (rowActions?.length && host.onNavigate ? { links: rowActions.map((a) => a?.link), actions: rowActions.map((a) => a?.actions), notes: rowActions.map((a) => a?.notes), onNavigate: host.onNavigate } : undefined),
     [rowActions, host.onNavigate],
   );
   const [exporting, setExporting] = useState(false);

@@ -45,7 +45,7 @@ export interface ViewDeps {
 const askLink = (question: string) => `/c/new?q=${encodeURIComponent(question)}`;
 type RowAction = NonNullable<TableBlock['data']['rowActions']>[number];
 /** Gives a page table's rows what they open and what can be done with them (F1). */
-const withRows = (block: Block, actions: RowAction[]): Block => (block.type === 'table' && actions.some((a) => a.link || a.actions?.length) ? ({ ...block, data: { ...block.data, rowActions: actions } } as Block) : block);
+const withRows = (block: Block, actions: RowAction[]): Block => (block.type === 'table' && actions.some((a) => a.link || a.actions?.length || a.notes) ? ({ ...block, data: { ...block.data, rowActions: actions } } as Block) : block);
 /** What can be done with a whole page table at once (F2). */
 const withList = (block: Block, actions: { label: string; ask: string }[]): Block => (block.type === 'table' && actions.length ? ({ ...block, data: { ...block.data, tableActions: actions.map((a) => ({ label: a.label, link: askLink(a.ask) })) } } as Block) : block);
 
@@ -645,7 +645,7 @@ export function createAppViews(deps: ViewDeps) {
                 ),
               ]
             : []),
-          ...(rec?.items.length ? [table(`Against your prepared 5300: ${rec.matched} of ${rec.compared} lines match`, 'callreport.reconcile', [{ ...text('code', 'Account'), width: 90 }, { ...text('name', 'Line'), width: 130 }, { field: 'prepared', headerName: 'Prepared', type: 'currency' }, { field: 'di', headerName: 'DI', type: 'currency' }, { field: 'difference', headerName: 'Difference', type: 'currency' }, { ...text('settled', 'Settled'), width: 130 }], rec.items.map((i) => ({ code: i.code, name: i.name, prepared: i.prepared, di: i.di, difference: i.difference, settled: i.resolution ? i.resolution.resolution : i.follows ? 'Follows from a line under it' : 'Open' })))] : []),
+          ...(rec?.items.length ? [withRows(table(`Against your prepared 5300: ${rec.matched} of ${rec.compared} lines match`, 'callreport.reconcile', [{ ...text('code', 'Account'), width: 90 }, { ...text('name', 'Line'), width: 130 }, { field: 'prepared', headerName: 'Prepared', type: 'currency' }, { field: 'di', headerName: 'DI', type: 'currency' }, { field: 'difference', headerName: 'Difference', type: 'currency' }, { ...text('settled', 'Settled'), width: 130 }], rec.items.map((i) => ({ code: i.code, name: i.name, prepared: i.prepared, di: i.di, difference: i.difference, settled: i.resolution ? i.resolution.resolution : i.follows ? 'Follows from a line under it' : 'Open' }))), rec.items.map((i) => (i.resolution ? { notes: { settled: `${i.resolution.reason} (${i.resolution.by})`.slice(0, 400) } } : {})))] : []),
           ...(adjustments.length ? [table('Manual adjustments', 'callreport.adjustments', [text('code', 'Account'), text('name', 'Line'), { field: 'amount', headerName: 'Amount', type: 'currency' }, text('reason', 'Reason'), text('note', 'Note'), text('by', 'By')], adjustments.map((a) => ({ code: a.code, name: a.name, amount: a.amount, reason: a.reason, note: a.note, by: a.by })))] : []),
           // Only the lines the check asks about, those still to write first.
           ...(toExplain.length

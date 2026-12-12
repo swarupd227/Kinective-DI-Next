@@ -22,6 +22,7 @@ import {
 import { usePreferences } from '@dinext/ui';
 import { formatDateCell, formatValue, type ColumnType } from '../format.ts';
 import styles from './DataGrid.module.css';
+import { NoteValue } from './NoteValue.tsx';
 import { ROW_INDEX, type RowNav } from './rowNav.ts';
 
 ModuleRegistry.registerModules([
@@ -75,6 +76,13 @@ function OpenCell(p: ICellRendererParams & { nav: RowNav }) {
       {text}
     </a>
   );
+}
+
+/** A cell whose value has a note in this row; the other rows of the column stay plain. */
+function NoteCell(p: ICellRendererParams & { nav: RowNav; named?: string }) {
+  const note = p.nav.notes?.[Number(p.data?.[ROW_INDEX])]?.[p.colDef?.field ?? ''];
+  const text = p.valueFormatted ?? (p.value === null || p.value === undefined || p.value === '' ? '—' : String(p.value));
+  return note ? <NoteValue value={text} note={note} row={p.named ? String(p.data?.[p.named] ?? '') : undefined} /> : <>{text}</>;
 }
 
 /** Up to three things to do with the row. */
@@ -162,6 +170,7 @@ export default function DataGrid({ columns, rows, nav, sort, layout = 'auto', fi
           valueFormatter: isNum ? (p) => format(p.value) : type === 'date' ? (p) => formatDateCell(p.value) : undefined,
           // The first column names the row, so it opens the record the row stands for.
           ...(nav && c.field === firstShown && nav.links.some(Boolean) ? { cellRenderer: OpenCell, cellRendererParams: { nav } } : {}),
+          ...(nav?.notes?.some((n) => n?.[c.field]) ? { cellRenderer: NoteCell, cellRendererParams: { nav, named: firstShown } } : {}),
         };
       }),
       ...(nav && anyActions

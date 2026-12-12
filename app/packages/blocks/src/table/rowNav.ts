@@ -5,6 +5,8 @@ export interface RowNav {
   links: (string | undefined)[];
   actions: ({ label: string; link: string }[] | undefined)[];
   onNavigate: (link: string) => void;
+  /** What was written about a row's values, by column field. */
+  notes?: (Record<string, string> | undefined)[];
 }
 
 /** The row's position in the block, carried through sorting and filtering. */
