@@ -2,7 +2,7 @@
 // source and survival under share runoff. Read-only, and honest that capacity is DI's estimate.
 import { z } from 'zod';
 import { CoreError, pctAgainst, type BalanceHistoryService, type CollateralService, type FundingRiskService, type LiquidityService } from '@dinext/di-core';
-import { moduleTable, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
+import { askLink, moduleTable, withRowActions, withTableActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 /** "When could liquid assets fall below policy?", "liquidity early warning" (E2). */
 export const EARLY_WARNING = /\bearly warning\b[^.?!]*\bliquid|\bliquid\w*\b[^.?!]*\bearly warning\b|\b(?:when|could|will|would)\b[^.?!]*\bliquid assets?\b[^.?!]*\b(?:fall|drop|go|dip)\b[^.?!]*\b(?:below|under)\b|\bliquid assets?\b[^.?!]*\b(?:next|coming) (?:six|6|three|3) months\b/i;
@@ -47,6 +47,15 @@ export const LTD_REQUEST = /^(?![\s\S]*\b(?:chart|graph|plot|trend|by month|over
 
 /** A bank's deposit questions after SVB: the mix, how much is uninsured, and what rising rates do to deposits. */
 export const DEPOSIT_REQUEST = /\bdeposit (?:mix|composition|franchise|concentration)\b|\bmix of (?:our )?deposits\b|\b(?:deposits?|money) (?:are|is) uninsured\b|\buninsured\b(?![\s\S]*\b(?:report|rc-o|schedule|call report)\b)|\blargest depositors\b|\bnoninterest[- ]bearing deposits\b|(?:\brates? (?:rise|rises|go up|goes up|increase|climb|keep rising)|\brising rates\b|\bhigher rates\b|\brate (?:hikes?|increases?)\b)[\s\S]*\b(?:deposits?|leave|outflows?|run ?off|runoff|flight)\b|\b(?:deposits?|money)\b[\s\S]*\b(?:leave|run ?off|flee)\b[\s\S]*\b(?:rates? (?:rise|go up|increase)|rising rates|higher rates)\b/i;
+/** A credit union's share mix: core money against certificates and money market, and where each sits. Charts stay with Analytics. */
+export const SHARE_MIX_REQUEST = /^(?![\s\S]*\b(?:chart|graph|plot|net worth)\b)[\s\S]*(?:\b(?:deposit|share) (?:mix|composition)\b|\bmix of (?:our )?(?:deposits|shares)\b|\bcore (?:deposits|shares)\b|\b(?:shift|shifting|moving|moved) (?:in)?to certificates\b|\bcertificates?\b[^.?!]*\b(?:compared (?:with|to)|versus|vs\.?)\b[^.?!]*\b(?:regular shares|savings|checking)\b|\b(?:regular shares|savings|checking)\b[^.?!]*\b(?:compared (?:with|to)|versus|vs\.?)\b[^.?!]*\b(?:certificates|money market)\b)/i;
+const SHARE_TYPES: [RegExp, string][] = [[/certificate|\bcds?\b/i, 'Certificates'], [/money market/i, 'Money Market'], [/checking/i, 'Checking'], [/\bira\b/i, 'IRA'], [/regular shares|share savings|\bsavings\b/i, 'Share Savings']];
+/** "the share mix for certificates": the one account type asked about, or none for the whole mix. */
+export const shareTypeFrom = (text: string): string | null => (/\b(?:mix|balances?) (?:for|of|in) /i.test(text) ? SHARE_TYPES.find(([re]) => re.test(text))?.[1] ?? null : null);
+const typeName = (t: string) => (t === 'IRA' ? 'IRA shares' : t === 'Certificates' ? 'certificates' : t === 'Money Market' ? 'money market' : t === 'Checking' ? 'checking' : 'regular savings');
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const signed = (n: number) => `${n < 0 ? '−' : '+'}${m(Math.abs(n))}`;
+
 /** A bank's securities book: unrealized losses, AOCI, the bond portfolio, and selling it. */
 export const SECURITIES_REQUEST = /\bunrealized (?:loss|losses|gains?)\b|\baoci\b|\baccumulated other comprehensive\b|\b(?:bond|securities|investment) portfolio\b|\bunderwater\b|\bbonds? (?:are |is )?(?:down|worth|losing)\b|\b(?:sell|selling|sold) (?:\$?[\d.,]+\s*(?:m|mm|million|k|b|bn|billion)?\s*(?:of |in )?)?(?:our |the )?(?:securities|bonds|investments)\b/i;
 
@@ -72,7 +81,7 @@ export function liquidityModule(liq: LiquidityService, funding?: FundingRiskServ
     id: 'liquidity',
     prefix: 'liq',
     agent: 'Liquidity',
-    request: new RegExp(`${COMMITMENTS_REQUEST.source}|${COLLATERAL_REQUEST.source}|${OUTFLOW_REQUEST.source}|${funding ? `${SECURITIES_REQUEST.source}|${LTD_REQUEST.source}|${DEPOSIT_REQUEST.source}|` : ''}${/\blcr\b|\bnsfr\b|\bliquidity coverage\b|\bnet stable funding\b|\bsvb\b|\bsilicon valley\b|\bwithout selling\b|\bsell(?:ing)? (?:assets|securities|bonds|investments) at a loss\b|\bunrealized loss|\buninsured (?:deposits? )?(?:run|runoff|run-off|outflows?|leave|flight)\b|\buninsured deposits?\b[^.?!]*\b(?:leave|left|run|withdraw)|\bliquidity\b|\bborrowing capacity\b|\bhow much (could|can) we borrow\b|\bfhlb\b|\bdiscount window\b|\bcontingency funding\b|\b(deposit|share) (run|runoff|run-off|outflows?)\b|\brun on (deposits|shares)\b|\bclf\b|\bcorporate (credit union )?line\b|\bcash.flow ladder\b|\bliquid assets\b|\bsurvive\b.*\b(run|outflow|leave)/.source}`, 'i'),
+    request: new RegExp(`${COMMITMENTS_REQUEST.source}|${COLLATERAL_REQUEST.source}|${OUTFLOW_REQUEST.source}|${funding ? `${SECURITIES_REQUEST.source}|${LTD_REQUEST.source}|${DEPOSIT_REQUEST.source}|` : `${SHARE_MIX_REQUEST.source}|`}${/\blcr\b|\bnsfr\b|\bliquidity coverage\b|\bnet stable funding\b|\bsvb\b|\bsilicon valley\b|\bwithout selling\b|\bsell(?:ing)? (?:assets|securities|bonds|investments) at a loss\b|\bunrealized loss|\buninsured (?:deposits? )?(?:run|runoff|run-off|outflows?|leave|flight)\b|\buninsured deposits?\b[^.?!]*\b(?:leave|left|run|withdraw)|\bliquidity\b|\bborrowing capacity\b|\bhow much (could|can) we borrow\b|\bfhlb\b|\bdiscount window\b|\bcontingency funding\b|\b(deposit|share) (run|runoff|run-off|outflows?)\b|\brun on (deposits|shares)\b|\bclf\b|\bcorporate (credit union )?line\b|\bcash.flow ladder\b|\bliquid assets\b|\bsurvive\b.*\b(run|outflow|leave)/.source}`, 'i'),
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Loans, investments, deposits and borrowings', ref: 'table:cdm_loan' }],
     prompt: ({ tenant, user, title }) => `You are the Liquidity agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) manages liquidity for the ALCO and the contingency funding plan. DI estimates on-balance-sheet liquidity, a 30/90/180/365-day cash-flow ladder, borrowing capacity (FHLB, the Federal Reserve discount window, unpledged securities, the corporate or correspondent line) and survival under share runoff. Capacity uses typical lendable values; the FHLB's and Reserve Bank's own collateral rules set the real figures, so say it is an estimate unless the tool's answer already does.
@@ -87,6 +96,7 @@ export function liquidityModule(liq: LiquidityService, funding?: FundingRiskServ
 - "What assumptions?": liq_assumptions.
 - For a bank, the loan-to-deposit ratio against its 80% to 100% band and the wholesale funding behind it: liq_ltd, with question band ("What's our loan-to-deposit ratio?", "is it too low or too high?"), wholesale ("are we funding loans with wholesale borrowing?"), room ("how much could we lend before 80%?") or cost ("what does our wholesale funding cost?"). Its answer already leads with the direct reply; don't add another.
 - For a bank, the securities book: liq_unrealized, with question overview ("what are our unrealized losses?", "how far are our bonds down?"), aoci ("what's our AOCI?"), rates with shock_bp ("how much more would we lose if rates rise 100 bp?") or sale with sell_amount in dollars ("what if we sold $50M of securities?").
+- For a credit union, the share mix (regular savings and checking against certificates and money market): liq_shares, with type for one account type by branch. Its answer already leads with the direct reply.
 - For a bank, the deposit book: "What's our deposit mix?", "how much of our deposits are uninsured?", "who are our largest depositors?": liq_deposits. "How fast will deposits leave if rates rise?", "what does a 200 bp rise do to our deposits?": liq_rates_up with shock_bp (100, 200 or 300; 200 if none is given). Each answer leads with the direct reply; don't add another.
 - For a bank, after SVB: "Can we survive 30 days of withdrawals without selling assets at a loss?": liq_funding. "What if 50% of uninsured deposits leave?": liq_run with uninsured_pct and insured_pct. "What's our LCR?", "NSFR?": liq_lcr. "What are our unrealized losses?", "what if we had to sell our securities?": liq_unrealized.
 - You only read, and give no investment advice.`,
@@ -111,6 +121,10 @@ export function liquidityModule(liq: LiquidityService, funding?: FundingRiskServ
         return { tool: 'liq_rates_up', args: { shock_bp: [100, 200, 300].includes(bp) ? bp : 200 } };
       }
       if (funding && DEPOSIT_REQUEST.test(text) && !uninsuredRunFrom(text) && !/survive|withdraw|at a loss|\bsvb\b|silicon valley/.test(t)) return { tool: 'liq_deposits', args: { question: /uninsured/.test(t) ? 'uninsured' : 'mix' } };
+      if (!funding && SHARE_MIX_REQUEST.test(text)) {
+        const type = shareTypeFrom(text);
+        return { tool: 'liq_shares', args: type ? { type } : {} };
+      }
       if (funding && LTD_REQUEST.test(text)) return { tool: 'liq_ltd', args: { question: /\b(?:cost|expensive|pay|rate)\b/.test(t) ? 'cost' : /\blend\b|\bidle\b|\broom\b|how much (?:more )?could/.test(t) ? 'room' : /\bwholesale\b|\bbrokered\b|\bfunding (?:our |the )?loans\b|\bfund(?:ing)? loans\b|\bcover\b/.test(t) ? 'wholesale' : 'band' } };
       const run = uninsuredRunFrom(text);
       if (run) return { tool: 'liq_run', args: { uninsured_pct: run.uninsured, insured_pct: run.insured } };
@@ -314,6 +328,55 @@ export function liquidityModule(liq: LiquidityService, funding?: FundingRiskServ
             text: `If ${a.uninsured_pct}% of uninsured and ${a.insured_pct}% of insured deposits left within 30 days, **${m(x.runoff)}** would go. ${x.covered ? `The bank could meet it without selling anything at a loss, using ${short.map((s) => `${inSentence(s.source)} (${m(s.used)})`).join(', ')}; the loss-free sources would last about ${x.days >= 365 ? 'a year or more' : `${x.days} days`} at that pace.` : `Loss-free sources (${m(x.lossFree)}) fall **${m(x.shortfall)} short**, so securities would have to be sold.`} Selling securities instead would realize about **${m(x.sale.loss)}** of loss, ${p1(x.sale.capitalPct)} of tier 1 after tax.`,
             blocks: [moduleTable(spec, `Run: ${a.uninsured_pct}% of uninsured, ${a.insured_pct}% of insured`, ctx.runId, 'liquidity.funding.run', [{ field: 'source', headerName: 'Source, in order', type: 'text' }, { field: 'available', headerName: 'Available', type: 'currency' }, { field: 'used', headerName: 'Used', type: 'currency' }], x.used.map((s) => ({ source: s.source, available: Math.round(s.available), used: Math.round(s.used) })))],
             suggestions: ['Can we survive 30 days of withdrawals without selling assets at a loss?', 'What are our unrealized losses?'],
+          };
+        },
+      },
+      {
+        name: 'liq_shares',
+        description: 'A credit union’s share mix: regular savings and checking (core) against certificates and money market, by account type with the rate paid and the change over a year, five quarters, and for one type its branches and, for certificates, what matures in the next year.',
+        input: z.object({ type: z.enum(['Share Savings', 'Checking', 'Money Market', 'Certificates', 'IRA']).optional().describe('One account type, for its branches') }).strict(),
+        run: async (a: { type?: string }, ctx) => {
+          guard(ctx);
+          const d = await liq.shareMix(a.type);
+          if (!d) throw new CoreError('NOT_FOUND', 'No member share accounts are on file yet.');
+          const agoLabel = d.ago ? monthDay(d.ago) : null;
+          if (d.type) {
+            const t = d.type;
+            const top = d.branches[0];
+            const name = typeName(t.type);
+            const change = t.yearAgo !== null ? ` That is ${signed(t.balance - t.yearAgo)} since ${agoLabel}.` : '';
+            const due = d.maturing.reduce((s, x) => s + x.balance, 0);
+            const soon = d.maturing.find((x) => x.band === 'Next 30 days');
+            return {
+              text: `**${cap(name)}: ${m(t.balance)}, ${p1(t.sharePct)} of shares**, at ${t.ratePct.toFixed(2)}% on average.${change}${top ? ` ${top.branch} holds the most, ${m(top.balance)}, ${p1(top.ofBranchPct)} of that branch’s shares.` : ''}${d.maturing.length ? ` **${m(due)}** matures in the next year${soon ? `, ${m(soon.balance)} of it in the next 30 days` : ''}.` : ''}`,
+              blocks: [
+                withRowActions(moduleTable(spec, `${cap(name)} by branch`, ctx.runId, 'liq.shares.branches', [{ field: 'branch', headerName: 'Branch', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'change', headerName: 'Change in a year', type: 'currency' }, { field: 'of', headerName: 'Of branch shares', type: 'text' }, { field: 'rate', headerName: 'Rate paid', type: 'text' }, { field: 'accounts', headerName: 'Accounts', type: 'count' }], d.branches.map((b) => ({ branch: b.branch, balance: Math.round(b.balance), change: b.yearAgo === null ? 0 : Math.round(b.balance - b.yearAgo), of: p1(b.ofBranchPct), rate: `${b.ratePct.toFixed(2)}%`, accounts: b.accounts }))), d.branches.map((b) => ({ link: askLink(`Show the accounts behind total share balance for ${t.type} at ${b.branch}`) }))),
+                ...(d.maturing.length ? [withTableActions(moduleTable(spec, 'Certificates maturing in the next year', ctx.runId, 'liq.shares.maturing', [{ field: 'band', headerName: 'Matures', type: 'text' }, { field: 'accounts', headerName: 'Certificates', type: 'count' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'rate', headerName: 'Rate paid now', type: 'text' }], d.maturing.map((x) => ({ band: x.band, accounts: x.accounts, balance: Math.round(x.balance), rate: `${x.ratePct.toFixed(2)}%` }))), [{ label: 'Plan retention calls', ask: 'Create retention calls for the at-risk certificates maturing in the next 30 days' }])] : []),
+              ],
+              suggestions: ['What is our share mix?', 'What happens to net interest income if rates rise?'],
+            };
+          }
+          const share = (g: string) => d.types.filter((t) => t.group === g);
+          const pct = (list: typeof d.types) => list.reduce((s, t) => s + t.sharePct, 0);
+          const agoPct = (list: typeof d.types) => (d.agoTotal ? list.reduce((s, t) => s + (t.yearAgoPct ?? 0), 0) : null);
+          const core = share('Core');
+          const sensitive = share('Rate-sensitive');
+          const certs = d.types.find((t) => t.type === 'Certificates');
+          const rate = d.types.reduce((s, t) => s + t.ratePct * t.balance, 0) / d.total;
+          const first = d.quarters[0];
+          const lastQ = d.quarters.at(-1);
+          const before = agoPct(core);
+          const lead = `**Core shares (regular savings and checking) are ${p1(pct(core))}; certificates and money market are ${p1(pct(sensitive))}**, of ${m(d.total)}${share('IRA').length ? ` (IRAs the other ${p1(pct(share('IRA')))})` : ''}.`;
+          const shift = before !== null && certs?.yearAgo != null ? ` ${pct(core) < before - 0.5 ? 'The mix is shifting away from core' : pct(core) > before + 0.5 ? 'The mix is shifting toward core' : 'The mix has barely moved'}: core was ${p1(before)} on ${agoLabel}, and certificates have changed ${signed(certs.balance - certs.yearAgo)} since.` : '';
+          const cost = first && lastQ && first.end !== lastQ.end ? ` The average rate on shares is ${rate.toFixed(2)}%, against ${first.ratePct.toFixed(2)}% in ${quarterOf(first.end)}.` : ` The average rate on shares is ${rate.toFixed(2)}%.`;
+          const types = moduleTable(spec, 'Share mix by account type', ctx.runId, 'liq.shares.types', [{ field: 'type', headerName: 'Account type', type: 'text' }, { field: 'group', headerName: 'Kind', type: 'text' }, { field: 'balance', headerName: 'Balance', type: 'currency' }, { field: 'share', headerName: 'Share', type: 'text' }, { field: 'ago', headerName: 'A year ago', type: 'text' }, { field: 'change', headerName: 'Change', type: 'currency' }, { field: 'rate', headerName: 'Rate paid', type: 'text' }], d.types.map((t) => ({ type: cap(typeName(t.type)), group: t.group, balance: Math.round(t.balance), share: p1(t.sharePct), ago: t.yearAgoPct === null ? '—' : p1(t.yearAgoPct), change: t.yearAgo === null ? 0 : Math.round(t.balance - t.yearAgo), rate: `${t.ratePct.toFixed(2)}%` })));
+          return {
+            text: `${lead}${shift}${cost}`,
+            blocks: [
+              withRowActions(types, d.types.map((t) => ({ link: askLink(`Show the share mix for ${typeName(t.type)} by branch`) }))),
+              moduleTable(spec, 'Core against rate-sensitive, by quarter', ctx.runId, 'liq.shares.quarters', [{ field: 'quarter', headerName: 'Quarter end', type: 'text' }, { field: 'total', headerName: 'Shares', type: 'currency' }, { field: 'core', headerName: 'Core', type: 'text' }, { field: 'sensitive', headerName: 'Certificates and money market', type: 'text' }, { field: 'certs', headerName: 'Certificates', type: 'currency' }, { field: 'rate', headerName: 'Average rate', type: 'text' }], [...d.quarters].reverse().map((q) => ({ quarter: quarterOf(q.end), total: Math.round(q.total), core: p1(q.corePct), sensitive: p1(q.sensitivePct), certs: Math.round(q.certificates), rate: `${q.ratePct.toFixed(2)}%` }))),
+            ],
+            suggestions: ['Show the share mix for certificates by branch', 'What happens to net interest income if rates rise?', 'Can we survive a 20% deposit run?'],
           };
         },
       },

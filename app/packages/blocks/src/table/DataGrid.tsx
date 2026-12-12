@@ -82,7 +82,7 @@ function OpenCell(p: ICellRendererParams & { nav: RowNav }) {
 function NoteCell(p: ICellRendererParams & { nav: RowNav; named?: string }) {
   const note = p.nav.notes?.[Number(p.data?.[ROW_INDEX])]?.[p.colDef?.field ?? ''];
   const text = p.valueFormatted ?? (p.value === null || p.value === undefined || p.value === '' ? '—' : String(p.value));
-  return note ? <NoteValue value={text} note={note} row={p.named ? String(p.data?.[p.named] ?? '') : undefined} /> : <>{text}</>;
+  return note ? <NoteValue float value={text} note={note} row={p.named ? String(p.data?.[p.named] ?? '') : undefined} /> : <>{text}</>;
 }
 
 /** Up to three things to do with the row. */

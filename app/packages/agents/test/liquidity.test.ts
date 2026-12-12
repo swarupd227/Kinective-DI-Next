@@ -26,6 +26,14 @@ describe('liquidity questions', () => {
     expect(spec.request.test('Could we survive an SVB-style run?')).toBe(true);
   });
 
+  it('answers a credit union’s share mix, whole or by account type', () => {
+    for (const q of ['What is our deposit mix?', 'What’s our share mix?', 'Are members shifting into certificates?', 'How do certificates compare with regular shares and checking? Certificates vs checking']) expect(spec.request.test(q), q).toBe(true);
+    expect(plan('What is our deposit mix?')).toEqual({ tool: 'liq_shares', args: {} });
+    expect(plan('Show the share mix for certificates by branch')).toEqual({ tool: 'liq_shares', args: { type: 'Certificates' } });
+    expect(plan('Show the share mix for regular savings by branch')).toEqual({ tool: 'liq_shares', args: { type: 'Share Savings' } });
+    for (const q of ['Chart our share mix by quarter', 'Show share balances by account type']) expect(spec.request.test(q), q).toBe(false);
+  });
+
   it('speaks deposits to a bank', () => {
     expect(bankText('Available liquidity is $1.12B, 68.2% of shares. A 30% share run within 30 days would be covered 2.3 times.')).toBe('Available liquidity is $1.12B, 68.2% of deposits. A 30% deposit run within 30 days would be covered 2.3 times.');
     expect(bankText('Loans as a share of member shares')).toBe('Loans as a share of deposits');
@@ -99,6 +107,16 @@ describe.skipIf(!up)('liquidity on the warehouse', () => {
     expect(lts).toBeGreaterThan(65);
     expect(lts).toBeLessThan(90);
     expect(a.clf).toMatch(/corporate credit union/);
+  });
+
+  it('splits the shares into types that add up, with one type by branch and its maturities', async () => {
+    const svc = new LiquidityService(pool, 'credit_union');
+    const all = (await svc.shareMix())!;
+    expect(all.types.reduce((s, t) => s + t.sharePct, 0)).toBeCloseTo(100, 6);
+    expect(all.quarters.at(-1)!.corePct + all.quarters.at(-1)!.sensitivePct + all.quarters.at(-1)!.iraPct).toBeCloseTo(100, 6);
+    const certs = (await svc.shareMix('Certificates'))!;
+    expect(certs.branches.reduce((s, b) => s + b.balance, 0)).toBeCloseTo(certs.type!.balance, 0);
+    expect(certs.maturing.length).toBeGreaterThan(0);
   });
 
   it('gives a bank a correspondent line and no CLF', async () => {

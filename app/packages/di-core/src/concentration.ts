@@ -4,6 +4,7 @@
 // loans that balloon soon and what a fall in property values would leave uncovered. Limits are expressed
 // as a share of tier 1 capital plus the allowance, the guidance's own base.
 import type { Pool } from '@dinext/tenant-db';
+import { IrrService } from './irr.ts';
 
 const rows = async <T>(pool: Pool, sql: string, params: unknown[] = []) => (await pool.query(sql, params))[0] as T[];
 const day = (d: unknown) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10);
@@ -32,8 +33,130 @@ const HOME_STATE = 'WA';
 export type ConcentrationStatus = 'Within' | 'Watch' | 'Over';
 const status = (value: number, limit: number): ConcentrationStatus => (value > limit ? 'Over' : value >= limit * CONCENTRATION_WATCH ? 'Watch' : 'Within');
 
+/** DI's starting limits for a credit union, until its board sets its own. The business-lending cap is the statute's. */
+export const CU_CONCENTRATION_LIMITS = {
+  mortgagePctOfLoans: 60,
+  indirectAutoPctOfNetWorth: 75,
+  autoPctOfNetWorth: 125,
+  homeEquityPctOfNetWorth: 100,
+  /** The member business lending cap: the lesser of 1.75 times net worth and 12.25% of assets. */
+  businessPctOfAssets: 12.25,
+  businessTimesNetWorth: 1.75,
+  unsecuredPctOfNetWorth: 50,
+  employerPctOfLoans: 10,
+  employerPctOfShares: 10,
+  memberPctOfNetWorth: 5,
+  topDepositorsPctOfShares: 5,
+};
+
+/** The loan products a concentration is measured by, and how to pick each out of the loans. */
+export const CU_PRODUCTS = [
+  { key: 'mortgages', name: 'First mortgages', category: 'Mortgage', indirect: null },
+  { key: 'indirect', name: 'Indirect auto', category: 'Auto', indirect: 1 },
+  { key: 'direct', name: 'Direct auto', category: 'Auto', indirect: 0 },
+  { key: 'business', name: 'Business loans', category: 'Business', indirect: null },
+  { key: 'homeequity', name: 'Home equity', category: 'HELOC', indirect: null },
+  { key: 'cards', name: 'Credit cards', category: 'Credit Card', indirect: null },
+  { key: 'personal', name: 'Personal loans', category: 'Personal', indirect: null },
+] as const;
+export type CuProduct = (typeof CU_PRODUCTS)[number]['key'];
+export type CuLine = { key: string; status: ConcentrationStatus; area: string; measure: string; value: number; limit: number; room: number; detail: CuProduct | 'employers' | 'depositors' | 'members' };
+
 export class ConcentrationService {
   constructor(private readonly pool: Pool) {}
+
+  /**
+   * A credit union's concentrations, from member accounts: loan products (indirect auto and business
+   * lending among them), employer groups, single members and the largest depositors, against limits.
+   */
+  async creditUnion(pick: { product?: CuProduct; employer?: string } = {}) {
+    const { asOf, netWorth, totalAssets, positions } = await new IrrService(this.pool).positions();
+    const loans = await rows<{ category: string; indirect: number; branch: string; n: number; balance: number; late: number; weighted: number; score: number | null }>(
+      this.pool,
+      `SELECT l.loan_category AS category, l.is_indirect AS indirect, b.name AS branch, COUNT(*) AS n, SUM(l.balance) AS balance,
+              SUM(CASE WHEN l.days_delinquent >= 60 THEN l.balance ELSE 0 END) AS late, SUM(l.balance * l.rate) AS weighted, AVG(l.credit_score) AS score
+         FROM cdm_loan l JOIN cdm_location b ON b.int_id = l.branch_id
+        WHERE l.close_date IS NULL AND l.charge_off_date IS NULL AND l.balance > 0
+        GROUP BY l.loan_category, l.is_indirect, b.name`,
+    );
+    if (!loans.length) return null;
+    const sum = <T>(list: T[], f: (x: T) => number) => list.reduce((s, x) => s + f(x), 0);
+    const totalLoans = sum(loans, (l) => Number(l.balance));
+    const shares = sum(positions.filter((p) => p.side === 'liability' && p.name !== 'Borrowings'), (p) => p.balance);
+    const assets = totalAssets ?? sum(positions.filter((p) => p.side === 'asset'), (p) => p.balance) * 1.04;
+    const nw = netWorth ?? assets * 0.1;
+    const history = await rows<{ month_end: unknown; category: string; indirect: number; balance: number }>(this.pool, 'SELECT month_end, loan_category AS category, is_indirect AS indirect, SUM(balance) AS balance FROM hist_loan_month WHERE month_end <= ? GROUP BY month_end, loan_category, is_indirect ORDER BY month_end', [asOf]);
+    const months = [...new Set(history.map((h) => day(h.month_end)))];
+    const ago = months[months.length - 13] ?? null;
+    const agoTotal = sum(history.filter((h) => day(h.month_end) === ago), (h) => Number(h.balance));
+    const of = (p: (typeof CU_PRODUCTS)[number]) => (l: { category: string; indirect: number }) => l.category === p.category && (p.indirect === null || Number(l.indirect) === p.indirect);
+    const products = CU_PRODUCTS.map((p) => {
+      const ls = loans.filter(of(p));
+      const balance = sum(ls, (l) => Number(l.balance));
+      const before = ago ? sum(history.filter((h) => day(h.month_end) === ago && of(p)(h)), (h) => Number(h.balance)) : null;
+      return { key: p.key as CuProduct, name: p.name as string, category: p.category as string, indirect: p.indirect as number | null, loans: sum(ls, (l) => Number(l.n)), balance, pctOfLoans: (balance / totalLoans) * 100, pctOfNetWorth: (balance / nw) * 100, yearAgoPct: before !== null && agoTotal ? (before / agoTotal) * 100 : null, latePct: balance ? (sum(ls, (l) => Number(l.late)) / balance) * 100 : 0 };
+    }).filter((p) => p.balance > 0).sort((a, b) => b.balance - a.balance);
+
+    // What each member holds, so an employer group, a single borrower and the largest depositors can be measured.
+    const byParty = `SELECT party_id, SUM(loan) AS loans, SUM(share) AS shares FROM (
+        SELECT party_id, balance AS loan, 0 AS share FROM cdm_loan WHERE close_date IS NULL AND charge_off_date IS NULL
+        UNION ALL SELECT party_id, 0, balance FROM cdm_deposit_account WHERE close_date IS NULL) u GROUP BY party_id`;
+    const employers = (
+      await rows<{ employer: string; members: number; loans: number; shares: number }>(
+        this.pool,
+        `SELECT p.employer, COUNT(*) AS members, SUM(x.loans) AS loans, SUM(x.shares) AS shares
+           FROM cdm_party_profile p JOIN (${byParty}) x ON x.party_id = p.party_id
+          WHERE p.employer IS NOT NULL AND p.employer NOT IN ('Retired', 'Self-employed', 'Student', 'Not employed')
+          GROUP BY p.employer ORDER BY SUM(x.loans) + SUM(x.shares) DESC LIMIT 10`,
+      ).catch(() => [])
+    ).map((e) => ({ employer: e.employer, members: Number(e.members), loans: Number(e.loans), shares: Number(e.shares), pctOfLoans: (Number(e.loans) / totalLoans) * 100, pctOfShares: (Number(e.shares) / shares) * 100 }));
+    const [largest] = await rows<{ loans: number }>(this.pool, `SELECT MAX(loans) AS loans FROM (${byParty}) x`);
+    const [top] = await rows<{ shares: number }>(this.pool, `SELECT SUM(shares) AS shares FROM (SELECT shares FROM (${byParty}) x ORDER BY shares DESC LIMIT 20) t`);
+    const largestLoans = Number(largest?.loans ?? 0);
+    const top20 = Number(top?.shares ?? 0);
+
+    const L = CU_CONCENTRATION_LIMITS;
+    const bal = (k: CuProduct) => products.find((p) => p.key === k)?.balance ?? 0;
+    const line = (key: string, area: string, measure: string, amount: number, base: number, limit: number, detail: CuLine['detail']): CuLine => {
+      const value = (amount / base) * 100;
+      return { key, area, measure, value, limit, room: (limit / 100) * base - amount, status: status(value, limit), detail };
+    };
+    const businessCap = Math.min(L.businessTimesNetWorth * nw, (L.businessPctOfAssets / 100) * assets);
+    const byLoans = [...employers].sort((a, b) => b.pctOfLoans - a.pctOfLoans)[0];
+    const byShares = [...employers].sort((a, b) => b.pctOfShares - a.pctOfShares)[0];
+    const lines: CuLine[] = [
+      line('mortgages', 'Product', 'First mortgages, of loans', bal('mortgages'), totalLoans, L.mortgagePctOfLoans, 'mortgages'),
+      line('indirect', 'Channel', 'Indirect auto, of net worth', bal('indirect'), nw, L.indirectAutoPctOfNetWorth, 'indirect'),
+      line('auto', 'Product', 'All auto, of net worth', bal('indirect') + bal('direct'), nw, L.autoPctOfNetWorth, 'direct'),
+      line('homeequity', 'Product', 'Home equity, of net worth', bal('homeequity'), nw, L.homeEquityPctOfNetWorth, 'homeequity'),
+      line('business', 'Sector', 'Business loans, of assets (statutory cap)', bal('business'), assets, (businessCap / assets) * 100, 'business'),
+      line('unsecured', 'Product', 'Cards and personal loans, of net worth', bal('cards') + bal('personal'), nw, L.unsecuredPctOfNetWorth, 'cards'),
+      ...(byLoans ? [line('employerLoans', 'Employer group', `${byLoans.employer}, of loans`, byLoans.loans, totalLoans, L.employerPctOfLoans, 'employers')] : []),
+      ...(byShares ? [line('employerShares', 'Employer group', `${byShares.employer}, of shares`, byShares.shares, shares, L.employerPctOfShares, 'employers')] : []),
+      line('member', 'One member', 'Largest member’s loans, of net worth', largestLoans, nw, L.memberPctOfNetWorth, 'members'),
+      line('depositors', 'Depositors', '20 largest depositors, of shares', top20, shares, L.topDepositorsPctOfShares, 'depositors'),
+    ].sort((a, b) => b.value / b.limit - a.value / a.limit);
+
+    const chosen = pick.product ? CU_PRODUCTS.find((p) => p.key === pick.product)! : null;
+    const branches = chosen
+      ? loans
+          .filter(of(chosen))
+          .map((l) => ({ branch: l.branch, loans: Number(l.n), balance: Number(l.balance), ofProductPct: (Number(l.balance) / Math.max(bal(chosen.key), 1)) * 100, ratePct: Number(l.weighted) / Math.max(Number(l.balance), 1), latePct: (Number(l.late) / Math.max(Number(l.balance), 1)) * 100, score: l.score === null ? null : Math.round(Number(l.score)) }))
+          .sort((a, b) => b.balance - a.balance)
+      : [];
+    const employer = pick.employer ? employers.find((e) => e.employer === pick.employer) ?? null : null;
+    const holdings = employer
+      ? await rows<{ kind: string; product: string; members: number; balance: number }>(
+          this.pool,
+          `SELECT 'Loan' AS kind, l.loan_category AS product, COUNT(DISTINCT l.party_id) AS members, SUM(l.balance) AS balance FROM cdm_loan l JOIN cdm_party_profile p ON p.party_id = l.party_id
+            WHERE p.employer = ? AND l.close_date IS NULL AND l.charge_off_date IS NULL GROUP BY l.loan_category
+           UNION ALL SELECT 'Shares', d.deposit_category, COUNT(DISTINCT d.party_id), SUM(d.balance) FROM cdm_deposit_account d JOIN cdm_party_profile p ON p.party_id = d.party_id
+            WHERE p.employer = ? AND d.close_date IS NULL GROUP BY d.deposit_category ORDER BY kind, balance DESC`,
+          [employer.employer, employer.employer],
+        )
+      : [];
+    return { asOf, ago, netWorth: nw, assets, shares, totalLoans, lines, products, employers, top20, largestLoans, product: chosen ? products.find((p) => p.key === chosen.key) ?? null : null, branches, employer, holdings: holdings.map((h) => ({ kind: h.kind, product: h.product, members: Number(h.members), balance: Number(h.balance) })) };
+  }
 
   async analysis() {
     const codes = ['RCONF158', 'RCONF159', 'RCON1460', 'RCONF160', 'RCONF161', 'RCON8274', 'RCON3123', 'RCON2122'];

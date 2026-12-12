@@ -29,11 +29,78 @@ const CERT_RENEWAL = 0.8;
 /** Of unused credit lines, the share borrowers might draw within 30 days in a stress. */
 export const COMMITMENT_DRAW_30D = 0.1;
 
+const isoDay = (d: unknown) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10);
+
+/** Core money (savings and checking) stays when rates move; certificates and money market follow them. */
+export type ShareGroup = 'Core' | 'Rate-sensitive' | 'IRA' | 'Other';
+export const shareGroup = (category: string): ShareGroup => (/^(share savings|checking)$/i.test(category) ? 'Core' : /^(certificates|money market)$/i.test(category) ? 'Rate-sensitive' : /^ira$/i.test(category) ? 'IRA' : 'Other');
+
 export class LiquidityService {
   constructor(
     private readonly pool: Pool,
     private readonly institutionType: 'credit_union' | 'bank' = 'credit_union',
   ) {}
+
+  /**
+   * A credit union's share mix: balances by account type now and a year ago, five quarter-ends of core
+   * against rate-sensitive money, and for one type its branches (and, for certificates, what matures).
+   */
+  async shareMix(category?: string) {
+    const [build] = await rows<{ d: unknown }>(this.pool, 'SELECT MAX(as_of_date) AS d FROM meta_build');
+    if (!build?.d) return null;
+    const asOf = isoDay(build.d);
+    const hist = await rows<{ month_end: unknown; branch_id: number; category: string; balance: number; weighted: number }>(this.pool, 'SELECT month_end, branch_id, deposit_category AS category, balance, rate_weighted AS weighted FROM hist_deposit_month WHERE month_end <= ? ORDER BY month_end', [asOf]);
+    const open = await rows<{ branch_id: number; branch: string; category: string; accounts: number; balance: number; weighted: number }>(
+      this.pool,
+      `SELECT d.branch_id, b.name AS branch, d.deposit_category AS category, COUNT(*) AS accounts, SUM(d.balance) AS balance, SUM(d.balance * d.rate) AS weighted
+         FROM cdm_deposit_account d JOIN cdm_location b ON b.int_id = d.branch_id
+        WHERE d.close_date IS NULL GROUP BY d.branch_id, b.name, d.deposit_category`,
+    );
+    if (!open.length) return null;
+    const months = [...new Set(hist.map((h) => isoDay(h.month_end)))];
+    const last = months.at(-1) ?? null;
+    const ago = last ? (months[months.length - 13] ?? null) : null;
+    const sum = <T>(list: T[], f: (x: T) => number) => list.reduce((s, x) => s + f(x), 0);
+    const at = (month: string | null, where: (h: (typeof hist)[number]) => boolean) => sum(hist.filter((h) => isoDay(h.month_end) === month && where(h)), (h) => Number(h.balance));
+    const total = sum(open, (r) => Number(r.balance));
+    const agoTotal = at(ago, () => true);
+    const types = [...new Set(open.map((r) => r.category))]
+      .map((t) => {
+        const ls = open.filter((r) => r.category === t);
+        const balance = sum(ls, (r) => Number(r.balance));
+        const before = ago ? at(ago, (h) => h.category === t) : null;
+        return { type: t, group: shareGroup(t), accounts: sum(ls, (r) => Number(r.accounts)), balance, sharePct: (balance / total) * 100, ratePct: balance ? sum(ls, (r) => Number(r.weighted)) / balance : 0, yearAgo: before, yearAgoPct: before !== null && agoTotal ? (before / agoTotal) * 100 : null };
+      })
+      .sort((a, b) => b.balance - a.balance);
+    const quarters = months.filter((m) => /-(03|06|09|12)-/.test(m)).slice(-5).map((m) => {
+      const whole = at(m, () => true);
+      const share = (g: ShareGroup) => (at(m, (h) => shareGroup(h.category) === g) / whole) * 100;
+      return { end: m, total: whole, corePct: share('Core'), sensitivePct: share('Rate-sensitive'), iraPct: share('IRA'), certificates: at(m, (h) => h.category === 'Certificates'), ratePct: whole ? sum(hist.filter((h) => isoDay(h.month_end) === m), (h) => Number(h.weighted)) / whole : 0 };
+    });
+    const type = category ? types.find((t) => t.type === category) ?? null : null;
+    const branches = type
+      ? open
+          .filter((r) => r.category === type.type)
+          .map((r) => {
+            const balance = Number(r.balance);
+            const all = sum(open.filter((x) => x.branch_id === r.branch_id), (x) => Number(x.balance));
+            const before = ago ? at(ago, (h) => h.category === type.type && Number(h.branch_id) === Number(r.branch_id)) : null;
+            return { branch: r.branch, accounts: Number(r.accounts), balance, ofBranchPct: all ? (balance / all) * 100 : 0, ratePct: balance ? Number(r.weighted) / balance : 0, yearAgo: before };
+          })
+          .sort((a, b) => b.balance - a.balance)
+      : [];
+    const maturing = type?.type === 'Certificates'
+      ? await rows<{ band: number; accounts: number; balance: number; weighted: number }>(
+          this.pool,
+          `SELECT CASE WHEN maturity_date <= DATE_ADD(?, INTERVAL 30 DAY) THEN 1 WHEN maturity_date <= DATE_ADD(?, INTERVAL 90 DAY) THEN 2 WHEN maturity_date <= DATE_ADD(?, INTERVAL 180 DAY) THEN 3 ELSE 4 END AS band,
+                  COUNT(*) AS accounts, SUM(balance) AS balance, SUM(balance * rate) AS weighted
+             FROM cdm_deposit_account WHERE close_date IS NULL AND deposit_category = 'Certificates' AND maturity_date >= ? AND maturity_date <= DATE_ADD(?, INTERVAL 365 DAY)
+            GROUP BY band ORDER BY band`,
+          [asOf, asOf, asOf, asOf, asOf],
+        )
+      : [];
+    return { asOf, last, ago, total, agoTotal: ago ? agoTotal : null, types, quarters, type, branches, maturing: maturing.map((m) => ({ band: ['Next 30 days', '31 to 90 days', '91 to 180 days', '181 days to a year'][Number(m.band) - 1]!, accounts: Number(m.accounts), balance: Number(m.balance), ratePct: Number(m.balance) ? Number(m.weighted) / Number(m.balance) : 0 })) };
+  }
 
   async analysis() {
     const irr = new IrrService(this.pool);

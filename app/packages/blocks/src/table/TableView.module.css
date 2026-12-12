@@ -140,7 +140,10 @@
 
 /* A value with a note: it reads as a link, and the note opens under it. */
 .noteToggle {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--space-1);
   border: 0;
   background: none;
   font: inherit;
@@ -150,11 +153,35 @@
   cursor: pointer;
 }
 
-.note {
+.note,
+.notePanel {
   display: block;
   font-size: var(--type-caption-size);
   line-height: 1.4;
   white-space: normal;
+  text-align: left;
+}
+
+/* In a grid the note floats over the rows below, wide enough to read, without making its row tall. */
+.notePanel {
+  position: fixed;
+  z-index: 1000;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+
+/* In a card an open note takes the card's width, under its label. */
+.pair:has(.note) {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.pair:has(.note) dd {
+  text-align: left;
 }
 
 @media (pointer: coarse) {
