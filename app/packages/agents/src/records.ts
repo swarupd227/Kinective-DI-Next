@@ -17,6 +17,9 @@ const NAMED = ['branch', 'region', 'loan_category', 'deposit_category', 'segment
 /** The words that ask for the records behind a figure. */
 export const RECORDS_REQUEST = /\b(show|list|give)( me)?( the| all)? (loans|accounts|members|customers|records|certificates)( that are| that make up)? (behind|making up|in)\b/i;
 
+/** "Show the loans in direct auto at Eastgate", as the answers' branch rows ask it. */
+export const LISTED_REQUEST = /^\s*show the (loans|accounts) in [a-z ()]+ at [a-z][a-z .'-]*?[.?]?\s*$/i;
+
 /** The metric and filters a request names, from the governed catalog: the longest label or synonym wins. */
 export function parseRecordsRequest(svc: SemanticService, text: string) {
   const after = text.replace(/^.*?\b(behind|making up|make up)\b/i, '').toLowerCase();
@@ -47,6 +50,8 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
     prefix: 'rec',
     agent: 'Records',
     request: RECORDS_REQUEST,
+    // The product and branch are all in the words, and a model has added filters the figure can't take.
+    exact: LISTED_REQUEST,
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Loans, accounts and members', ref: 'table:cdm_loan' }],
     prompt: ({ tenant, user, title }) => `You are the Records agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) asks for the loans, accounts or members behind a figure. Call rec_list with the governed metric name and any filters (dimension and values), such as delinquency_ratio_60_plus with branch Eastgate. Loans by product or branch are loan_balance, and share or deposit accounts are deposit_balance. Records follow the same definition as the figure and the person's purview. You only read.`,

@@ -35,6 +35,25 @@ describe.skipIf(!up)('records on the warehouse', () => {
     for (const [q, metric] of [['Show the loans in first mortgages at Eastgate', 'loan_balance'], ['Show the accounts in certificates at Eastgate', 'deposit_balance']] as const) expect(parseRecordsRequest(svc, q).metric, q).toBe(metric);
   });
 
+  it('lists every product the branch rows ask for, under exactly its filters, with no model', async () => {
+    const spec = recordsModule(svc);
+    const products: [string, string, string, string?][] = [
+      ['loans', 'first mortgages', 'Mortgage'], ['loans', 'indirect auto', 'Auto', 'Indirect'], ['loans', 'direct auto', 'Auto', 'Direct'], ['loans', 'business lending', 'Business'],
+      ['loans', 'home equity (HELOC)', 'HELOC'], ['loans', 'credit cards', 'Credit Card'], ['loans', 'personal lending', 'Personal'],
+      ['accounts', 'certificates', 'Certificates'], ['accounts', 'share savings', 'Share Savings'], ['accounts', 'checking', 'Checking'], ['accounts', 'money market', 'Money Market'], ['accounts', 'IRA shares', 'IRA'],
+    ];
+    for (const [kind, words, category, channel] of products) {
+      const q = `Show the ${kind} in ${words} at Eastgate`;
+      expect(spec.exact!.test(q), q).toBe(true);
+      const plan = spec.plan(q, {} as never) as { args: { metric: string; filters: { dimension: string; values: string[] }[] } };
+      const want = [{ dimension: 'branch', values: ['Eastgate'] }, { dimension: kind === 'loans' ? 'loan_category' : 'deposit_category', values: [category] }, ...(channel ? [{ dimension: 'origination_channel', values: [channel] }] : [])];
+      expect(plan.args.filters, q).toHaveLength(want.length);
+      expect(plan.args.filters, q).toEqual(expect.arrayContaining(want));
+      await expect(svc.records({ metric: plan.args.metric, filters: plan.args.filters, limit: 1 }, {}), q).resolves.toBeTruthy();
+    }
+    expect(spec.exact!.test('Show the loans in Downtown that are 60 days past due')).toBe(false);
+  });
+
   it('adds up to the figure it explains', async () => {
     const r = await svc.records({ metric: 'delinquency_ratio_60_plus', filters: [{ dimension: 'branch', values: ['Eastgate'] }] }, {});
     const q = await svc.query({ metrics: ['delinquent_loan_balance'], filters: [{ dimension: 'branch', op: 'in', values: ['Eastgate'] }] }, { canViewSql: false });
