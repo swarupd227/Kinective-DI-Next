@@ -301,6 +301,12 @@ describe('table notes', () => {
     await user.click(value);
     expect(screen.queryByText('Cleared after the build (Priya Shah)')).toBeNull();
     expect(screen.queryByRole('button', { name: /note on 018/ })).toBeNull();
+
+    // At the foot of the window there is no room under the value, so the note opens over it.
+    value.getBoundingClientRect = () => ({ top: window.innerHeight - 40, bottom: window.innerHeight - 8, left: 900, right: 960 }) as DOMRect;
+    await user.click(value);
+    expect(screen.getByRole('note').style.bottom).toBe('44px');
+    expect(screen.getByRole('note').style.top).toBe('');
   }, 60000);
 });
 

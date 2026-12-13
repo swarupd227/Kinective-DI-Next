@@ -2,11 +2,16 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import styles from './TableView.module.css';
 
-/** Where the floating note sits: under its value, kept inside the window. */
-const place = (button: HTMLElement) => {
+/** Room a note of a few lines needs under its value. */
+const NOTE_ROOM = 200;
+
+/** Where the floating note sits: under its value, or over it near the foot of the window, always inside it. */
+const place = (button: HTMLElement): { top?: number; bottom?: number; left: number; width: number } => {
   const r = button.getBoundingClientRect();
   const width = Math.min(420, window.innerWidth - 32);
-  return { top: r.bottom + 4, left: Math.max(16, Math.min(r.right - width, window.innerWidth - width - 16)), width };
+  const left = Math.max(16, Math.min(r.right - width, window.innerWidth - width - 16));
+  const below = window.innerHeight - r.bottom;
+  return below < NOTE_ROOM && r.top > below ? { bottom: window.innerHeight - r.top + 4, left, width } : { top: r.bottom + 4, left, width };
 };
 
 /**
@@ -16,7 +21,7 @@ const place = (button: HTMLElement) => {
  */
 export function NoteValue({ value, note, row, float = false }: { value: string; note: string; row?: string; float?: boolean }) {
   const [open, setOpen] = useState(false);
-  const [at, setAt] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [at, setAt] = useState<ReturnType<typeof place> | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();

@@ -31,6 +31,8 @@ describe.skipIf(!up)('records on the warehouse', () => {
     expect(parseRecordsRequest(svc, 'Show the loans behind delinquency 60+ for Eastgate')).toEqual({ metric: 'delinquency_ratio_60_plus', filters: [{ dimension: 'branch', values: ['Eastgate'] }] });
     expect(parseRecordsRequest(svc, 'Show the accounts behind certificates maturing in the next 90 days').metric).toBe('certificates_maturing_90_days');
     expect(parseRecordsRequest(svc, 'Show the loans behind total loan balance for auto loans at Westport').filters).toEqual(expect.arrayContaining([{ dimension: 'branch', values: ['Westport'] }, { dimension: 'loan_category', values: ['Auto'] }]));
+    // What is asked for says which balance it is, so the answers' branch rows can ask in plain words.
+    for (const [q, metric] of [['Show the loans in first mortgages at Eastgate', 'loan_balance'], ['Show the accounts in certificates at Eastgate', 'deposit_balance']] as const) expect(parseRecordsRequest(svc, q).metric, q).toBe(metric);
   });
 
   it('adds up to the figure it explains', async () => {

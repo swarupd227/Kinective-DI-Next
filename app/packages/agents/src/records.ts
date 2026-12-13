@@ -28,6 +28,9 @@ export function parseRecordsRequest(svc: SemanticService, text: string) {
     for (const w of words) if (w.length > 2 && t.includes(` ${w} `) && (!best || w.length > best.len)) best = { metric: name, len: w.length };
   }
   if (!best && /delinquen|past due|60\+/.test(t)) best = { metric: 'delinquency_ratio_60_plus', len: 0 };
+  // "Show the loans in first mortgages at Eastgate": what is asked for says which balance it is.
+  const listed = /\b(loans|accounts|certificates) in\b/i.exec(text)?.[1]?.toLowerCase();
+  if (listed) best = { metric: listed === 'loans' ? 'loan_balance' : 'deposit_balance', len: 0 };
   const filters = NAMED.flatMap((d) => {
     const values = (svc.dimensionValues[d] ?? []).filter((v) => new RegExp(`\\b${v.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`).test(after));
     return values.length ? [{ dimension: d, values }] : [];
@@ -46,7 +49,7 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
     request: RECORDS_REQUEST,
     noAccess: NO_ACCESS,
     sources: [{ kind: 'table', label: 'Loans, accounts and members', ref: 'table:cdm_loan' }],
-    prompt: ({ tenant, user, title }) => `You are the Records agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) asks for the loans, accounts or members behind a figure. Call rec_list with the governed metric name and any filters (dimension and values), such as delinquency_ratio_60_plus with branch Eastgate. Records follow the same definition as the figure and the person's purview. You only read.`,
+    prompt: ({ tenant, user, title }) => `You are the Records agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) asks for the loans, accounts or members behind a figure. Call rec_list with the governed metric name and any filters (dimension and values), such as delinquency_ratio_60_plus with branch Eastgate. Loans by product or branch are loan_balance, and share or deposit accounts are deposit_balance. Records follow the same definition as the figure and the person's purview. You only read.`,
     plan: (text) => {
       const p = parseRecordsRequest(svc, text);
       if (!p.metric) return { say: 'Which figure? For example, “Show the loans behind delinquency 60+ at Eastgate” or “Show the accounts behind certificates maturing in 90 days”.' };
@@ -59,12 +62,14 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
         input: z.object({ metric: z.string().min(2).max(60), filters: z.array(z.object({ dimension: z.string().max(40), values: z.array(z.string().max(60)).min(1).max(10) })).max(4).default([]), limit: z.number().int().min(1).max(200).default(50) }).strict(),
         run: async (a: { metric: string; filters: { dimension: string; values: string[] }[]; limit: number }, ctx) => {
           guard(ctx);
-          const r = await svc.records({ metric: a.metric, filters: a.filters, limit: a.limit }, { purviewBranches: ctx.purviewBranches, memberDetails: ctx.modules.includes('records-members') });
+          // A figure named by its label ("total_share_balance") is the metric with that label.
+          const metric = svc.model.metrics[a.metric] ? a.metric : (parseRecordsRequest(svc, `behind ${a.metric.replace(/_/g, ' ')}`).metric ?? a.metric);
+          const r = await svc.records({ metric, filters: a.filters, limit: a.limit }, { purviewBranches: ctx.purviewBranches, memberDetails: ctx.modules.includes('records-members') });
           const where = r.conditions.slice(1).map((c) => c.replace(/^.* is /, '')).join(', ');
           const noun = r.kind === 'members' ? (svc.model.institutionType === 'bank' ? 'customers' : 'members') : r.kind;
           const first = r.rows[0];
           const lead = r.count
-            ? `**${r.count.toLocaleString('en-US')} ${noun}**${where ? ` (${where})` : ''} make up ${r.label.toLowerCase()}${r.total !== null ? `, **${usd(r.total)}** in all` : ''}.${first && r.kind !== 'members' ? ` The largest is ${first.member}’s ${String(first.category).toLowerCase()} ${r.kind === 'loans' ? 'loan' : 'account'}, ${usd(Number(first.balance))}${r.kind === 'loans' && Number(first.days_past_due) ? `, ${first.days_past_due} days past due` : ''}.` : ''}${r.count > r.rows.length ? ` Showing the ${r.rows.length} largest.` : ''}`
+            ? `**${r.count.toLocaleString('en-US')} ${noun}**${where ? ` (${where})` : ''} make up ${r.label.toLowerCase()}${r.total !== null ? `, **${usd(r.total)}** in all` : ''}.${first && r.kind !== 'members' ? ` The largest is ${first.member}’s ${/^(IRA|HELOC)$/.test(String(first.category)) ? first.category : String(first.category).toLowerCase()} ${r.kind === 'loans' ? 'loan' : 'account'}, ${usd(Number(first.balance))}${r.kind === 'loans' && Number(first.days_past_due) ? `, ${first.days_past_due} days past due` : ''}.` : ''}${r.count > r.rows.length ? ` Showing the ${r.rows.length} largest.` : ''}`
             : `No ${noun} make up ${r.label.toLowerCase()}${where ? ` for ${where}` : ''}.`;
           const cols =
             r.kind === 'loans'
