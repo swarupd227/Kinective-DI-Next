@@ -60,7 +60,13 @@ export const CU_PRODUCTS = [
   { key: 'personal', name: 'Personal loans', category: 'Personal', indirect: null },
 ] as const;
 export type CuProduct = (typeof CU_PRODUCTS)[number]['key'];
-export type CuLine = { key: string; status: ConcentrationStatus; area: string; measure: string; value: number; limit: number; room: number; detail: CuProduct | 'employers' | 'depositors' | 'members' };
+/** The limits that count two products together. */
+export const CU_GROUPS = [
+  { key: 'auto', name: 'All auto', parts: ['indirect', 'direct'] },
+  { key: 'unsecured', name: 'Cards and personal loans', parts: ['cards', 'personal'] },
+] as const;
+export type CuGroup = (typeof CU_GROUPS)[number]['key'];
+export type CuLine = { key: string; status: ConcentrationStatus; area: string; measure: string; value: number; limit: number; room: number; detail: CuProduct | CuGroup | 'employers' | 'depositors' | 'members' };
 
 export class ConcentrationService {
   constructor(private readonly pool: Pool) {}
@@ -69,7 +75,7 @@ export class ConcentrationService {
    * A credit union's concentrations, from member accounts: loan products (indirect auto and business
    * lending among them), employer groups, single members and the largest depositors, against limits.
    */
-  async creditUnion(pick: { product?: CuProduct; employer?: string } = {}) {
+  async creditUnion(pick: { product?: CuProduct | CuGroup; employer?: string } = {}) {
     const { asOf, netWorth, totalAssets, positions } = await new IrrService(this.pool).positions();
     const loans = await rows<{ category: string; indirect: number; branch: string; n: number; balance: number; late: number; weighted: number; score: number | null }>(
       this.pool,
@@ -127,23 +133,36 @@ export class ConcentrationService {
     const lines: CuLine[] = [
       line('mortgages', 'Product', 'First mortgages, of loans', bal('mortgages'), totalLoans, L.mortgagePctOfLoans, 'mortgages'),
       line('indirect', 'Channel', 'Indirect auto, of net worth', bal('indirect'), nw, L.indirectAutoPctOfNetWorth, 'indirect'),
-      line('auto', 'Product', 'All auto, of net worth', bal('indirect') + bal('direct'), nw, L.autoPctOfNetWorth, 'direct'),
+      line('auto', 'Product', 'All auto, of net worth', bal('indirect') + bal('direct'), nw, L.autoPctOfNetWorth, 'auto'),
       line('homeequity', 'Product', 'Home equity, of net worth', bal('homeequity'), nw, L.homeEquityPctOfNetWorth, 'homeequity'),
       line('business', 'Sector', 'Business loans, of assets (statutory cap)', bal('business'), assets, (businessCap / assets) * 100, 'business'),
-      line('unsecured', 'Product', 'Cards and personal loans, of net worth', bal('cards') + bal('personal'), nw, L.unsecuredPctOfNetWorth, 'cards'),
+      line('unsecured', 'Product', 'Cards and personal loans, of net worth', bal('cards') + bal('personal'), nw, L.unsecuredPctOfNetWorth, 'unsecured'),
       ...(byLoans ? [line('employerLoans', 'Employer group', `${byLoans.employer}, of loans`, byLoans.loans, totalLoans, L.employerPctOfLoans, 'employers')] : []),
       ...(byShares ? [line('employerShares', 'Employer group', `${byShares.employer}, of shares`, byShares.shares, shares, L.employerPctOfShares, 'employers')] : []),
       line('member', 'One member', 'Largest member’s loans, of net worth', largestLoans, nw, L.memberPctOfNetWorth, 'members'),
       line('depositors', 'Depositors', '20 largest depositors, of shares', top20, shares, L.topDepositorsPctOfShares, 'depositors'),
     ].sort((a, b) => b.value / b.limit - a.value / a.limit);
 
-    const chosen = pick.product ? CU_PRODUCTS.find((p) => p.key === pick.product)! : null;
-    const branches = chosen
-      ? loans
-          .filter(of(chosen))
-          .map((l) => ({ branch: l.branch, loans: Number(l.n), balance: Number(l.balance), ofProductPct: (Number(l.balance) / Math.max(bal(chosen.key), 1)) * 100, ratePct: Number(l.weighted) / Math.max(Number(l.balance), 1), latePct: (Number(l.late) / Math.max(Number(l.balance), 1)) * 100, score: l.score === null ? null : Math.round(Number(l.score)) }))
-          .sort((a, b) => b.balance - a.balance)
-      : [];
+    // One product, or the two a combined limit counts.
+    const group = CU_GROUPS.find((g) => g.key === pick.product);
+    const parts = CU_PRODUCTS.filter((p) => (group ? (group.parts as readonly string[]).includes(p.key) : p.key === pick.product));
+    const inPick = (l: { category: string; indirect: number }) => parts.some((p) => of(p)(l));
+    const picked = loans.filter(inPick);
+    const pickedBalance = sum(picked, (l) => Number(l.balance));
+    const pickedAgo = ago ? sum(history.filter((h) => day(h.month_end) === ago && inPick(h)), (h) => Number(h.balance)) : null;
+    const product = parts.length && pickedBalance > 0
+      ? { key: pick.product!, name: group?.name ?? parts[0]!.name, loans: sum(picked, (l) => Number(l.n)), balance: pickedBalance, pctOfLoans: (pickedBalance / totalLoans) * 100, pctOfNetWorth: (pickedBalance / nw) * 100, yearAgoPct: pickedAgo !== null && agoTotal ? (pickedAgo / agoTotal) * 100 : null, latePct: (sum(picked, (l) => Number(l.late)) / pickedBalance) * 100 }
+      : null;
+    const branches = [...new Set(picked.map((l) => l.branch))]
+      .map((branch) => {
+        const ls = picked.filter((l) => l.branch === branch);
+        const balance = sum(ls, (l) => Number(l.balance));
+        const n = sum(ls, (l) => Number(l.n));
+        const scored = ls.filter((l) => l.score !== null);
+        const scoredN = sum(scored, (l) => Number(l.n));
+        return { branch, loans: n, balance, ofProductPct: (balance / Math.max(pickedBalance, 1)) * 100, ratePct: sum(ls, (l) => Number(l.weighted)) / Math.max(balance, 1), latePct: (sum(ls, (l) => Number(l.late)) / Math.max(balance, 1)) * 100, score: scoredN ? Math.round(sum(scored, (l) => Number(l.score) * Number(l.n)) / scoredN) : null };
+      })
+      .sort((a, b) => b.balance - a.balance);
     const employer = pick.employer ? employers.find((e) => e.employer === pick.employer) ?? null : null;
     const holdings = employer
       ? await rows<{ kind: string; product: string; members: number; balance: number }>(
@@ -155,7 +174,7 @@ export class ConcentrationService {
           [employer.employer, employer.employer],
         )
       : [];
-    return { asOf, ago, netWorth: nw, assets, shares, totalLoans, lines, products, employers, top20, largestLoans, product: chosen ? products.find((p) => p.key === chosen.key) ?? null : null, branches, employer, holdings: holdings.map((h) => ({ kind: h.kind, product: h.product, members: Number(h.members), balance: Number(h.balance) })) };
+    return { asOf, ago, netWorth: nw, assets, shares, totalLoans, lines, products, employers, top20, largestLoans, product, branches, employer, holdings: holdings.map((h) => ({ kind: h.kind, product: h.product, members: Number(h.members), balance: Number(h.balance) })) };
   }
 
   async analysis() {

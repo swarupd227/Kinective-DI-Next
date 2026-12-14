@@ -41,6 +41,23 @@ export function parseRecordsRequest(svc: SemanticService, text: string) {
   return { metric: best?.metric ?? null, filters };
 }
 
+/** What a list of one product's records is called: "first mortgages", "certificates", "indirect auto loans". */
+const LOANS_CALLED: Record<string, string> = { Mortgage: 'first mortgages', Auto: 'auto loans', Business: 'business loans', HELOC: 'home equity loans', 'Credit Card': 'credit card loans', Personal: 'personal loans' };
+function listedName(kind: string, filters: { dimension: string; values: string[] }[]) {
+  const of = (d: string) => filters.find((f) => f.dimension === d)?.values ?? [];
+  const categories = of(kind === 'loans' ? 'loan_category' : 'deposit_category');
+  if (!categories.length) return null;
+  if (kind === 'loans') {
+    if (categories.includes('Credit Card') && categories.includes('Personal')) return 'credit card and personal loans';
+    const channel = of('origination_channel');
+    if (categories.join() === 'Auto' && channel.length === 1) return `${channel[0]!.toLowerCase()} auto loans`;
+    return categories.length === 1 ? (LOANS_CALLED[categories[0]!] ?? `${categories[0]!.toLowerCase()} loans`) : null;
+  }
+  if (categories.length !== 1) return null;
+  const c = categories[0]!;
+  return /certificate/i.test(c) ? 'certificates' : `${c === 'IRA' ? c : c.toLowerCase()} accounts`;
+}
+
 /** Opens a member's record from a row: the record's page, by the member's party id. */
 export type MemberLink = (partyId: number) => string;
 
@@ -73,15 +90,24 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
           const where = r.conditions.slice(1).map((c) => c.replace(/^.* is /, '')).join(', ');
           const noun = r.kind === 'members' ? (svc.model.institutionType === 'bank' ? 'customers' : 'members') : r.kind;
           const first = r.rows[0];
-          const lead = r.count
+          const branch = a.filters.find((f) => f.dimension === 'branch')?.values;
+          // One product's balance reads as what it is, "Eastgate holds 924 certificates", not as a measure and a filter.
+          const named = /^(loan|deposit)_balance$/.test(metric) && r.kind !== 'members' ? listedName(r.kind, a.filters) : null;
+          const money = (n: number) => (Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : usd(n));
+          const lead = named && r.count
+            ? `**${branch?.length === 1 ? `${branch[0]} holds ${r.count.toLocaleString('en-US')} ${named}` : `${r.count.toLocaleString('en-US')} ${named}`}, ${money(r.total ?? 0)}.**${first ? ` The largest is ${first.member}’s, ${usd(Number(first.balance))}${r.kind === 'loans' && Number(first.days_past_due) ? `, ${first.days_past_due} days past due` : ''}.` : ''}${r.count > r.rows.length ? ` Showing the ${r.rows.length} largest.` : ''}`
+            : r.count
             ? `**${r.count.toLocaleString('en-US')} ${noun}**${where ? ` (${where})` : ''} make up ${r.label.toLowerCase()}${r.total !== null ? `, **${usd(r.total)}** in all` : ''}.${first && r.kind !== 'members' ? ` The largest is ${first.member}’s ${/^(IRA|HELOC)$/.test(String(first.category)) ? first.category : String(first.category).toLowerCase()} ${r.kind === 'loans' ? 'loan' : 'account'}, ${usd(Number(first.balance))}${r.kind === 'loans' && Number(first.days_past_due) ? `, ${first.days_past_due} days past due` : ''}.` : ''}${r.count > r.rows.length ? ` Showing the ${r.rows.length} largest.` : ''}`
             : `No ${noun} make up ${r.label.toLowerCase()}${where ? ` for ${where}` : ''}.`;
-          const cols =
+          const allCols =
             r.kind === 'loans'
               ? [{ field: 'id', headerName: 'Loan', type: 'text' as const }, { field: 'member', headerName: 'Member', type: 'text' as const }, { field: 'branch', headerName: 'Branch', type: 'text' as const }, { field: 'category', headerName: 'Type', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'rate', headerName: 'Rate', type: 'text' as const }, { field: 'credit', headerName: 'Score or rating', type: 'text' as const }, { field: 'ltv', headerName: 'LTV', type: 'text' as const }, { field: 'term', headerName: 'Term', type: 'text' as const }, { field: 'days_past_due', headerName: 'Days past due', type: 'count' as const }, { field: 'opened', headerName: 'Opened', type: 'date' as const }]
               : r.kind === 'accounts'
                 ? [{ field: 'id', headerName: 'Account', type: 'text' as const }, { field: 'member', headerName: 'Member', type: 'text' as const }, { field: 'branch', headerName: 'Branch', type: 'text' as const }, { field: 'category', headerName: 'Product', type: 'text' as const }, { field: 'balance', headerName: 'Balance', type: 'currency' as const }, { field: 'rate', headerName: 'Rate', type: 'text' as const }, { field: 'matures', headerName: 'Matures', type: 'date' as const }, { field: 'opened', headerName: 'Opened', type: 'date' as const }]
                 : [{ field: 'member', headerName: 'Member', type: 'text' as const }, { field: 'branch', headerName: 'Branch', type: 'text' as const }, { field: 'category', headerName: 'Segment', type: 'text' as const }, { field: 'opened', headerName: 'Joined', type: 'date' as const }];
+          // A column that says the same on every row, because the list was asked for by it, is left out.
+          const one = (d: string) => a.filters.find((f) => f.dimension === d)?.values.length === 1;
+          const cols = allCols.filter((c) => !(r.kind !== 'members' && ((c.field === 'branch' && one('branch')) || (c.field === 'category' && one(r.kind === 'loans' ? 'loan_category' : 'deposit_category')))));
           const rows = r.rows.map((x) => ({ ...x, id: String(x.id), ...(x.rate !== undefined ? { rate: `${Number(x.rate).toFixed(2)}%` } : {}) })) as Record<string, string | number>[];
           // Each row opens the member's record, for those who may see members; a past-due loan can go
           // straight to the collections team (D1).
@@ -93,13 +119,12 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
             const actions = collect && Number(x.days_past_due) >= 30 ? [{ label: 'Assign to collections', link: askLink(`Assign loan ${x.id} to collections`) }] : [];
             return { ...(names && memberLink && party ? { link: memberLink(party) } : {}), ...(actions.length ? { actions } : {}) };
           });
-          const branch = a.filters.find((f) => f.dimension === 'branch')?.values;
           const days = /30/.test(a.metric) ? 30 : 60;
           const scope = `${branch?.length === 1 ? ` at ${branch[0]}` : ''}`;
           const delinquency = /delinquen/.test(a.metric);
           return {
             text: `${lead}${names ? '' : ' Member names are hidden for your access.'}${collect && late ? ' Open a loan to see the member’s record, or send them to the collections team.' : ''}`,
-            blocks: [withTableActions(withRowActions(moduleTable(spec, `${r.label}${where ? `, ${where}` : ''}: the ${noun}`, ctx.runId, 'records.list', cols, rows), rowActions), collect && late && delinquency && r.count ? [{ label: 'Assign them all to collections', ask: `Assign the ${days}+ loans${scope} to collections` }] : [])],
+            blocks: [withTableActions(withRowActions(moduleTable(spec, named ? `${named[0]!.toUpperCase()}${named.slice(1)}${branch?.length === 1 ? ` at ${branch[0]}` : ''}` : `${r.label}${where ? `, ${where}` : ''}: the ${noun}`, ctx.runId, 'records.list', cols, rows), rowActions), collect && late && delinquency && r.count ? [{ label: 'Assign them all to collections', ask: `Assign the ${days}+ loans${scope} to collections` }] : [])],
             ...(collect && late && delinquency && r.count ? { suggestions: [`Assign the ${days}+ loans${scope} to collections`, `Is the 60+ delinquency${scope} new loans or older ones?`] } : {}),
           };
         },

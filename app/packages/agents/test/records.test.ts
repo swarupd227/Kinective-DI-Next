@@ -40,7 +40,7 @@ describe.skipIf(!up)('records on the warehouse', () => {
     const products: [string, string, string, string?][] = [
       ['loans', 'first mortgages', 'Mortgage'], ['loans', 'indirect auto', 'Auto', 'Indirect'], ['loans', 'direct auto', 'Auto', 'Direct'], ['loans', 'business lending', 'Business'],
       ['loans', 'home equity (HELOC)', 'HELOC'], ['loans', 'credit cards', 'Credit Card'], ['loans', 'personal lending', 'Personal'],
-      ['accounts', 'certificates', 'Certificates'], ['accounts', 'share savings', 'Share Savings'], ['accounts', 'checking', 'Checking'], ['accounts', 'money market', 'Money Market'], ['accounts', 'IRA shares', 'IRA'],
+      ['loans', 'all auto', 'Auto'], ['accounts', 'certificates', 'Certificates'], ['accounts', 'share savings', 'Share Savings'], ['accounts', 'checking', 'Checking'], ['accounts', 'money market', 'Money Market'], ['accounts', 'IRA shares', 'IRA'],
     ];
     for (const [kind, words, category, channel] of products) {
       const q = `Show the ${kind} in ${words} at Eastgate`;
@@ -52,6 +52,14 @@ describe.skipIf(!up)('records on the warehouse', () => {
       await expect(svc.records({ metric: plan.args.metric, filters: plan.args.filters, limit: 1 }, {}), q).resolves.toBeTruthy();
     }
     expect(spec.exact!.test('Show the loans in Downtown that are 60 days past due')).toBe(false);
+    const two = spec.plan('Show the loans in credit cards and personal lending at Eastgate', {} as never) as { args: { filters: { dimension: string; values: string[] }[] } };
+    expect(two.args.filters.find((f) => f.dimension === 'loan_category')!.values.sort()).toEqual(['Credit Card', 'Personal']);
+    // One product at one branch reads in plain words, without the two columns that would repeat on every row.
+    const plan = spec.plan('Show the accounts in certificates at Eastgate', {} as never) as unknown as { args: never };
+    const out = (await spec.tools[0]!.run(plan.args, { user: { id: 'u', name: 'Dana Lee' }, modules: ['records'], runId: 'R-cd', threadId: 't' })) as { text: string; blocks: { title?: string; data: { columns: { field: string }[] } }[] };
+    expect(out.text).toMatch(/^\*\*Eastgate holds [\d,]+ certificates, \$[\d.,]+M?\.\*\*/);
+    expect(out.blocks[0]!.title).toBe('Certificates at Eastgate');
+    expect(out.blocks[0]!.data.columns.map((c) => c.field)).toEqual(['id', 'member', 'balance', 'rate', 'matures', 'opened']);
   });
 
   it('adds up to the figure it explains', async () => {

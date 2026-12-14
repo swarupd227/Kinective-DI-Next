@@ -131,6 +131,8 @@ export const CU_CONCENTRATION_REQUEST = /^(?![\s\S]*\b(?:tasks?|remind me)\b)[\s
 type CuPick = NonNullable<Parameters<ConcentrationService['creditUnion']>[0]>;
 type CuProductKey = NonNullable<CuPick['product']>;
 const CU_WORDS: [RegExp, CuProductKey][] = [
+  [/\ball auto\b/i, 'auto'],
+  [/cards and personal/i, 'unsecured'],
   [/indirect/i, 'indirect'],
   [/direct auto/i, 'direct'],
   [/mortgage|real estate loan/i, 'mortgages'],
@@ -149,7 +151,7 @@ export function cuConcentrationPick(text: string): { product?: CuProductKey; emp
 }
 
 /** A product's loans as asked for: words the records agent reads back as its loan category and channel. */
-const CU_LISTED: Record<CuProductKey, string> = { mortgages: 'first mortgages', indirect: 'indirect auto', direct: 'direct auto', business: 'business lending', homeequity: 'home equity (HELOC)', cards: 'credit cards', personal: 'personal lending' };
+const CU_LISTED: Record<CuProductKey, string> = { mortgages: 'first mortgages', indirect: 'indirect auto', direct: 'direct auto', business: 'business lending', homeequity: 'home equity (HELOC)', cards: 'credit cards', personal: 'personal lending', auto: 'all auto', unsecured: 'credit cards and personal lending' };
 /** The one name each loan category and share type goes by in these answers. */
 const CU_NAMES: Record<string, string> = { Mortgage: 'First mortgages', HELOC: 'Home equity', Business: 'Business loans', 'Credit Card': 'Credit cards', Personal: 'Personal loans', 'Share Savings': 'Share savings', 'Money Market': 'Money market' };
 /** $947K, or $16.6M: one column, one way of writing money. */
@@ -167,18 +169,20 @@ function cuConcentrationModule(svc: ConcentrationService): ModuleSpec {
     prefix: 'conc',
     agent: AGENT,
     request: CU_CONCENTRATION_REQUEST,
+    // A row's own question names its product, so no model picks a narrower one.
+    exact: /^\s*show the concentration in [a-z ]+ by branch\s*[?.]?\s*$/i,
     shared: CU_CONCENTRATION_REQUEST,
     noAccess: NO,
     sources: who.sources,
     prompt: ({ tenant, user, title }) => `You are the Concentration agent inside Kinective Data Intelligence (DI) for ${tenant}. ${user} (${title}) watches the credit union's exposure to any one product, sector, channel, employer group or member, against limits.
 
-- conc_view: with nothing for the whole view; product (mortgages, indirect, direct, business, homeequity, cards, personal) for one product by branch; employer (the employer's name) for one employer group.`,
+- conc_view: with nothing for the whole view; product (mortgages, indirect, direct, business, homeequity, cards, personal, or auto and unsecured for the combined limits) for one product by branch; employer (the employer's name) for one employer group.`,
     plan: (t) => ({ tool: 'conc_view', args: cuConcentrationPick(t) }),
     tools: [
       {
         name: 'conc_view',
         description: 'A credit union’s concentrations against limits: loan products (indirect auto, business lending against the statutory cap), employer groups, the largest member and depositors; one product by branch; one employer group by product.',
-        input: z.object({ product: z.enum(['mortgages', 'indirect', 'direct', 'business', 'homeequity', 'cards', 'personal']).optional(), employer: z.string().max(80).optional() }).strict(),
+        input: z.object({ product: z.enum(['mortgages', 'indirect', 'direct', 'business', 'homeequity', 'cards', 'personal', 'auto', 'unsecured']).optional(), employer: z.string().max(80).optional() }).strict(),
         run: async (a: CuPick, ctx) => {
           if (!ctx.modules.includes('concentration')) throw new CoreError('NO_ACCESS', NO);
           const d = await svc.creditUnion(a);
@@ -221,7 +225,7 @@ function cuConcentrationModule(svc: ConcentrationService): ModuleSpec {
           const employer = d.lines.find((l) => l.key === 'employerShares') ?? d.lines.find((l) => l.key === 'employerLoans');
           const lead = over.length ? `**Yes: ${over.map(say).join('; ')}.**` : watch.length ? `**Nothing is over a limit, but watch ${watch.map(say).join('; ')}.**` : '**No. Everything is within its limit.**';
           const rest = ` Indirect auto is ${p0(indirect.value)} of net worth (limit ${p0(indirect.limit)}), business loans ${p1(business.value)} of assets against a ${pl(business.limit)} cap${employer ? `, and the largest employer group, ${employer.measure.split(',')[0]}, is ${p1(employer.value)} of ${employer.key === 'employerLoans' ? 'loans' : 'shares'}` : ''}.`;
-          const askFor = (l: (typeof d.lines)[number]) => (l.detail === 'employers' ? `Show the concentration in employer group ${l.measure.split(',')[0]}` : l.detail === 'members' || l.detail === 'depositors' ? null : `Show the concentration in ${d.products.find((p) => p.key === l.detail)?.name.toLowerCase() ?? l.detail} by branch`);
+          const askFor = (l: (typeof d.lines)[number]) => (l.detail === 'auto' ? 'Show the concentration in all auto by branch' : l.detail === 'unsecured' ? 'Show the concentration in cards and personal loans by branch' : l.detail === 'employers' ? `Show the concentration in employer group ${l.measure.split(',')[0]}` : l.detail === 'members' || l.detail === 'depositors' ? null : `Show the concentration in ${d.products.find((p) => p.key === l.detail)?.name.toLowerCase() ?? l.detail} by branch`);
           const limits = table('Concentration against limits', 'conc.cu.limits', [col('measure', 'Measure'), col('status', 'Status'), col('actual', 'Actual'), col('limit', 'Limit'), col('room', 'Room left', 'currency')], d.lines.map((l) => ({ measure: l.measure, status: l.status, actual: p1(l.value), limit: pl(l.limit), room: Math.round(l.room) })), 'DI’s starting limits, except the business-lending cap, which is the statute’s. Set your board’s own.');
           const products = table('Loans by product', 'conc.cu.products', [col('product', 'Product'), col('loans', 'Loans', 'count'), col('balance', 'Balance', 'currency'), col('share', 'Of loans'), col('ago', 'A year ago'), col('nw', 'Of net worth'), col('late', '60+ days late')], d.products.map((p) => ({ product: p.name, loans: p.loans, balance: Math.round(p.balance), share: p1(p.pctOfLoans), ago: p.yearAgoPct === null ? '—' : p1(p.yearAgoPct), nw: p0(p.pctOfNetWorth), late: p1(p.latePct) })));
           const employers = table('Largest employer groups', 'conc.cu.employers', [col('employer', 'Employer'), col('members', 'Members', 'count'), col('loans', 'Loans', 'currency'), col('ofLoans', 'Of loans'), col('shares', 'Shares', 'currency'), col('ofShares', 'Of shares')], d.employers.map((e) => ({ employer: e.employer, members: e.members, loans: Math.round(e.loans), ofLoans: p1(e.pctOfLoans), shares: Math.round(e.shares), ofShares: p1(e.pctOfShares) })), 'By the employer on each member’s record.');
