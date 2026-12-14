@@ -52,14 +52,22 @@ describe.skipIf(!up)('records on the warehouse', () => {
       await expect(svc.records({ metric: plan.args.metric, filters: plan.args.filters, limit: 1 }, {}), q).resolves.toBeTruthy();
     }
     expect(spec.exact!.test('Show the loans in Downtown that are 60 days past due')).toBe(false);
-    const two = spec.plan('Show the loans in credit cards and personal lending at Eastgate', {} as never) as { args: { filters: { dimension: string; values: string[] }[] } };
+    const two = spec.plan('Show the loans in cards and personal loans at Eastgate', {} as never) as { args: { filters: { dimension: string; values: string[] }[] } };
     expect(two.args.filters.find((f) => f.dimension === 'loan_category')!.values.sort()).toEqual(['Credit Card', 'Personal']);
     // One product at one branch reads in plain words, without the two columns that would repeat on every row.
     const plan = spec.plan('Show the accounts in certificates at Eastgate', {} as never) as unknown as { args: never };
     const out = (await spec.tools[0]!.run(plan.args, { user: { id: 'u', name: 'Dana Lee' }, modules: ['records'], runId: 'R-cd', threadId: 't' })) as { text: string; blocks: { title?: string; data: { columns: { field: string }[] } }[] };
     expect(out.text).toMatch(/^\*\*Eastgate holds [\d,]+ certificates, \$[\d.,]+M?\.\*\*/);
     expect(out.blocks[0]!.title).toBe('Certificates at Eastgate');
-    expect(out.blocks[0]!.data.columns.map((c) => c.field)).toEqual(['id', 'member', 'balance', 'rate', 'matures', 'opened']);
+    expect(out.blocks[0]!.data.columns.map((c) => c.field)).toEqual(['id', 'member', 'balance', 'rate', 'matures']);
+    // Loan lists keep to what fits beside the panel: no term or opening date, and no LTV where none is recorded.
+    const headers = async (q: string) => {
+      const p = spec.plan(q, {} as never) as unknown as { args: never };
+      const o = (await spec.tools[0]!.run(p.args, { user: { id: 'u', name: 'Dana Lee' }, modules: ['records'], runId: 'R-cd', threadId: 't' })) as { blocks: { data: { columns: { headerName: string }[] } }[] };
+      return o.blocks[0]!.data.columns.map((c) => c.headerName);
+    };
+    expect(await headers('Show the loans in cards and personal loans at Eastgate')).toEqual(['Loan', 'Member', 'Type', 'Balance', 'Rate', 'Score', 'Days late']);
+    expect(await headers('Show the loans in first mortgages at Eastgate')).toEqual(['Loan', 'Member', 'Balance', 'Rate', 'Score', 'LTV', 'Days late']);
   });
 
   it('adds up to the figure it explains', async () => {

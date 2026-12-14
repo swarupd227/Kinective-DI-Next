@@ -34,8 +34,10 @@ export function parseRecordsRequest(svc: SemanticService, text: string) {
   // "Show the loans in first mortgages at Eastgate": what is asked for says which balance it is.
   const listed = /\b(loans|accounts|certificates) in\b/i.exec(text)?.[1]?.toLowerCase();
   if (listed) best = { metric: listed === 'loans' ? 'loan_balance' : 'deposit_balance', len: 0 };
+  // "Cards and personal loans" is the one name for those two products, and means both.
+  const said = after.replace(/(?<!credit )\bcards and personal\b/, 'credit cards and personal');
   const filters = NAMED.flatMap((d) => {
-    const values = (svc.dimensionValues[d] ?? []).filter((v) => new RegExp(`\\b${v.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`).test(after));
+    const values = (svc.dimensionValues[d] ?? []).filter((v) => new RegExp(`\\b${v.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`).test(said));
     return values.length ? [{ dimension: d, values }] : [];
   });
   return { metric: best?.metric ?? null, filters };
@@ -48,7 +50,7 @@ function listedName(kind: string, filters: { dimension: string; values: string[]
   const categories = of(kind === 'loans' ? 'loan_category' : 'deposit_category');
   if (!categories.length) return null;
   if (kind === 'loans') {
-    if (categories.includes('Credit Card') && categories.includes('Personal')) return 'credit card and personal loans';
+    if (categories.includes('Credit Card') && categories.includes('Personal')) return 'cards and personal loans';
     const channel = of('origination_channel');
     if (categories.join() === 'Auto' && channel.length === 1) return `${channel[0]!.toLowerCase()} auto loans`;
     return categories.length === 1 ? (LOANS_CALLED[categories[0]!] ?? `${categories[0]!.toLowerCase()} loans`) : null;
@@ -108,6 +110,13 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
           // A column that says the same on every row, because the list was asked for by it, is left out.
           const one = (d: string) => a.filters.find((f) => f.dimension === d)?.values.length === 1;
           const cols = allCols.filter((c) => !(r.kind !== 'members' && ((c.field === 'branch' && one('branch')) || (c.field === 'category' && one(r.kind === 'loans' ? 'loan_category' : 'deposit_category')))));
+          // A list of one product is read beside the panel, so it keeps to what fits: no column blank on every
+          // row, nor the dates and term that the member's record also has.
+          const blank = (field: string) => r.rows.every((x) => ['', '—', null, undefined].includes((x as Record<string, unknown>)[field] as string));
+          const spare = (field: string) => blank(field) || (r.kind === 'loans' ? field === 'term' || field === 'opened' : field === 'opened' && !blank('matures'));
+          const rated = r.rows.filter((x) => String((x as Record<string, unknown>).credit ?? '').startsWith('Rated')).length;
+          const shorter: Record<string, string> = { credit: rated === 0 ? 'Score' : rated === r.rows.length ? 'Rating' : 'Score or rating', days_past_due: 'Days late' };
+          const shown = named && r.count ? cols.filter((c) => !spare(c.field)).map((c) => ({ ...c, headerName: shorter[c.field] ?? c.headerName })) : cols;
           const rows = r.rows.map((x) => ({ ...x, id: String(x.id), ...(x.rate !== undefined ? { rate: `${Number(x.rate).toFixed(2)}%` } : {}) })) as Record<string, string | number>[];
           // Each row opens the member's record, for those who may see members; a past-due loan can go
           // straight to the collections team (D1).
@@ -124,7 +133,7 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
           const delinquency = /delinquen/.test(a.metric);
           return {
             text: `${lead}${names ? '' : ' Member names are hidden for your access.'}${collect && late ? ' Open a loan to see the member’s record, or send them to the collections team.' : ''}`,
-            blocks: [withTableActions(withRowActions(moduleTable(spec, named ? `${named[0]!.toUpperCase()}${named.slice(1)}${branch?.length === 1 ? ` at ${branch[0]}` : ''}` : `${r.label}${where ? `, ${where}` : ''}: the ${noun}`, ctx.runId, 'records.list', cols, rows), rowActions), collect && late && delinquency && r.count ? [{ label: 'Assign them all to collections', ask: `Assign the ${days}+ loans${scope} to collections` }] : [])],
+            blocks: [withTableActions(withRowActions(moduleTable(spec, named ? `${named[0]!.toUpperCase()}${named.slice(1)}${branch?.length === 1 ? ` at ${branch[0]}` : ''}` : `${r.label}${where ? `, ${where}` : ''}: the ${noun}`, ctx.runId, 'records.list', shown, rows), rowActions), collect && late && delinquency && r.count ? [{ label: 'Assign them all to collections', ask: `Assign the ${days}+ loans${scope} to collections` }] : [])],
             ...(collect && late && delinquency && r.count ? { suggestions: [`Assign the ${days}+ loans${scope} to collections`, `Is the 60+ delinquency${scope} new loans or older ones?`] } : {}),
           };
         },

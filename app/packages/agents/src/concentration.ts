@@ -151,7 +151,7 @@ export function cuConcentrationPick(text: string): { product?: CuProductKey; emp
 }
 
 /** A product's loans as asked for: words the records agent reads back as its loan category and channel. */
-const CU_LISTED: Record<CuProductKey, string> = { mortgages: 'first mortgages', indirect: 'indirect auto', direct: 'direct auto', business: 'business lending', homeequity: 'home equity (HELOC)', cards: 'credit cards', personal: 'personal lending', auto: 'all auto', unsecured: 'credit cards and personal lending' };
+const CU_LISTED: Record<CuProductKey, string> = { mortgages: 'first mortgages', indirect: 'indirect auto', direct: 'direct auto', business: 'business lending', homeequity: 'home equity (HELOC)', cards: 'credit cards', personal: 'personal lending', auto: 'all auto', unsecured: 'cards and personal loans' };
 /** The one name each loan category and share type goes by in these answers. */
 const CU_NAMES: Record<string, string> = { Mortgage: 'First mortgages', HELOC: 'Home equity', Business: 'Business loans', 'Credit Card': 'Credit cards', Personal: 'Personal loans', 'Share Savings': 'Share savings', 'Money Market': 'Money market' };
 /** $947K, or $16.6M: one column, one way of writing money. */
@@ -203,7 +203,7 @@ function cuConcentrationModule(svc: ConcentrationService): ModuleSpec {
             if (!p) return { text: 'There are no loans of that kind on file.', suggestions: ['Do we have any concentration risk?'] };
             const top = d.branches[0];
             return {
-              text: `**${p.name}: ${mm(p.balance)}, ${p1(p.pctOfLoans)} of loans and ${p0(p.pctOfNetWorth)} of net worth**${p.yearAgoPct === null ? '' : ` (${p1(p.yearAgoPct)} of loans a year ago)`}. ${p1(p.latePct)} is 60 days or more late.${top ? ` ${top.branch} holds the most, ${mm(top.balance)}, ${p1(top.ofProductPct)} of them.` : ''}${a.product === 'indirect' ? ' The dealer isn’t recorded on these loans, so DI can’t show exposure by dealer.' : ''}${a.product === 'business' ? ' Commercial real estate isn’t recorded apart from other business loans.' : ''}`,
+              text: `**${p.name}: ${mm(p.balance)}, ${p1(p.pctOfLoans)} of loans and ${p1(p.pctOfNetWorth)} of net worth**${p.yearAgoPct === null ? '' : ` (${p1(p.yearAgoPct)} of loans a year ago)`}. ${p1(p.latePct)} is 60 days or more late.${top ? ` ${top.branch} holds the most, ${mm(top.balance)}, ${p1(top.ofProductPct)} of them.` : ''}${a.product === 'indirect' ? ' The dealer isn’t recorded on these loans, so DI can’t show exposure by dealer.' : ''}${a.product === 'business' ? ' Commercial real estate isn’t recorded apart from other business loans.' : ''}`,
               blocks: [
                 withTableActions(
                   withRowActions(table(`${p.name} by branch`, 'conc.product', [col('branch', 'Branch'), col('loans', 'Loans', 'count'), col('balance', 'Balance', 'currency'), col('share', 'Share of these'), col('rate', 'Average rate'), col('score', 'Average score'), col('late', '60+ days late')], d.branches.map((b) => ({ branch: b.branch, loans: b.loans, balance: Math.round(b.balance), share: p1(b.ofProductPct), rate: `${b.ratePct.toFixed(2)}%`, score: b.score === null ? '—' : String(b.score), late: p1(b.latePct) }))), d.branches.map((b) => ({ link: behind(b.branch) }))),
