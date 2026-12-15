@@ -48,3 +48,4 @@ export { ESP_ACCOUNT_COLUMNS, ESP_ACCOUNT_DDL, generateAccounts, holdingNumberOf
 export { ncuaPeersBeaten } from './ncuaPeerSource.ts';
 export { bankPeers, cuPeers, type PeerSet, PEER_GROUP_FLOOR, STATES, closestInSize, findCreditUnions, groupBeaten, groupSource, isDefaultPeers, loadPeerUniverse, peerAt, peerLabel, peerTrendQuarters, peerMargin, type MarginParts, peerMembers, peerQuarter, peerStats, peerValue, savedPeers, savePeerGroup, type NcuaMember, type PeerDefinition } from './peerGroups.ts';
 export { MarketShareService, type BankInCounty, type OursInCounty } from './marketShare.ts';
+export { LocalEconomyService, type CountyEconomy } from './localEconomy.ts';

@@ -203,6 +203,24 @@ async function marketDeposits(c: Conn) {
   return `${total} bank-county-year rows, ${mapped.length} branches placed`;
 }
 
+/** Home prices, household income and poverty for every county (data/county-economy.json.gz). */
+async function countyEconomy(c: Conn) {
+  type Figures = { income: number | null; poverty: number | null };
+  const file = JSON.parse(gunzipSync(readFileSync(new URL('../data/county-economy.json.gz', import.meta.url))).toString('utf-8')) as { incomeYear: number; hpiYear: number; national: Figures; states: Record<string, Figures>; counties: [string, string, string, number | null, number | null, [number, number][], number | null][] };
+  await c.query('DROP TABLE IF EXISTS cty_economy');
+  await c.query('CREATE TABLE cty_economy (state CHAR(2) NOT NULL, county VARCHAR(60) NOT NULL, income INT NULL, poverty DECIMAL(4,1) NULL, hpi VARCHAR(400) NOT NULL, hpi_5y DECIMAL(8,2) NULL, income_year SMALLINT NOT NULL, hpi_year SMALLINT NOT NULL, PRIMARY KEY (state, county), KEY (county))');
+  const years = [file.incomeYear, file.hpiYear];
+  const rows = [
+    // A row with no county is the state's own figures; 'US' is the country's.
+    ...Object.entries({ US: file.national, ...file.states }).map(([state, f]) => [state, '', f.income, f.poverty, '[]', null, ...years]),
+    ...file.counties.map(([state, county, , income, poverty, prices, five]) => [state, county, income, poverty, JSON.stringify(prices), five, ...years]),
+  ];
+  for (let i = 0; i < rows.length; i += 500) await c.query('INSERT INTO cty_economy (state, county, income, poverty, hpi, hpi_5y, income_year, hpi_year) VALUES ?', [rows.slice(i, i + 500)]);
+  const [db] = await q<{ d: string }>(c, 'SELECT DATABASE() AS d');
+  await c.query(`GRANT SELECT ON \`${db!.d}\`.\`cty_economy\` TO 'dinext'@'%'`);
+  return `${file.counties.length} counties, income ${file.incomeYear}, home prices ${file.hpiYear}`;
+}
+
 async function once(c: Conn, id: string, step: () => Promise<string>) {
   const [done] = await q<{ n: number }>(c, 'SELECT COUNT(*) AS n FROM meta_patch WHERE patch_id = ?', [id]);
   if (Number(done?.n)) return console.log(`  ${id}: already applied`);
@@ -530,6 +548,7 @@ for (const t of TENANTS) {
     if (!cu && (await has(c, 'fin_benchmark'))) await once(c, 'fdic-bank-peers-2026-06', () => bankPeers(c));
     if (!cu && (await has(c, 'fin_benchmark'))) await once(c, 'fdic-bank-universe-2026-06', () => fdicUniverse(c));
     if (await has(c, 'hist_deposit_month')) await once(c, 'fdic-sod-2026-06', () => marketDeposits(c));
+    if (await has(c, 'hist_deposit_month')) await once(c, 'county-economy-2025', () => countyEconomy(c));
     if (cu) {
       if (await has(c, 'cr_value')) await once(c, 'allowance-ties', () => allowanceTies(c));
       if (await has(c, 'cr_value')) await once(c, 'capital-ties', () => capitalTies(c));

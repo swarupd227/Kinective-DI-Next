@@ -97,3 +97,4 @@ export { stuckModule, queueList, queueSentence, nextActions, advice, draft, foll
 export { netWorthModule, netWorthWatch, scenarioIn, NET_WORTH_REQUEST, NET_WORTH_AGENT, type NetWorthDeps } from './netWorth.ts';
 export { peersModule, PEERS_REQUEST, peersRequest, readFilter, readNames } from './peers.ts';
 export { marketShareModule, MARKET_REQUEST, readCounty } from './marketShare.ts';
+export { localEconomyModule, ECONOMY_REQUEST } from './localEconomy.ts';
