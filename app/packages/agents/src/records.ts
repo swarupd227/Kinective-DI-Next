@@ -60,8 +60,11 @@ function listedName(kind: string, filters: { dimension: string; values: string[]
   return /certificate/i.test(c) ? 'certificates' : `${c === 'IRA' ? c : c.toLowerCase()} accounts`;
 }
 
-/** How narrow the name column may go in a product's list, so a long name wraps and the columns after it stay on screen. */
-const MEMBER_WIDTH = 130;
+/**
+ * How narrow each column of a product's list may go, in pixels: the others only as wide as what they hold, so
+ * a name with its masked number (“Albert Richardson (…6947)”) stays on one line beside the panel.
+ */
+const LIST_WIDTHS: Record<string, number> = { id: 70, member: 214, category: 80, balance: 88, rate: 70, credit: 64, ltv: 60, days_past_due: 56 };
 
 /** Opens a member's record from a row: the record's page, by the member's party id. */
 export type MemberLink = (partyId: number) => string;
@@ -118,9 +121,9 @@ export function recordsModule(svc: SemanticService, memberLink: MemberLink | nul
           const blank = (field: string) => r.rows.every((x) => ['', '—', null, undefined].includes((x as Record<string, unknown>)[field] as string));
           const spare = (field: string) => blank(field) || (r.kind === 'loans' ? field === 'term' || field === 'opened' : field === 'opened' && !blank('matures'));
           const rated = r.rows.filter((x) => String((x as Record<string, unknown>).credit ?? '').startsWith('Rated')).length;
-          const shorter: Record<string, string> = { credit: rated === 0 ? 'Score' : rated === r.rows.length ? 'Rating' : 'Score or rating', days_past_due: 'Days late' };
-          const shown = named && r.count ? cols.filter((c) => !spare(c.field)).map((c) => ({ ...c, headerName: shorter[c.field] ?? c.headerName, ...(c.field === 'member' ? { width: MEMBER_WIDTH } : {}) })) : cols;
-          const rows = r.rows.map((x) => ({ ...x, id: String(x.id), ...(x.rate !== undefined ? { rate: `${Number(x.rate).toFixed(2)}%` } : {}) })) as Record<string, string | number>[];
+          const shorter: Record<string, string> = { credit: rated === 0 ? 'Score' : rated === r.rows.length ? 'Rating' : 'Score or rating', days_past_due: 'Late' };
+          const shown = named && r.count ? cols.filter((c) => !spare(c.field)).map((c) => ({ ...c, headerName: shorter[c.field] ?? c.headerName, ...(LIST_WIDTHS[c.field] ? { width: c.field === 'credit' && rated ? 76 : LIST_WIDTHS[c.field] } : {}) })) : cols;
+          const rows = r.rows.map((x) => ({ ...x, id: String(x.id), ...(named && (x as { category?: string }).category === 'Credit Card' ? { category: 'Card' } : {}), ...(x.rate !== undefined ? { rate: `${Number(x.rate).toFixed(2)}%` } : {}) })) as Record<string, string | number>[];
           // Each row opens the member's record, for those who may see members; a past-due loan can go
           // straight to the collections team (D1).
           const names = ctx.modules.includes('records-members');

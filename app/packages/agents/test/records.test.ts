@@ -60,15 +60,15 @@ describe.skipIf(!up)('records on the warehouse', () => {
     expect(out.text).toMatch(/^\*\*Eastgate holds [\d,]+ certificates, \$[\d.,]+M?\.\*\*/);
     expect(out.blocks[0]!.title).toBe('Certificates at Eastgate');
     expect(out.blocks[0]!.data.columns.map((c) => c.field)).toEqual(['id', 'member', 'balance', 'rate', 'matures']);
-    expect((out.blocks[0]!.data.columns[1] as { width?: number }).width).toBe(130);
+    expect((out.blocks[0]!.data.columns[1] as { width?: number }).width).toBe(214);
     // Loan lists keep to what fits beside the panel: no term or opening date, and no LTV where none is recorded.
     const headers = async (q: string) => {
       const p = spec.plan(q, {} as never) as unknown as { args: never };
       const o = (await spec.tools[0]!.run(p.args, { user: { id: 'u', name: 'Dana Lee' }, modules: ['records'], runId: 'R-cd', threadId: 't' })) as { blocks: { data: { columns: { headerName: string }[] } }[] };
       return o.blocks[0]!.data.columns.map((c) => c.headerName);
     };
-    expect(await headers('Show the loans in cards and personal loans at Eastgate')).toEqual(['Loan', 'Member', 'Type', 'Balance', 'Rate', 'Score', 'Days late']);
-    expect(await headers('Show the loans in first mortgages at Eastgate')).toEqual(['Loan', 'Member', 'Balance', 'Rate', 'Score', 'LTV', 'Days late']);
+    expect(await headers('Show the loans in cards and personal loans at Eastgate')).toEqual(['Loan', 'Member', 'Type', 'Balance', 'Rate', 'Score', 'Late']);
+    expect(await headers('Show the loans in first mortgages at Eastgate')).toEqual(['Loan', 'Member', 'Balance', 'Rate', 'Score', 'LTV', 'Late']);
   });
 
   it('adds up to the figure it explains', async () => {
