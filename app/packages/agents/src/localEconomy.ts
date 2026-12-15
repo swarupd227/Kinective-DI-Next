@@ -6,19 +6,31 @@ import { CoreError } from '@dinext/di-core';
 import { LocalEconomyService, MarketShareService, type CountyEconomy, type Pool } from '@dinext/tenant-db';
 import { askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 import { newBlockId } from './answer.ts';
-import { readCounty } from './marketShare.ts';
+import { money, readCounty } from './marketShare.ts';
 
 // Asks about a place, not a scenario or our loans: "what if home prices fall" belongs to stress testing.
 export const ECONOMY_REQUEST = /^(?!.*\b(?:what if|stress|scenarios?|shock|loans?)\b)(?=.*\b(?:econom(?:y|ic)|(?:home|house) prices?|(?:household|median) income|poverty)\b)(?=.*\b(?:county|counties|parish|local(?:ly)?|our (?:markets?|areas?))\b)/i;
 
 const dollars = (v: number | null) => (v === null ? '—' : `$${Math.round(v).toLocaleString('en-US')}`);
-const moved = (v: number | null) => (v === null ? '—' : Math.abs(v) < 0.05 ? 'No change' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}%`);
+const moved = (v: number | null, places = 1) => (v === null ? '—' : Math.abs(v) < 0.05 ? 'No change' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(places)}%`);
 const rate = (v: number | null) => (v === null ? '—' : `${v.toFixed(1)}%`);
-const rose = (v: number) => (Math.abs(v) < 0.05 ? 'did not change' : `${v > 0 ? 'rose' : 'fell'} ${Math.abs(v).toFixed(1)}%`);
-const against = (ours: number, theirs: number) => (Math.abs(ours / theirs - 1) < 0.005 ? 'level with' : `${Math.round(Math.abs(ours / theirs - 1) * 100)}% ${ours > theirs ? 'above' : 'below'}`);
+const rose = (v: number, places = 1) => (Math.abs(v) < 0.05 ? 'did not change' : `${v > 0 ? 'rose' : 'fell'} ${Math.abs(v).toFixed(places)}%`);
+// One wording and one precision everywhere, so the table and the sentence never disagree.
+const gap = (ours: number, theirs: number) => (ours / theirs - 1) * 100;
+const against = (v: number) => (Math.abs(v) < 0.05 ? 'level with' : `${Math.abs(v).toFixed(1)}% ${v > 0 ? 'above' : 'below'}`);
 const lastChange = (c: CountyEconomy) => c.prices.find(([year]) => year === c.priceYear)?.[1] ?? null;
 const ask = (c: { county: string; state: string }) => `How is the local economy in ${c.county} County, ${c.state}?`;
+const leaders = (c: { county: string; state: string }) => `Who leads deposits in ${c.county} County, ${c.state}?`;
 const text = (field: string, headerName: string, width?: number) => ({ field, headerName, type: 'text' as const, ...(width ? { width } : {}) });
+const list = (parts: string[]) => (parts.length < 2 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`);
+
+/** What makes a county weak beside its state: income a tenth or more below, or poverty three points or more above. */
+function weakness(c: CountyEconomy, state: CountyEconomy | null | undefined) {
+  const income = c.income !== null && state?.income ? gap(c.income, state.income) : null;
+  const poorer = c.poverty !== null && state?.poverty !== null && state?.poverty !== undefined ? c.poverty - state.poverty : null;
+  const says = [...(income !== null && income <= -10 ? [`household income is ${against(income)} the state’s`] : []), ...(poorer !== null && poorer >= 3 ? [`poverty is ${rate(c.poverty)} against the state’s ${rate(state!.poverty)}`] : [])];
+  return { says, score: Math.max(-(income ?? 0), (poorer ?? 0) * 3) };
+}
 
 export function localEconomyModule(deps: { pool: Pool }): ModuleSpec {
   const economy = new LocalEconomyService(deps.pool);
@@ -33,24 +45,41 @@ export function localEconomyModule(deps: { pool: Pool }): ModuleSpec {
     version: '1.0.0',
     provenance: { agent: spec.agent, runId, operations: ['economy.note'], sources: spec.sources },
     freshness: { kind: 'none' },
-    data: { markdown: `Home prices: the FHFA county index, which FHFA calls developmental, from mortgages Fannie Mae and Freddie Mac bought or guaranteed, through ${c.priceYear}. Income and poverty: Census Bureau estimates for ${c.incomeYear}.` },
+    data: { markdown: `Home prices: FHFA county index (an early-stage series, from conforming mortgages), through ${c.priceYear}. Income and poverty: Census, ${c.incomeYear}. Jobs and unemployment are not included yet.` },
   });
+  /** Our counties at the latest June 30, largest balance first. */
+  const ourCounties = async () => {
+    const years = await market.years();
+    return years ? (await market.ours()).filter((o) => o.year === years.latest).sort((a, b) => b.deposits - a.deposits) : [];
+  };
 
   const oursAnswer = async (spec: ModuleSpec, ctx: ModuleContext) => {
-    const years = await market.years();
-    const ours = years ? (await market.ours()).filter((o) => o.year === years.latest).sort((a, b) => b.deposits - a.deposits) : [];
+    const ours = await ourCounties();
     if (!ours.length) return { text: 'DI does not have the counties our branches sit in. You can ask about any county, such as “How is the local economy in King County, WA?”.' };
-    const found: CountyEconomy[] = [];
+    const found: (CountyEconomy & { deposits: number })[] = [];
     for (const o of ours) {
       const rows = await economy.named(o.county);
       if (!rows) return NOT_LOADED;
       const row = rows.find((r) => r.state === o.state);
-      if (row) found.push(row);
+      if (row) found.push({ ...row, deposits: o.deposits });
     }
     if (!found.length) return { text: 'There are no price or income figures for the counties our branches sit in.' };
     const states = new Map<string, CountyEconomy | null>();
     for (const c of found) if (!states.has(c.state)) states.set(c.state, await economy.state(c.state));
     const year = found[0]!.priceYear;
+    const all = found.length === 1 ? 'our county' : `all ${found.length} of our counties`;
+
+    // The weak spot comes first; only when there is none does the answer say the counties are doing well.
+    const weak = found.map((c) => ({ c, ...weakness(c, states.get(c.state)) })).filter((w) => w.says.length).sort((a, b) => b.score - a.score);
+    const ahead = found.every((c) => {
+      const s = states.get(c.state);
+      return c.income !== null && c.poverty !== null && !!s?.income && s.poverty !== null && c.income >= s.income && c.poverty <= s.poverty;
+    });
+    const verdict = weak.length
+      ? `**${weak[0]!.c.county} County** is our weak spot: ${list(weak[0]!.says)}. We hold ${money(weak[0]!.c.deposits)} of deposits there.${weak.length > 1 ? ` ${list(weak.slice(1).map((w) => `${w.c.county} County`))} ${weak.length > 2 ? 'are' : 'is'} also behind the state.` : ''}`
+      : ahead
+        ? `${found.length === 1 ? 'Our county is' : `All ${found.length} of our counties are`} at or above the state on income and at or below it on poverty.`
+        : 'None of our counties is far behind the state on income or poverty.';
     const priced = found.flatMap((c) => { const v = lastChange(c); return v === null ? [] : [{ c, v }]; }).sort((a, b) => a.v - b.v);
     const low = priced[0];
     const high = priced.at(-1);
@@ -59,24 +88,23 @@ export function localEconomyModule(deps: { pool: Pool }): ModuleSpec {
       ? ''
       : fell.length
         ? `Home prices fell in ${fell.length} of our ${priced.length} counties in ${year}, most in **${low.c.county} County** (${moved(low.v)}).`
-        : priced.length > 1
-          ? `Home prices did not fall in any of our ${priced.length} counties in ${year}: from **${moved(low.v)}** in ${low.c.county} County to **${moved(high.v)}** in ${high.c.county} County.`
-          : `Home prices in ${low.c.county} County ${rose(low.v)} in ${year}.`;
-    const paid = found.filter((c) => c.income !== null).sort((a, b) => a.income! - b.income!);
-    const state = states.size === 1 ? [...states.values()][0] : null;
-    const income = paid.length > 1
-      ? `Median household income runs from **${dollars(paid[0]!.income)}** in ${paid[0]!.county} County to **${dollars(paid.at(-1)!.income)}** in ${paid.at(-1)!.county} County${state?.income ? `; the state’s is ${dollars(state.income)}` : ''}.`
-      : '';
+        : priced.length === 1
+          ? `Home prices in ${low.c.county} County ${rose(low.v)} in ${year}.`
+          : `Home prices did not fall in ${priced.length === found.length ? all : `the ${priced.length} with figures`} in ${year}: ${moved(low.v)} to ${moved(high.v)}.`;
+
+    const one = states.size === 1 ? [...states.values()][0] : null;
+    const rows = found.map((c) => {
+      const s = states.get(c.state)?.income;
+      return { county: `${c.county}, ${c.state}`, deposits: money(c.deposits), income: dollars(c.income), versus: c.income !== null && s ? moved(gap(c.income, s)) : '—', one: moved(lastChange(c)), five: moved(c.fiveYear, 0), poverty: rate(c.poverty) };
+    });
+    // The state's own row, so each county's poverty has something beside it.
+    if (one) rows.push({ county: `${found[0]!.state} (state)`, deposits: '—', income: dollars(one.income), versus: '—', one: '—', five: '—', poverty: rate(one.poverty) });
     const stateHead = states.size === 1 ? `Income vs ${found[0]!.state}` : 'Income vs state';
-    const table = moduleTable(spec, 'Local economy where our branches are', ctx.runId, 'economy.ours', [text('county', 'County', 121), text('income', 'Household income', 100), text('versus', stateHead, 88), text('one', `Home prices, ${year}`, 92), text('five', 'Home prices, 5 years', 92), text('poverty', 'Poverty rate', 80)],
-      found.map((c) => {
-        const s = states.get(c.state)?.income;
-        return { county: `${c.county}, ${c.state}`, income: dollars(c.income), versus: c.income !== null && s ? moved((c.income / s - 1) * 100) : '—', one: moved(lastChange(c)), five: moved(c.fiveYear), poverty: rate(c.poverty) };
-      }), `${year}-12-31`);
+    const table = moduleTable(spec, 'Local economy where our branches are', ctx.runId, 'economy.ours', [text('county', 'County', 121), text('deposits', 'Our deposits', 80), text('income', 'Household income', 96), text('versus', stateHead, 80), text('one', `Home prices, ${year}`, 82), text('five', 'Home prices, 5 years', 82), text('poverty', 'Poverty rate', 72)], rows, `${year}-12-31`);
     return {
-      text: [prices, income].filter(Boolean).join(' '),
+      text: [verdict, prices].filter(Boolean).join(' '),
       blocks: [withRowActions(table, found.map((c) => ({ link: askLink(ask(c)) }))), below(spec, ctx.runId, found[0]!)],
-      suggestions: [...found.slice(0, 2).map(ask), 'What is our deposit market share?'],
+      suggestions: [...(weak.length ? [ask(weak[0]!.c), leaders(weak[0]!.c)] : found.slice(0, 2).map(ask)), 'What is our deposit market share?'],
     };
   };
 
@@ -84,9 +112,10 @@ export function localEconomyModule(deps: { pool: Pool }): ModuleSpec {
     const rows = await economy.named(a.county);
     if (!rows) return NOT_LOADED;
     if (!rows.length) return { text: `There are no price or income figures for a county called “${a.county}”.` };
+    const ours = await ourCounties();
     let pick = a.state ? rows.filter((r) => r.state === a.state) : rows;
     if (!a.state && pick.length > 1) {
-      const home = new Set((await market.ours()).map((o) => o.state));
+      const home = new Set(ours.map((o) => o.state));
       const near = pick.filter((r) => home.has(r.state));
       if (near.length !== 1) return { text: `There are ${rows.length} counties called ${rows[0]!.county}. Which state?`, suggestions: rows.slice(0, 3).map(ask) };
       pick = near;
@@ -94,15 +123,18 @@ export function localEconomyModule(deps: { pool: Pool }): ModuleSpec {
     const c = pick[0];
     if (!c) return { text: `There are no price or income figures for ${a.county} County, ${a.state}.` };
     const state = await economy.state(c.state);
-    const one = lastChange(c);
-    const prices = one === null ? '' : `Home prices ${rose(one)} in ${c.priceYear}${c.fiveYear === null ? '' : `, and ${rose(c.fiveYear)} over five years`}.`;
-    const income = c.income === null ? '' : `Median household income is **${dollars(c.income)}**${state?.income ? `, ${against(c.income, state.income)} the state’s ${dollars(state.income)}` : ''}.`;
+    const mine = ours.find((o) => o.county === c.county && o.state === c.state);
+    const income = c.income === null ? '' : `Median household income is **${dollars(c.income)}**${state?.income ? `, ${against(gap(c.income, state.income))} the state’s ${dollars(state.income)}` : ''}.`;
     const poverty = c.poverty === null ? '' : `The poverty rate is ${rate(c.poverty)}${state?.poverty ? ` (state ${rate(state.poverty)})` : ''}.`;
-    const table = moduleTable(spec, `Home prices in ${c.county} County, ${c.state}`, ctx.runId, 'economy.county', [text('year', 'Year'), text('change', 'Change in home prices')], [...c.prices].reverse().map(([year, change]) => ({ year: String(year), change: moved(change) })), `${c.priceYear}-12-31`);
+    const one = lastChange(c);
+    const prices = one === null ? '' : `Home prices ${rose(one)} in ${c.priceYear}${c.fiveYear === null ? '' : ` and ${Math.abs(c.fiveYear) < 0.05 ? 'did not change' : rose(c.fiveYear, 0)} over five years`}.`;
+    // The same five years the total covers.
+    const years = c.prices.filter(([year]) => year > c.priceYear - 5);
+    const byYear = years.length > 1 ? `By year: ${years.map(([year, change]) => `${year} ${moved(change)}`).join(', ')}.` : '';
     return {
-      text: [`**${c.county} County, ${c.state}.**`, prices, income, poverty].filter(Boolean).join(' '),
-      blocks: [...(c.prices.length ? [table] : []), below(spec, ctx.runId, c)],
-      suggestions: ['How is the local economy in our counties?', 'What is our deposit market share?'],
+      text: [`**${c.county} County, ${c.state}.**`, income, poverty, prices, byYear, mine ? `We hold ${money(mine.deposits)} of deposits there.` : 'We have no branch there.'].filter(Boolean).join(' '),
+      blocks: [below(spec, ctx.runId, c)],
+      suggestions: [leaders(c), 'How is the local economy in our counties?'],
     };
   };
 
