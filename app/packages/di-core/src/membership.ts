@@ -271,23 +271,25 @@ export class MembershipService {
    */
   async primary(scope: MembershipScope = {}) {
     const wp = (await this.where(scope, 'p')).replace('.branch_id', '.primary_branch_id');
-    const asOf = await this.asOf();
+    // Counted on the same month-end as the rest of the membership answers, so the totals agree.
+    const [last] = await rows<{ m: unknown }>(this.pool, 'SELECT MAX(month_end) AS m FROM hist_party_month');
+    const asOf = day(last!.m);
     const dd = "u.direct_deposit_status = 'active'";
     const card = "EXISTS (SELECT 1 FROM cdm_card c WHERE c.party_id = p.party_id AND c.kind = 'Debit' AND c.status = 'Active' AND c.closed IS NULL)";
     const agg = `COUNT(*) AS m, SUM(${dd}) AS dd, SUM(${card}) AS card, SUM(${dd} AND ${card}) AS pfi`;
-    const from = 'FROM cdm_party p JOIN cdm_digital_usage u ON u.party_id = p.party_id JOIN cdm_location l ON l.int_id = p.primary_branch_id WHERE p.is_member = 1';
+    const from = 'FROM cdm_party p JOIN cdm_digital_usage u ON u.party_id = p.party_id JOIN cdm_location l ON l.int_id = p.primary_branch_id WHERE p.is_member = 1 AND p.join_date <= ?';
     type R = { m: number; dd: number; card: number; pfi: number };
     const shape = (r: R | undefined) => {
       const m = Number(r?.m ?? 0);
       return { members: m, directDeposit: pct(Number(r?.dd ?? 0), m), card: pct(Number(r?.card ?? 0), m), pfi: pct(Number(r?.pfi ?? 0), m), pfiCount: Number(r?.pfi ?? 0) };
     };
     try {
-      const [all] = await rows<R>(this.pool, `SELECT ${agg} ${from}${wp}`);
+      const [all] = await rows<R>(this.pool, `SELECT ${agg} ${from}${wp}`, [asOf]);
       if (!Number(all?.m)) return null;
-      const [fresh] = await rows<R>(this.pool, `SELECT ${agg} ${from} AND p.join_date > DATE_SUB(?, INTERVAL 12 MONTH)${wp}`, [asOf]);
-      const branches = await rows<R & { b: string }>(this.pool, `SELECT l.name AS b, ${agg} ${from}${wp} GROUP BY l.name, l.int_id ORDER BY l.int_id`);
+      const [fresh] = await rows<R>(this.pool, `SELECT ${agg} ${from} AND p.join_date > DATE_SUB(?, INTERVAL 12 MONTH)${wp}`, [asOf, asOf]);
+      const branches = await rows<R & { b: string }>(this.pool, `SELECT l.name AS b, ${agg} ${from}${wp} GROUP BY l.name, l.int_id ORDER BY l.int_id`, [asOf]);
       const age = 'TIMESTAMPDIFF(YEAR, p.birth_date, ?)';
-      const ages = await rows<R & { band: string }>(this.pool, `SELECT CASE WHEN ${age} < 25 THEN '18–24' WHEN ${age} < 35 THEN '25–34' WHEN ${age} < 50 THEN '35–49' WHEN ${age} < 65 THEN '50–64' ELSE '65+' END AS band, ${agg} ${from}${wp} GROUP BY band`, [asOf, asOf, asOf, asOf]);
+      const ages = await rows<R & { band: string }>(this.pool, `SELECT CASE WHEN ${age} < 25 THEN '18–24' WHEN ${age} < 35 THEN '25–34' WHEN ${age} < 50 THEN '35–49' WHEN ${age} < 65 THEN '50–64' ELSE '65+' END AS band, ${agg} ${from}${wp} GROUP BY band`, [asOf, asOf, asOf, asOf, asOf]);
       return {
         asOf,
         all: shape(all),
