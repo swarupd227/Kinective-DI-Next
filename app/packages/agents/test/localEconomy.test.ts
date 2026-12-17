@@ -35,6 +35,8 @@ describe('local economy requests', () => {
   it('says so when no county is behind the state', async () => {
     const answer = await run(county('Yakima', 110000, '8.0', 3.6));
     expect(answer.text).toMatch(/^All 2 of our counties are at or above the state on income and at or below it on poverty\./);
+    // King fell in this data, so the price sentence names it rather than claiming a rise.
+    expect(answer.text).toContain('Home prices fell in 1 of our 2 counties');
   });
 
   it('gives a county its five years in a line, matching the total', async () => {

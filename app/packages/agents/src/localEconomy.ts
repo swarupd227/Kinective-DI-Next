@@ -90,7 +90,10 @@ export function localEconomyModule(deps: { pool: Pool }): ModuleSpec {
         ? `Home prices fell in ${fell.length} of our ${priced.length} counties in ${year}, most in **${low.c.county} County** (${moved(low.v)}).`
         : priced.length === 1
           ? `Home prices in ${low.c.county} County ${rose(low.v)} in ${year}.`
-          : `Home prices did not fall in ${priced.length === found.length ? all : `the ${priced.length} with figures`} in ${year}: ${moved(low.v)} to ${moved(high.v)}.`;
+          // "Did not fall in all 3" would read as "fell in some", so say "rose" or "any".
+          : low.v >= 0.05
+            ? `Home prices rose in ${priced.length === found.length ? all : `the ${priced.length} with figures`} in ${year}: ${moved(low.v)} to ${moved(high.v)}.`
+            : `Home prices did not fall in any of ${priced.length === found.length ? `our ${found.length} counties` : `the ${priced.length} with figures`} in ${year}: ${moved(low.v)} to ${moved(high.v)}.`;
 
     const one = states.size === 1 ? [...states.values()][0] : null;
     const rows = found.map((c) => {
