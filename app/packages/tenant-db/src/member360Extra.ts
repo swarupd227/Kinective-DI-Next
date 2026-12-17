@@ -33,7 +33,14 @@ const COMMENTS = [
   'Joint owner added; signature card updated.',
 ];
 const SURVEY_KINDS = ['Relationship survey', 'Branch visit', 'Loan closing', 'Digital banking'];
-const SURVEY_COMMENTS = ['Staff were friendly and quick.', 'Waited too long at the branch.', 'The app makes this easy.', 'Rates could be better.', 'Loan closing was smooth.', 'Had to call twice to fix a fee.', null, null, null];
+// What a member writes follows the score they gave: praise from promoters, complaints from detractors.
+const PRAISE = ['Staff were friendly and quick.', 'The app makes this easy.', 'Loan closing was smooth.', null, null, null];
+const MIXED = ['Rates could be better.', null, null, null];
+const COMPLAINTS = ['Waited too long at the branch.', 'Rates could be better.', 'Had to call twice to fix a fee.', 'Not happy with how a fee was handled.'];
+const commentFor = (score: number, r: number) => {
+  const pool = score >= 9 ? PRAISE : score >= 7 ? MIXED : COMPLAINTS;
+  return pool[Math.floor(r * pool.length)] ?? null;
+};
 const EARN = ['Debit card purchases', 'Direct deposit bonus', 'Bill pay bonus', 'Referral bonus', 'Credit card purchases'];
 
 const ymd = (d: number) => new Date(d).toISOString().slice(0, 10);
@@ -82,8 +89,8 @@ export function generateMember360Extra(parties: unknown[][], digital: unknown[][
         const r = unit(id * 3 + i, 1812);
         // Most people are satisfied; a tail aren't.
         const score = r < 0.12 ? Math.floor(r * 50) : r < 0.3 ? 7 + Math.floor(unit(id + i, 1813) * 2) : 9 + Math.floor(unit(id + i, 1814) * 2);
-        const comment = SURVEY_COMMENTS[Math.floor(unit(id + i, 1815) * SURVEY_COMMENTS.length)] ?? null;
-        surveys.push([id, ymd(asOf - Math.floor(unit(id + i, 1816) * 360) * DAY), SURVEY_KINDS[Math.floor(unit(id + i, 1817) * SURVEY_KINDS.length)], Math.min(10, score), score <= 6 && comment === null ? 'Not happy with how a fee was handled.' : comment]);
+        const comment = commentFor(score, unit(id + i, 1815));
+        surveys.push([id, ymd(asOf - Math.floor(unit(id + i, 1816) * 360) * DAY), SURVEY_KINDS[Math.floor(unit(id + i, 1817) * SURVEY_KINDS.length)], Math.min(10, score), comment]);
       }
     }
     const account = firstDeposit.get(id) ?? null;

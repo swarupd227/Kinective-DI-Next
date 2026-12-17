@@ -344,7 +344,7 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             { measure: 'New members under 35', now: age.joined.total ? p1(young) : '—', then: youngBefore === null ? `${n0(age.joined.total)} joined` : `${p1(youngBefore)} the year before`, reads: age.now ? `${p1(age.now.youngPct)} of all members are under 35` : '—', ask: 'What is our member age mix?' },
             { measure: 'Products per member', now: p.now.productsPerMember.toFixed(2), then: p.yearAgo ? `${p.yearAgo.productsPerMember.toFixed(2)} a year earlier` : '—', reads: `${p1(p.now.checking)} have checking, ${p1(p.now.loan)} a loan`, ask: 'Show penetration by age band' },
             { measure: 'Main bank (direct deposit and a debit card)', now: pfi ? p1(pfi.all.pfi) : '—', then: pfi ? `${p1(pfi.newMembers.pfi)} of new members` : 'Not loaded', reads: pfi ? `${p1(pfi.all.directDeposit)} have direct deposit` : '—', ask: 'What share of members use us as their main bank?' },
-            { measure: 'Attrition', now: p1(g.attritionPct), then: `${n0(g.left)} left in 12 months`, reads: fintech && dest.named ? `${p1(fintech.pct)} of those we can place went to a fintech` : g.attritionPct > hi ? 'Above the usual range' : g.attritionPct < lo ? 'Below the usual range' : `Within the usual ${lo}–${hi}%`, ask: 'Where do members go when they leave?' },
+            { measure: 'Attrition', now: p1(g.attritionPct), then: `${n0(g.left)} left in 12 months`, reads: fintech && dest.named ? `${p1(fintech.pct)} of those we can place went to a fintech (simulated)` : g.attritionPct > hi ? 'Above the usual range' : g.attritionPct < lo ? 'Below the usual range' : `Within the usual ${lo}–${hi}%`, ask: 'Where do members go when they leave?' },
             { measure: 'Net Promoter Score', now: nps ? nps.nps.toFixed(0) : '—', then: nps ? `${n0(nps.responses)} survey responses` : 'No surveys', reads: nps ? (targetStatus('nps', nps.nps) === 'below' ? `Below the target of ${BRANCH_TARGETS.nps.target}` : `Meets the target of ${BRANCH_TARGETS.nps.target}`) : '—', ask: 'What is our NPS?' },
           ];
           const block = moduleTable(spec, 'Are we growing, and are members choosing us?', ctx.runId, 'mem.overview', [col('measure', 'Measure'), col('now', 'Now'), col('then', 'Compared with'), col('reads', 'How it reads')], rows.map(({ measure, now, then, reads }) => ({ measure, now, then, reads })));
@@ -367,7 +367,8 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
           const before = a.joinedBefore.total ? a.joinedBefore.youngPct : null;
           const trend = (now: number, then: number | null | undefined, when: string) => (then === null || then === undefined ? '' : ` ${Math.abs(now - then) < 0.05 ? `Level with ${when}` : `${now > then ? 'Up' : 'Down'} from ${p1(then)} ${when}`}.`);
           const younger = j.youngPct - a.now.youngPct;
-          const verdict = !j.total ? '' : Math.abs(younger) < 2 ? ' New members look much like the members we have, so the age mix is holding steady.' : younger < 0 ? ' New members are less likely to be under 35 than the membership today, so it keeps ageing.' : ' New members are more likely to be under 35 than the membership today, so it is getting younger.';
+          const slipping = before !== null && j.youngPct <= before - 3 ? ` Fewer of the new members are under 35 than a year ago (${p1(j.youngPct)} against ${p1(before)}), so watch it.` : '';
+          const verdict = !j.total ? '' : Math.abs(younger) < 2 ? ` New members look much like the members we have, so the age mix is close to steady.${slipping}` : younger < 0 ? ` New members are less likely to be under 35 than the membership today, so it keeps ageing.${slipping}` : ` New members are more likely to be under 35 than the membership today, so it is getting younger.${slipping}`;
           const rows = a.now.bands.map((b) => {
             const was = a.yearAgo?.bands.find((x) => x.band === b.band);
             const joined = j.bands.find((x) => x.band === b.band);
@@ -416,7 +417,7 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
           const sign = (v: number) => (v > 0 ? `+${v.toFixed(0)}` : v.toFixed(0));
           const first = x.quarters[0];
           const last = x.quarters.at(-1);
-          const moved = first && last && first !== last ? ` It was ${sign(last.nps)} ${last.label.toLowerCase()}, so it has ${Math.abs(first.nps - last.nps) < 2 ? 'held' : first.nps > last.nps ? 'risen' : 'fallen'} over the year.` : '';
+          const moved = first && last && first !== last ? ` Over the year it has ${Math.abs(first.nps - last.nps) < 2 ? 'held steady' : first.nps > last.nps ? 'risen' : 'fallen'} (${last.label.toLowerCase()}: ${sign(last.nps)}; last 3 months: ${sign(first.nps)}).` : '';
           const weak = x.branches.length > 1 ? [...x.branches].sort((a, b) => a.nps - b.nps)[0]! : null;
           const lowKind = [...x.kinds].sort((a, b) => a.nps - b.nps)[0];
           const blocks = [

@@ -342,16 +342,20 @@ export class MembershipService {
    * so for the demo the destination is picked from the reason recorded, the same way every time for the same
    * member. Reasons with nowhere to go (a death, a closure for inactivity) have none.
    */
-  static destinationOf(partyId: number, reason: string): string | null {
+  static destinationOf(partyId: number, reason: string, age?: number): string | null {
     const options = DESTINATION_MIX[reason];
     if (!options) return reason === 'Deceased' || /^inactive/i.test(reason) ? null : 'Not known';
-    const roll = ((Math.imul(partyId, 2654435761) >>> 0) % 10_000) / 10_000;
+    // Younger members lean to fintechs and away from other credit unions, as the industry's own surveys find.
+    const lean = age !== undefined && age < 35 ? (w: string) => (w === 'A fintech or neobank' ? 1.7 : w === 'Another credit union' ? 0.7 : 1) : () => 1;
+    const weights = options.map(([where, weight]) => [where, weight * lean(where)] as const);
+    const total = weights.reduce((s, [, w]) => s + w, 0);
+    const roll = (((Math.imul(partyId, 2654435761) >>> 0) % 10_000) / 10_000) * total;
     let cum = 0;
-    for (const [where, weight] of options) {
-      cum += weight / 100;
+    for (const [where, weight] of weights) {
+      cum += weight;
       if (roll < cum) return where;
     }
-    return options.at(-1)![0];
+    return weights.at(-1)![0];
   }
 
   /** Where members who left in the last twelve months went (see destinationOf), under 35 and 35 and over. */
@@ -363,7 +367,7 @@ export class MembershipService {
     const tally = new Map<string, { young: number; older: number }>();
     let named = 0;
     for (const r of data) {
-      const where = MembershipService.destinationOf(r.party_id, r.reason);
+      const where = MembershipService.destinationOf(r.party_id, r.reason, Number(r.age));
       if (!where || where === 'Not known') continue;
       named += 1;
       const t = tally.get(where) ?? { young: 0, older: 0 };
