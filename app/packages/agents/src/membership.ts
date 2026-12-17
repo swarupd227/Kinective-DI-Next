@@ -2,7 +2,7 @@
 // leave, growth by branch, relationship depth by branch and age band, and how new members are doing.
 // Read-only and under the viewer's purview.
 import { z } from 'zod';
-import { CoreError, MEMBER_AGE_BANDS, MEMBERSHIP_BENCHMARKS, type EngagementService, type MembershipService } from '@dinext/di-core';
+import { BRANCH_TARGETS, CoreError, MEMBER_AGE_BANDS, MEMBERSHIP_BENCHMARKS, targetStatus, type EngagementService, type MembershipService } from '@dinext/di-core';
 import { aboutPeople, askLink, moduleTable, withRowActions, type ModuleContext, type ModuleSpec } from './moduleAgent.ts';
 
 const NO_ACCESS = 'Membership growth isn’t part of your DI access. It is for executives, the finance and marketing teams and branch managers.';
@@ -42,6 +42,18 @@ export function bandHolding(said: string) {
   const age = Number(said);
   return MEMBER_AGE_BANDS.find((b) => age >= parseInt(b, 10) && (b.endsWith('+') || age <= Number(b.split('–')[1]))) ?? null;
 }
+/**
+ * The CEO's questions about whether members are choosing us (the questions that follow the numbers): one
+ * view of all of them, the age mix and new members under 35, who uses us as their main bank, NPS, and where
+ * members go when they leave. Read by code, so each lands here whatever else its words mention.
+ */
+export const GROWTH_VIEW_ASK = /^(?!.*\b(?:loans?|deposits?|assets?|revenue|income|profit|earnings)\b).*(?:(?<!how fast )\bare we (?:really )?growing\b|\b(?:are|do) (?:members|customers) (?:choosing|choose|picking) us\b|\bgrowing and\b[^.?!]*\bchoosing us\b|\b(?:membership|member) (?:health|scorecard|report card|overview)\b|\bhow (?:healthy|strong) is (?:our )?(?:membership|member base)\b|\bdoes the credit union have a future\b)/i;
+export const AGE_MIX_ASK = /\b(?:member|membership|customer) age (?:mix|profile|makeup|breakdown|distribution)\b|\bage (?:mix|profile|makeup) of (?:our )?(?:members|membership|customers)\b|\b(?:new|young|younger|joining) (?:members|customers)\b[^.?!]*\bunder 35\b|\bunder 35\b[^.?!]*\b(?:members|customers|joining|joiners|share)\b|\b(?:ageing|aging) (?:membership|member base|customer base)\b|\bare we (?:attracting|getting|signing|bringing in) (?:younger|young)\b|\bhow old are our (?:members|customers)\b/i;
+export const PRIMARY_ASK = /\bprimary financial institution\b|\bpfi\b|\b(?:primary|main) (?:bank|financial institution|relationship)\b|\bas their (?:primary|main) (?:bank|institution)\b|\bwho (?:uses|use) us as\b/i;
+export const NPS_ASK = /^(?!.*\b(?:targets?|goals?)\b).*(?:\bnps\b|\bnet promoter(?: score)?\b|\bmember satisfaction\b|\bcustomer satisfaction\b|\bsatisfaction (?:scores?|surveys?)\b|\bare (?:members|customers) (?:happy|satisfied)\b|\bdetractors?\b)/i;
+export const DESTINATION_ASK = /\bwhere (?:do|did|are|have|will) (?:(?:our|the) )?(?:departing |leaving |former |lost )?(?:members|customers)\b[^.?!]*\b(?:go|went|going|gone|move|moved|moving|leave|left|leaving)\b|\bwhere (?:are|is) (?:the money|our members|our customers) going\b|\b(?:members|customers) (?:who )?(?:left|leave|leaving|moved) (?:for|to)\b[^.?!]*\b(?:fintechs?|banks?|credit unions?)\b|\b(?:losing|lost|leaving) (?:members |customers )?to (?:fintechs?|big banks?|banks?|other credit unions?|competitors?)\b|\bwhich (?:banks?|institutions?|competitors?) (?:are )?(?:taking|winning|getting)\b|\bwhere (?:they|members|customers) go\b/i;
+const NEW_ASKS = [GROWTH_VIEW_ASK, AGE_MIX_ASK, PRIMARY_ASK, NPS_ASK, DESTINATION_ASK];
+
 const branchAsk = (b: string) => askLink(`Show membership at ${b}`);
 const reasonAsk = (r: string) => askLink(`Show members who left: ${r.toLowerCase()}`);
 const monthAsk = (m: string) => askLink(`Show membership changes in ${m}`);
@@ -56,8 +68,8 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
     id: 'membership',
     prefix: 'mem',
     agent: 'Membership',
-    request: new RegExp(`${MEM_DRILL.source}|${APPLICATION_REQUEST.source}|${/\b(member|customer|membership) (attrition|churn|growth|exits?)\b|\battrition rate\b|\bchurn rate\b|\b(members|customers) (who )?(left|leave|leaving|closed)\b(?!.*\b(follow-?ups?|draft|at risk)\b)|\bwhy (did|do|are) (members|customers) (leave|leaving)|\bclosed memberships?\b|\bnet (member |customer )?growth\b|\bhow fast are we (really )?growing\b|\bbranch(es)? (are |is )?(growing|shrinking)( fastest| most)?\s*\??\s*$|\bpenetration\b|\bproducts? per (member|customer)\b|\bcross-?sell ratio\b|\brelationship depth\b|\b(members|customers) (with|have|has) (checking|a loan|loans|direct deposit)\b|\bshare of (members|customers) with\b|\bdigital (adoption|penetration)\b|\bnew (members|customers) (stay|stick|staying|leave|leaving|doing)\b/.source}`, 'i'),
-    exact: MEM_DRILL,
+    request: new RegExp(`${MEM_DRILL.source}|${APPLICATION_REQUEST.source}|${NEW_ASKS.map((r) => r.source).join('|')}|${/\b(member|customer|membership) (attrition|churn|growth|exits?)\b|\battrition rate\b|\bchurn rate\b|\b(members|customers) (who )?(left|leave|leaving|closed)\b(?!.*\b(follow-?ups?|draft|at risk)\b)|\bwhy (did|do|are) (members|customers) (leave|leaving)|\bclosed memberships?\b|\bnet (member |customer )?growth\b|\bhow fast are we (really )?growing\b|\bbranch(es)? (are |is )?(growing|shrinking)( fastest| most)?\s*\??\s*$|\bpenetration\b|\bproducts? per (member|customer)\b|\bcross-?sell ratio\b|\brelationship depth\b|\b(members|customers) (with|have|has) (checking|a loan|loans|direct deposit)\b|\bshare of (members|customers) with\b|\bdigital (adoption|penetration)\b|\bnew (members|customers) (stay|stick|staying|leave|leaving|doing)\b/.source}`, 'i'),
+    exact: new RegExp([MEM_DRILL, ...NEW_ASKS].map((r) => `(?:${r.source})`).join('|'), 'i'),
     noAccess: NO_ACCESS,
     sources: [
       { kind: 'table', label: 'Member history (month-end)', ref: 'table:hist_party_month' },
@@ -70,6 +82,11 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
 - "Which branches are growing?", "attrition by branch": mem_branches.
 - "What share of members have checking?", "products per member", "penetration by age": mem_penetration with focus.
 - "Are new members staying?": mem_new_members.
+- "Are we growing and are members choosing us?", "how healthy is our membership": mem_overview (growth, age of new members, products per member, primary bank, attrition and where members go, NPS in one table).
+- "What is our member age mix?", "are we getting younger members?", "how many new members are under 35?": mem_age_mix.
+- "What is our PFI rate?", "how many members use us as their main bank?": mem_primary.
+- "What is our NPS?", "are members satisfied?", "what do detractors say?": mem_nps.
+- "Where do members go when they leave?", "are we losing members to fintechs?": mem_destinations.
 - "How many membership applications did we get?", "where do applications drop out?", "abandoned online applications", "are any applicants already members?": mem_applications.
 - You only read. For named members at risk of leaving, offer the Relationship Manager's at-risk list.`,
     plan: (text) => {
@@ -77,6 +94,11 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
       const asked = MEM_DRILL.exec(text.trim());
       if (asked) return { tool: 'mem_drill', args: { branch: asked[1], reason: asked[2], month: asked[3], age: asked[4] ?? asked[5], no_loan_at: asked[6] } };
       if (APPLICATION_REQUEST.test(text)) return { tool: 'mem_applications', args: {} };
+      if (NPS_ASK.test(text)) return { tool: 'mem_nps', args: {} };
+      if (PRIMARY_ASK.test(text)) return { tool: 'mem_primary', args: {} };
+      if (DESTINATION_ASK.test(text)) return { tool: 'mem_destinations', args: {} };
+      if (AGE_MIX_ASK.test(text)) return { tool: 'mem_age_mix', args: {} };
+      if (GROWTH_VIEW_ASK.test(text)) return { tool: 'mem_overview', args: {} };
       if (/\bnew (members|customers)\b.*\b(stay|stick|leav|doing)|first year/.test(t)) return { tool: 'mem_new_members', args: {} };
       if (/why|reason|closed memberships?/.test(t)) return { tool: 'mem_exits', args: {} };
       if (/penetration|products? per|cross-?sell|depth|(with|have|has) (checking|a loan|loans|direct deposit)|share of (members|customers)|digital/.test(t)) return { tool: 'mem_penetration', args: { focus: /\bage|young|older|generation|senior/.test(t) ? 'age' : /branch/.test(t) ? 'branch' : 'overall' } };
@@ -297,6 +319,138 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
               { item: 'Already left', value: `${n0(nm.left)} of ${n0(nm.joined)}`, all: '—' },
             ])],
             suggestions: ['Show my overdue onboarding touch points'],
+          };
+        },
+      },
+      {
+        name: 'mem_overview',
+        description: 'Whether the membership is growing and members are choosing us, in one table: net growth and attrition, how many new members are under 35, products per member, how many use us as their main bank, where leavers go, and NPS.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const [g, age, p, pfi, dest, nps] = await Promise.all([svc.growth(scope(ctx)), svc.ageMix(scope(ctx)), svc.penetration(scope(ctx)), svc.primary(scope(ctx)), svc.destinations(scope(ctx)), svc.nps(scope(ctx), 1)]);
+          const [lo, hi] = MEMBERSHIP_BENCHMARKS.attritionPct;
+          const [glo, ghi] = MEMBERSHIP_BENCHMARKS.netGrowthPct;
+          const watch: string[] = [];
+          if (g.netGrowthPct < glo) watch.push(`growth is ${g.netGrowthPct < 0 ? 'negative' : 'thin'} (${p1(g.netGrowthPct)})`);
+          if (g.attritionPct > hi) watch.push(`attrition is above the usual range (${p1(g.attritionPct)})`);
+          const young = age.joined.youngPct;
+          const youngBefore = age.joinedBefore.total ? age.joinedBefore.youngPct : null;
+          if (youngBefore !== null && young <= youngBefore - 3) watch.push(`fewer new members are under 35 (${p1(young)}, from ${p1(youngBefore)})`);
+          if (nps && targetStatus('nps', nps.nps) === 'below') watch.push(`NPS is below its target (${nps.nps.toFixed(0)}, target ${BRANCH_TARGETS.nps.target})`);
+          const fintech = dest.places.find((d) => d.where === 'A fintech or neobank');
+          const rows = [
+            { measure: 'Net member growth', now: `${g.net >= 0 ? '+' : '−'}${n0(Math.abs(g.net))} (${g.netGrowthPct >= 0 ? '+' : '−'}${p1(Math.abs(g.netGrowthPct))})`, then: `${n0(g.members)} members`, reads: g.netGrowthPct < glo ? 'Below the usual range' : g.netGrowthPct > ghi ? 'Above the usual range' : `Within the usual ${glo}–${ghi}%`, ask: 'How fast are we growing?' },
+            { measure: 'New members under 35', now: age.joined.total ? p1(young) : '—', then: youngBefore === null ? `${n0(age.joined.total)} joined` : `${p1(youngBefore)} the year before`, reads: age.now ? `${p1(age.now.youngPct)} of all members are under 35` : '—', ask: 'What is our member age mix?' },
+            { measure: 'Products per member', now: p.now.productsPerMember.toFixed(2), then: p.yearAgo ? `${p.yearAgo.productsPerMember.toFixed(2)} a year earlier` : '—', reads: `${p1(p.now.checking)} have checking, ${p1(p.now.loan)} a loan`, ask: 'Show penetration by age band' },
+            { measure: 'Main bank (direct deposit and a debit card)', now: pfi ? p1(pfi.all.pfi) : '—', then: pfi ? `${p1(pfi.newMembers.pfi)} of new members` : 'Not loaded', reads: pfi ? `${p1(pfi.all.directDeposit)} have direct deposit` : '—', ask: 'What share of members use us as their main bank?' },
+            { measure: 'Attrition', now: p1(g.attritionPct), then: `${n0(g.left)} left in 12 months`, reads: fintech && dest.named ? `${p1(fintech.pct)} of those we can place went to a fintech` : g.attritionPct > hi ? 'Above the usual range' : g.attritionPct < lo ? 'Below the usual range' : `Within the usual ${lo}–${hi}%`, ask: 'Where do members go when they leave?' },
+            { measure: 'Net Promoter Score', now: nps ? nps.nps.toFixed(0) : '—', then: nps ? `${n0(nps.responses)} survey responses` : 'No surveys', reads: nps ? (targetStatus('nps', nps.nps) === 'below' ? `Below the target of ${BRANCH_TARGETS.nps.target}` : `Meets the target of ${BRANCH_TARGETS.nps.target}`) : '—', ask: 'What is our NPS?' },
+          ];
+          const block = moduleTable(spec, 'Are we growing, and are members choosing us?', ctx.runId, 'mem.overview', [col('measure', 'Measure'), col('now', 'Now'), col('then', 'Compared with'), col('reads', 'How it reads')], rows.map(({ measure, now, then, reads }) => ({ measure, now, then, reads })));
+          return {
+            text: `**${n0(g.members)} members**, ${g.net >= 0 ? 'up' : 'down'} **${p1(Math.abs(g.netGrowthPct))}** over the year (${signed(g.net)}), with **${p1(g.attritionPct)}** leaving. ${age.joined.total ? `**${p1(young)}** of the members who joined were under 35. ` : ''}${pfi ? `**${p1(pfi.all.pfi)}** use us as their main bank, ` : ''}${pfi ? 'and ' : ''}members hold **${p.now.productsPerMember.toFixed(2)}** products each${nps ? `; NPS is **${nps.nps.toFixed(0)}**` : ''}. ${watch.length ? `Worth a look: ${watch.join('; ')}.` : 'Nothing here is outside its usual range.'} Open a row for the detail.`,
+            blocks: [withRowActions(block, rows.map((r) => ({ link: askLink(r.ask) })))],
+            suggestions: ['What is our member age mix?', 'Where do members go when they leave?', 'What is our NPS?'],
+          };
+        },
+      },
+      {
+        name: 'mem_age_mix',
+        description: 'The age mix of the membership: the share under 35 now, a year ago and three years ago, and how many of the members who joined in the last twelve months were under 35, against the year before.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const a = await svc.ageMix(scope(ctx));
+          if (!a.now) return { text: 'DI has no member history to show the age mix from.' };
+          const j = a.joined;
+          const before = a.joinedBefore.total ? a.joinedBefore.youngPct : null;
+          const trend = (now: number, then: number | null | undefined, when: string) => (then === null || then === undefined ? '' : ` ${Math.abs(now - then) < 0.05 ? `Level with ${when}` : `${now > then ? 'Up' : 'Down'} from ${p1(then)} ${when}`}.`);
+          const younger = j.youngPct - a.now.youngPct;
+          const verdict = !j.total ? '' : Math.abs(younger) < 2 ? ' New members look much like the members we have, so the age mix is holding steady.' : younger < 0 ? ' New members are less likely to be under 35 than the membership today, so it keeps ageing.' : ' New members are more likely to be under 35 than the membership today, so it is getting younger.';
+          const rows = a.now.bands.map((b) => {
+            const was = a.yearAgo?.bands.find((x) => x.band === b.band);
+            const joined = j.bands.find((x) => x.band === b.band);
+            return { band: b.band, members: b.members, share: p1(b.pct), was: was ? p1(was.pct) : '—', joined: j.total ? p1(joined?.pct ?? 0) : '—' };
+          });
+          return {
+            text: `**${p1(a.now.youngPct)}** of members are under 35.${trend(a.now.youngPct, a.yearAgo?.youngPct, 'a year ago')}${a.threeYearsAgo ? ` Three years ago it was ${p1(a.threeYearsAgo.youngPct)}.` : ''} Of the **${n0(j.total)}** who joined in the last twelve months (counting those who have left), **${p1(j.youngPct)}** were under 35${before === null ? '' : `, against ${p1(before)} the year before`}.${verdict} Open an age band to see it by branch.`,
+            blocks: [withRowActions(moduleTable(spec, 'Members by age band', ctx.runId, 'mem.agemix', [col('band', 'Age'), col('members', 'Members', 'count'), col('share', 'Share'), col('was', 'A year ago'), col('joined', 'Joined, last 12 months')], rows), a.now.bands.map((b) => ({ link: ageAsk(b.band) })))],
+            suggestions: ['Show penetration by age band', 'What is our NPS?'],
+          };
+        },
+      },
+      {
+        name: 'mem_primary',
+        description: 'How many members use us as their main bank: pay arrives by direct deposit and they hold an activated debit card. Overall, for new members, by branch and by age band.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const x = await svc.primary(scope(ctx));
+          if (!x) return { text: 'Direct deposit and debit card records aren’t loaded for this institution yet.' };
+          const low = [...x.branches].sort((a, b) => a.pfi - b.pfi)[0]!;
+          const lowAge = [...x.ages].sort((a, b) => a.pfi - b.pfi)[0]!;
+          const row = (name: string, field: string, r: { members: number; directDeposit: number; card: number; pfi: number }) => ({ [field]: name, members: r.members, dd: p1(r.directDeposit), card: p1(r.card), pfi: p1(r.pfi) });
+          const cols = [col('members', 'Members', 'count'), col('dd', 'Direct deposit'), col('card', 'Debit card'), col('pfi', 'Main bank')];
+          const gap = x.all.pfi - x.newMembers.pfi;
+          return {
+            text: `**${p1(x.all.pfi)}** of members use us as their main bank: their pay arrives by direct deposit and they hold an activated debit card. **${p1(x.all.directDeposit)}** have direct deposit and **${p1(x.all.card)}** an activated card; a card counts once it is activated. ${x.newMembers.members ? `Among members who joined in the last year it is **${p1(x.newMembers.pfi)}**${Math.abs(gap) >= 3 ? `, ${gap > 0 ? 'below' : 'above'} the rest` : ''}${gap >= 3 ? ', so onboarding is where to look' : ''}. ` : ''}${x.branches.length > 1 ? `**${low.branch}** is lowest by branch (${p1(low.pfi)}), and members aged **${lowAge.band}** by age (${p1(lowAge.pfi)}). ` : `Members aged **${lowAge.band}** are lowest (${p1(lowAge.pfi)}). `}Today’s records.`,
+            blocks: [
+              ...(x.branches.length > 1 ? [withRowActions(moduleTable(spec, 'Main bank, by branch', ctx.runId, 'mem.primary.branch', [col('branch', 'Branch'), ...cols], x.branches.map((b) => row(b.branch, 'branch', b))), x.branches.map((b) => ({ link: branchAsk(b.branch) })))] : []),
+              withRowActions(moduleTable(spec, 'Main bank, by age band', ctx.runId, 'mem.primary.age', [col('band', 'Age'), ...cols], x.ages.map((a) => row(a.band, 'band', a))), x.ages.map((a) => ({ link: ageAsk(a.band) }))),
+            ],
+            sources: [{ kind: 'table', label: 'Direct deposit and debit cards', ref: 'table:cdm_digital_usage' }],
+            suggestions: ['Show my overdue onboarding touch points', 'Are new members staying?'],
+          };
+        },
+      },
+      {
+        name: 'mem_nps',
+        description: 'Net Promoter Score from the member surveys of the last twelve months: overall against the target, by quarter, branch and kind of survey, and the latest comments from detractors.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const x = await svc.nps(scope(ctx));
+          if (!x) return { text: 'DI has no member surveys to work out a Net Promoter Score from.' };
+          const status = targetStatus('nps', x.nps);
+          const sign = (v: number) => (v > 0 ? `+${v.toFixed(0)}` : v.toFixed(0));
+          const first = x.quarters[0];
+          const last = x.quarters.at(-1);
+          const moved = first && last && first !== last ? ` It was ${sign(last.nps)} ${last.label.toLowerCase()}, so it has ${Math.abs(first.nps - last.nps) < 2 ? 'held' : first.nps > last.nps ? 'risen' : 'fallen'} over the year.` : '';
+          const weak = x.branches.length > 1 ? [...x.branches].sort((a, b) => a.nps - b.nps)[0]! : null;
+          const lowKind = [...x.kinds].sort((a, b) => a.nps - b.nps)[0];
+          const blocks = [
+            moduleTable(spec, 'NPS by quarter', ctx.runId, 'mem.nps.quarter', [col('when', 'Period'), col('nps', 'NPS'), col('pro', 'Promoters'), col('det', 'Detractors'), col('k', 'Responses', 'count')], x.quarters.map((q) => ({ when: q.label, nps: sign(q.nps), pro: p1(q.promotersPct), det: p1(q.detractorsPct), k: q.responses }))),
+            ...(x.branches.length > 1 ? [withRowActions(moduleTable(spec, 'NPS by branch', ctx.runId, 'mem.nps.branch', [col('branch', 'Branch'), col('nps', 'NPS'), col('det', 'Detractors'), col('k', 'Responses', 'count')], x.branches.map((b) => ({ branch: b.branch, nps: sign(b.nps), det: p1(b.detractorsPct), k: b.responses }))), x.branches.map((b) => ({ link: branchAsk(b.branch) })))] : []),
+            moduleTable(spec, 'NPS by kind of survey', ctx.runId, 'mem.nps.kind', [col('kind', 'Survey'), col('nps', 'NPS'), col('det', 'Detractors'), col('k', 'Responses', 'count')], x.kinds.map((k) => ({ kind: k.kind, nps: sign(k.nps), det: p1(k.detractorsPct), k: k.responses }))),
+            ...(x.detractors.length ? [aboutPeople(moduleTable(spec, 'Latest comments from detractors', ctx.runId, 'mem.nps.detractors', [col('name', 'Member'), col('branch', 'Branch'), col('kind', 'Survey'), col('score', 'Score', 'count'), col('comment', 'Comment')], x.detractors.map((d) => ({ name: d.name, branch: d.branch, kind: d.kind, score: d.score, comment: d.comment }))), x.detractors.map((d) => d.partyId))] : []),
+          ];
+          return {
+            text: `Our NPS is **${sign(x.nps)}** over the last twelve months, from ${n0(x.responses)} survey responses (${p1(x.promotersPct)} promoters, ${p1(x.detractorsPct)} detractors). The target is ${BRANCH_TARGETS.nps.target}: ${status === 'below' ? 'we are **below** it' : 'we **meet** it'}.${moved}${weak ? ` **${weak.branch}** is lowest by branch (${sign(weak.nps)}).` : ''}${lowKind && x.kinds.length > 1 ? ` By kind of survey, **${lowKind.kind.toLowerCase()}** scores lowest (${sign(lowKind.nps)}).` : ''} Scores usually move before members leave, so detractors are the ones to call first.`,
+            blocks,
+            sources: [{ kind: 'table', label: 'Member surveys', ref: 'table:cdm_survey' }],
+            suggestions: ['Show members at risk of leaving', 'Where do members go when they leave?'],
+          };
+        },
+      },
+      {
+        name: 'mem_destinations',
+        description: 'Where members who left in the last twelve months went: a national bank, a fintech, a local bank or another credit union, and how that differs for those under 35.',
+        input: z.object({}).strict(),
+        run: async (_: unknown, ctx) => {
+          guard(ctx);
+          const d = await svc.destinations(scope(ctx));
+          if (!d.left) return { text: 'No members in your view left in the last twelve months.' };
+          if (!d.named) return { text: `${n0(d.left)} members left, and none of the reasons recorded say where they went.` };
+          const top = d.places[0]!;
+          const fin = d.places.find((p) => p.where === 'A fintech or neobank')!;
+          const young = d.youngTotal >= 20 && d.olderTotal >= 20 && Math.abs(fin.youngPct - fin.olderPct) >= 3 ? ` Among members under 35 it is ${p1(fin.youngPct)} to a fintech, against ${p1(fin.olderPct)} for older members.` : '';
+          const rows = d.places.map((p) => ({ where: p.where, count: p.count, share: p1(p.pct), young: p1(p.youngPct), older: p1(p.olderPct) }));
+          return {
+            text: `Of the **${n0(d.left)}** members who left in the last twelve months, **${n0(d.named)}** went somewhere we can name. Most, **${p1(top.pct)}**, went to **${top.where.toLowerCase()}**; **${p1(fin.pct)}** went to a fintech and **${p1(d.places.find((p) => p.where === 'Another credit union')!.pct)}** to another credit union.${young} The core records why a membership closed, not where the money went, so in this demo the destination is simulated from the reason recorded: treat it as an illustration, and ask the core for transfer-out records to make it real.`,
+            blocks: [moduleTable(spec, 'Where members went, last 12 months (simulated)', ctx.runId, 'mem.destinations', [col('where', 'Went to'), col('count', 'Members', 'count'), col('share', 'Share'), col('young', 'Under 35'), col('older', '35 and over')], rows)],
+            sources: [{ kind: 'table', label: 'Closed memberships; destinations simulated for the demo', ref: 'table:cdm_membership_exit' }],
+            suggestions: ['Why are members leaving?', 'Are new members staying?'],
           };
         },
       },

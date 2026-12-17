@@ -20,6 +20,51 @@ describe('membership questions', () => {
     expect(plan('Are new members staying?')).toEqual({ tool: 'mem_new_members', args: {} });
   });
 
+  it('answers the CEO’s questions about whether members choose us, each from its own tool', () => {
+    const asks: [string, string][] = [
+      ['Are we growing and are members choosing us?', 'mem_overview'],
+      ['How healthy is our membership?', 'mem_overview'],
+      ['What is our member age mix?', 'mem_age_mix'],
+      ['How many new members are under 35?', 'mem_age_mix'],
+      ['Are we getting younger members?', 'mem_age_mix'],
+      ['What is our primary financial institution rate?', 'mem_primary'],
+      ['What is our PFI rate?', 'mem_primary'],
+      ['How many members use us as their main bank?', 'mem_primary'],
+      ['What is our NPS?', 'mem_nps'],
+      ['Are members satisfied?', 'mem_nps'],
+      ['Where do members go when they leave?', 'mem_destinations'],
+      ['Are we losing members to fintechs?', 'mem_destinations'],
+    ];
+    for (const [said, tool] of asks) {
+      expect(spec.exact!.test(said), said).toBe(true);
+      expect(plan(said), said).toEqual({ tool, args: {} });
+    }
+  });
+
+  it('leaves the questions that already had an answer where they were', () => {
+    // Growth of something else, a pace, a drill-down, and the branch targets are not the membership view.
+    for (const said of ['Are we growing loans?', 'Are we growing deposits faster than peers?', 'How fast are we growing?', 'How fast are we really growing?', 'Show penetration by age band', 'Show members aged 25–34 by branch', 'Are the branches hitting their NPS targets?', 'What are the CEO’s targets for NPS?']) {
+      expect(JSON.stringify(plan(said)), said).not.toMatch(/"tool":"mem_(overview|age_mix|primary|nps|destinations)"/);
+    }
+    expect(spec.exact!.test('Are the branches hitting their NPS targets?')).toBe(false);
+    expect(plan('How fast are we growing?')).toEqual({ tool: 'mem_growth', args: {} });
+    expect(plan('Why are members leaving?')).toEqual({ tool: 'mem_exits', args: {} });
+  });
+
+  it('puts a member who left in the same place every time, by the reason they gave', () => {
+    const where = (id: number, reason: string) => MembershipService.destinationOf(id, reason);
+    expect(where(123, 'Moved to a bank or fintech')).toBe(where(123, 'Moved to a bank or fintech'));
+    const fintech = Array.from({ length: 2000 }, (_, i) => where(i + 1, 'Moved to a bank or fintech'));
+    expect(fintech.every((w) => ['A national bank', 'A fintech or neobank', 'A local or regional bank'].includes(w!))).toBe(true);
+    const share = fintech.filter((w) => w === 'A fintech or neobank').length / fintech.length;
+    expect(share).toBeGreaterThan(0.34);
+    expect(share).toBeLessThan(0.46);
+    // A death or an inactive closure has nowhere to go, and a reason not given isn’t guessed.
+    expect(where(5, 'Deceased')).toBeNull();
+    expect(where(5, 'Inactive, closed by the credit union')).toBeNull();
+    expect(where(5, 'Other or not given')).toBe('Not known');
+  });
+
   it('takes a row to the next level', () => {
     expect(plan('Show membership at Eastgate')).toMatchObject({ tool: 'mem_drill', args: { branch: 'Eastgate' } });
     expect(plan('Show members who left: moved away')).toMatchObject({ tool: 'mem_drill', args: { reason: 'moved away' } });
@@ -124,6 +169,39 @@ describe.skipIf(!up)('membership on the warehouse', () => {
     expect((await run({ age: '65' })).text).toContain('65 falls in the 65+ band');
     expect((await run({ age: 'seniors' })).text).toContain('Which one do you mean?');
     for (const out of [b, r, m, a, n]) for (const bl of out.blocks ?? []) expect(validateBlock(bl)).toMatchObject({ ok: true });
+  });
+
+  it('says who is joining, who uses us as their main bank, how members score us and where leavers go', async () => {
+    const svc = new MembershipService(pool);
+    const a = await svc.ageMix();
+    expect(a.now!.bands.reduce((s, b) => s + b.members, 0)).toBe(a.now!.total);
+    expect(a.joined.bands.reduce((s, b) => s + b.count, 0)).toBe(a.joined.total);
+    expect(a.joined.youngPct).toBeGreaterThanOrEqual(0);
+    expect(a.joined.youngPct).toBeLessThanOrEqual(100);
+    const p = await svc.primary();
+    expect(p).not.toBeNull();
+    expect(p!.all.pfi).toBeLessThanOrEqual(Math.min(p!.all.directDeposit, p!.all.card) + 0.001);
+    expect(p!.branches.reduce((s, b) => s + b.members, 0)).toBe(p!.all.members);
+    expect(p!.ages.reduce((s, b) => s + b.members, 0)).toBe(p!.all.members);
+    const n = await svc.nps();
+    expect(n).not.toBeNull();
+    expect(n!.nps).toBeGreaterThanOrEqual(-100);
+    expect(n!.nps).toBeLessThanOrEqual(100);
+    expect(n!.branches.reduce((s, b) => s + b.responses, 0)).toBe(n!.responses);
+    expect(n!.kinds.reduce((s, b) => s + b.responses, 0)).toBe(n!.responses);
+    expect(n!.quarters.reduce((s, b) => s + b.responses, 0)).toBe(n!.responses);
+    const d = await svc.destinations();
+    expect(d.places.reduce((s, x) => s + x.count, 0)).toBe(d.named);
+    expect(d.named).toBeLessThanOrEqual(d.left);
+    // Every answer is a block the page can draw.
+    const spec = membershipModule(svc);
+    const ctx = { modules: ['membership'], purviewBranches: null, runId: 'r' } as never;
+    for (const tool of ['mem_overview', 'mem_age_mix', 'mem_primary', 'mem_nps', 'mem_destinations']) {
+      const out = (await spec.tools.find((t) => t.name === tool)!.run({} as never, ctx)) as { text: string; blocks?: Block[] };
+      expect(out.text.length, tool).toBeGreaterThan(40);
+      expect(out.blocks?.length, tool).toBeGreaterThan(0);
+      for (const bl of out.blocks ?? []) expect(validateBlock(bl), tool).toMatchObject({ ok: true });
+    }
   });
 
   it('keeps former members out of the member table', async () => {
