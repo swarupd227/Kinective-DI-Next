@@ -347,7 +347,7 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
           const young = age.joined.youngPct;
           const youngBefore = age.joinedBefore.total ? age.joinedBefore.youngPct : null;
           if (youngBefore !== null && young <= youngBefore - 3) watch.push(`fewer new members are under 35 (${p1(young)}, from ${p1(youngBefore)})`);
-          if (nps && targetStatus('nps', nps.nps) === 'below') watch.push(`NPS is below its target (${nsign(nps.nps)}, target ${BRANCH_TARGETS.nps.target})`);
+          if (nps && targetStatus('nps', nps.nps) === 'below') watch.push(`NPS is below its target (${nsign(nps.nps)}, target ${String(BRANCH_TARGETS.nps.target).replace(/^(\d)/, '+$1')})`);
           const fintech = dest.places.find((d) => d.where === 'A fintech or neobank');
           const rows = [
             { measure: 'Net member growth', now: `${g.net >= 0 ? '+' : '−'}${n0(Math.abs(g.net))} (${g.netGrowthPct >= 0 ? '+' : '−'}${p1(Math.abs(g.netGrowthPct))})`, then: `${n0(g.members)} members`, reads: g.netGrowthPct < glo ? 'Below the usual range' : g.netGrowthPct > ghi ? 'Above the usual range' : `Within the usual ${glo}–${ghi}%`, ask: 'How fast are we growing?' },
@@ -433,6 +433,8 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
           const named = a.branch ? (await svc.branches(scope(ctx))).find((b) => b.branch.toLowerCase() === a.branch!.toLowerCase())?.branch : undefined;
           if (a.branch && !named) return { text: `${a.branch} isn’t one of your branches.` };
           const x = await svc.nps(named ? { purviewBranches: [named] } : scope(ctx));
+          const one = named ?? (ctx.purviewBranches?.length === 1 ? ctx.purviewBranches[0] : undefined);
+          const npsTarget = String(BRANCH_TARGETS.nps.target).replace(/^(\d)/, '+$1');
           if (!x) return { text: named ? `${named} has no member surveys to work out a Net Promoter Score from.` : 'DI has no member surveys to work out a Net Promoter Score from.' };
           const status = targetStatus('nps', x.nps);
           const sign = (v: number) => (v > 0 ? `+${v.toFixed(0)}` : v.toFixed(0));
@@ -448,10 +450,10 @@ export function membershipModule(svc: MembershipService, apps: EngagementService
             moduleTable(spec, 'NPS by quarter', ctx.runId, 'mem.nps.quarter', [colw('when', 'Period', 150), colw('nps', 'NPS', 56), colw('pro', 'Promoters', 84), colw('det', 'Detractors', 84), colw('k', 'Responses', 84, 'count')], x.quarters.map((q) => ({ when: q.label, nps: sign(q.nps), pro: p1(q.promotersPct), det: p1(q.detractorsPct), k: q.responses }))),
             ...(x.branches.length > 1 ? [withRowActions(moduleTable(spec, 'NPS by branch', ctx.runId, 'mem.nps.branch', [colw('branch', 'Branch', 130), colw('nps', 'NPS', 56), colw('det', 'Detractors', 90), colw('k', 'Responses', 90, 'count')], x.branches.map((b) => ({ branch: b.branch, nps: sign(b.nps), det: p1(b.detractorsPct), k: b.responses }))), x.branches.map((b) => ({ link: nameBranchRow(b.branch) })))] : []),
             moduleTable(spec, 'NPS by kind of survey', ctx.runId, 'mem.nps.kind', [colw('kind', 'Survey', 150), colw('nps', 'NPS', 56), colw('det', 'Detractors', 90), colw('k', 'Responses', 90, 'count')], x.kinds.map((k) => ({ kind: k.kind, nps: sign(k.nps), det: p1(k.detractorsPct), k: k.responses }))),
-            ...(x.detractors.length ? [aboutPeople(moduleTable(spec, 'Latest comments from detractors', ctx.runId, 'mem.nps.detractors', [colw('name', 'Member', 130), ...(named ? [] : [colw('branch', 'Branch', 84)]), colw('score', 'Score', 54, 'count'), colw('comment', 'Comment', 260)], x.detractors.map((d) => ({ name: d.name, ...(named ? {} : { branch: d.branch }), score: d.score, comment: d.comment }))), x.detractors.map((d) => d.partyId))] : []),
+            ...(x.detractors.length ? [aboutPeople(moduleTable(spec, 'Latest comments from detractors', ctx.runId, 'mem.nps.detractors', [colw('name', 'Member', 130), ...(one ? [] : [colw('branch', 'Branch', 84)]), colw('score', 'Score', 54, 'count'), colw('comment', 'Comment', 260)], x.detractors.map((d) => ({ name: d.name, ...(one ? {} : { branch: d.branch }), score: d.score, comment: d.comment }))), x.detractors.map((d) => d.partyId))] : []),
           ];
           return {
-            text: `${named ? `**${named}:** ` : 'Our '}NPS is **${sign(x.nps)}** over the last twelve months, from ${n0(x.responses)} survey responses (${p1(x.promotersPct)} promoters, ${p1(x.detractorsPct)} detractors). The target is ${BRANCH_TARGETS.nps.target}: ${status === 'below' ? 'we are **below** it' : 'we **meet** it'}.${moved}${weak ? ` **${weak.branch}** is lowest by branch (${sign(weak.nps)}).` : ''}${lowKind ? ` By kind of survey, **${lowKind.kind.toLowerCase()}** scores lowest (${sign(lowKind.nps)}).` : ''}${even}${evenKind}${even || evenKind ? '.' : ''} Scores usually move before members leave, so detractors are the ones to call first.`,
+            text: `${one ? `**${one}:** ` : 'Our '}NPS is **${sign(x.nps)}** over the last twelve months, from ${n0(x.responses)} survey responses (${p1(x.promotersPct)} promoters, ${p1(x.detractorsPct)} detractors). The target is ${npsTarget}: ${status === 'below' ? 'we are **below** it' : 'we **meet** it'}.${moved}${weak ? ` **${weak.branch}** is lowest by branch (${sign(weak.nps)}).` : ''}${lowKind ? ` By kind of survey, **${lowKind.kind.toLowerCase()}** scores lowest (${sign(lowKind.nps)}).` : ''}${even}${evenKind}${even || evenKind ? '.' : ''} Scores usually move before members leave, so detractors are the ones to call first.`,
             blocks,
             sources: [{ kind: 'table', label: 'Member surveys', ref: 'table:cdm_survey' }],
             suggestions: ['Show members at risk of leaving', 'Where do members go when they leave?'],
