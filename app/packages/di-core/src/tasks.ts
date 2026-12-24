@@ -8,13 +8,14 @@ const rows = async <T>(pool: Pool, sql: string, params: unknown[] = []) => (awai
 const day = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v ?? '')).slice(0, 10);
 
 /**
- * The day work is judged against: the day the latest build finished. With nightly builds that is
+ * The day work is judged against: the morning after the latest build's data. With nightly builds that is
  * today; when the data has stopped (a demo, or a late build), due dates, overdue counts and the
  * calendar stay with the data instead of counting days nobody's figures cover. Platform health
  * (Integrations, Admin) still reports how old the build is.
  */
 export async function workToday(pool: Pool, now = new Date().toISOString().slice(0, 10)) {
-  const [b] = await rows<{ d: unknown }>(pool, "SELECT MAX(completed_at) AS d FROM meta_build WHERE state = 'completed'").catch(() => []);
+  // The morning after the data's own date, not when a build ran: publishing older data late moves nobody's day.
+  const [b] = await rows<{ d: unknown }>(pool, "SELECT DATE_ADD(MAX(as_of_date), INTERVAL 1 DAY) AS d FROM meta_build WHERE state = 'completed'").catch(() => []);
   const built = b?.d ? day(b.d) : '';
   return /^\d{4}-\d{2}-\d{2}$/.test(built) && built < now ? built : now;
 }

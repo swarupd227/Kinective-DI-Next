@@ -23,9 +23,9 @@ export const CURED_UNDER_DAYS = 30;
 export class FollowThroughService {
   constructor(private readonly pool: Pool) {}
 
-  /** The latest completed build: when its data is as of, and the day it finished. */
+  /** The latest completed build: when its data is as of, and the morning after, when a nightly build finishes. */
   private async build() {
-    const [b] = await rows<{ as_of: unknown; done: unknown }>(this.pool, "SELECT MAX(as_of_date) AS as_of, MAX(completed_at) AS done FROM meta_build WHERE state = 'completed'").catch(() => []);
+    const [b] = await rows<{ as_of: unknown; done: unknown }>(this.pool, "SELECT MAX(as_of_date) AS as_of, DATE_ADD(MAX(as_of_date), INTERVAL 1 DAY) AS done FROM meta_build WHERE state = 'completed'").catch(() => []);
     return { asOf: b?.as_of ? day(b.as_of) : '', finished: b?.done ? day(b.done) : '' };
   }
 

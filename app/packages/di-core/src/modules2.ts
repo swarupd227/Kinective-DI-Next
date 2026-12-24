@@ -51,7 +51,7 @@ export class OperationsService {
   constructor(private readonly pool: Pool) {}
 
   async build() {
-    const [b] = await rows<Record<string, unknown>>(this.pool, 'SELECT * FROM meta_build ORDER BY as_of_date DESC LIMIT 1');
+    const [b] = await rows<Record<string, unknown>>(this.pool, 'SELECT * FROM meta_build ORDER BY as_of_date DESC, completed_at DESC LIMIT 1');
     const uploads = await rows<Record<string, unknown>>(this.pool, 'SELECT * FROM ops_upload ORDER BY source');
     // asOf is the date of the data; finishedOn is when the build finished, the moment Home's header
     // names. The build's age counts from when it finished, and two days without a new one is stale.

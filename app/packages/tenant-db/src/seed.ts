@@ -50,6 +50,7 @@ import { createSourceTables, grantRawZone, seedCoreReplica, seedSecondCore, seed
 import { ONTOLOGY_COLUMNS, ONTOLOGY_DDL, ONTOLOGY_TABLES, ontology, ontologyRows } from '@dinext/ontology';
 import { createApiTables } from './apis.ts';
 import { createOffcoreTables } from './offcore.ts';
+import { createBuildTables } from './build.ts';
 import { ML_DDL, ML_WRITE_TABLES, SNAPSHOT_COLUMNS, generateSnapshots } from './ml.ts';
 import { DECISION_TABLE_COLUMNS, DMN_DDL, DMN_WRITE_TABLES, decisionTableRows } from './dmn.ts';
 import { referralHistory, referralSeed, WORKFLOW_DDL, WORKFLOW_WRITE_TABLES, workflowSeed } from './workflow.ts';
@@ -443,6 +444,8 @@ async function main() {
     await createApiTables(admin, profile.schema);
     // Off-core loans: DI's store, and the build account that publishes them into cdm_loan.
     await createOffcoreTables(admin, profile.schema);
+    // Publishing a core pull as a build: the build's store, and the build account's rights to the tables it fills.
+    await createBuildTables(admin, profile.schema);
     for (const table of [...ML_WRITE_TABLES, ...DMN_WRITE_TABLES]) await admin.query(`GRANT INSERT, UPDATE, DELETE ON \`${profile.schema}\`.\`${table}\` TO 'dinext'@'%'`);
     // Data quality checks from the ontology: the app reruns them and replaces its own results (phase 6).
     await admin.query(`GRANT INSERT, DELETE ON \`${profile.schema}\`.\`ops_dq_check\` TO 'dinext'@'%'`);

@@ -65,6 +65,15 @@ export interface MetricDefinition {
 const STATEMENT_TIMEOUT_MS = 30_000;
 export const AGENT_ROW_CAP = 10_000;
 
+async function latestBuild(pool: Pool): Promise<BuildInfo | null> {
+  const [builds] = (await pool.query("SELECT build_id, as_of_date, completed_at FROM meta_build WHERE state = 'completed' ORDER BY completed_at DESC LIMIT 1")) as unknown as [{ build_id: string; as_of_date: string; completed_at: string }[]];
+  const b = builds[0];
+  if (!b) return null;
+  const asOf = b.as_of_date.slice(0, 10);
+  const d = new Date(`${asOf}T00:00:00Z`);
+  return { buildId: b.build_id, asOf, completedAt: b.completed_at.replace(' ', 'T'), latestMonthEnd: new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 0)).toISOString().slice(0, 10) };
+}
+
 export class SemanticService {
   /** The institution's own words (phase 11), read from onto_word; see refreshWords. */
   words: InstitutionWord[] = [];
@@ -73,19 +82,16 @@ export class SemanticService {
   private constructor(
     readonly model: SemanticModel,
     private readonly pool: Pool,
-    readonly build: BuildInfo,
+    /** The build answers read; see refreshBuild. */
+    public build: BuildInfo,
     readonly dimensionValues: Record<string, string[]>,
     private readonly branchIds: Record<string, number>,
   ) {}
 
   static async create(pool: Pool, tenant: string, institutionType: InstitutionType): Promise<SemanticService> {
     const model = loadModel(tenant, institutionType);
-    const [builds] = (await pool.query("SELECT build_id, as_of_date, completed_at FROM meta_build WHERE state = 'completed' ORDER BY completed_at DESC LIMIT 1")) as unknown as [{ build_id: string; as_of_date: string; completed_at: string }[]];
-    const b = builds[0];
-    if (!b) throw new Error(`Tenant ${tenant} has no completed build`);
-    const asOf = b.as_of_date.slice(0, 10);
-    const d = new Date(`${asOf}T00:00:00Z`);
-    const latestMonthEnd = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 0)).toISOString().slice(0, 10);
+    const build = await latestBuild(pool);
+    if (!build) throw new Error(`Tenant ${tenant} has no completed build`);
     const dimensionValues: Record<string, string[]> = {};
     for (const dim of Object.values(model.dimensions)) {
       if (dim.values) dimensionValues[dim.name] = dim.values;
@@ -97,9 +103,15 @@ export class SemanticService {
       }
     }
     const [locs] = (await pool.query('SELECT int_id, name FROM cdm_location')) as unknown as [{ int_id: number; name: string }[]];
-    const svc = new SemanticService(model, pool, { buildId: b.build_id, asOf, completedAt: b.completed_at.replace(' ', 'T'), latestMonthEnd }, dimensionValues, Object.fromEntries(locs.map((l) => [l.name, l.int_id])));
+    const svc = new SemanticService(model, pool, build, dimensionValues, Object.fromEntries(locs.map((l) => [l.name, l.int_id])));
     await svc.refreshWords(true);
     return svc;
+  }
+
+  /** Reads the latest build again, after a core pull is published or taken back, so answers date themselves by it. */
+  async refreshBuild() {
+    this.build = (await latestBuild(this.pool)) ?? this.build;
+    return this.build;
   }
 
   /**

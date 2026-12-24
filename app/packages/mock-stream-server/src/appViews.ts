@@ -8,7 +8,7 @@ import type { SemanticService } from '@dinext/semantic';
 import type { AppTile, AppView, AppViewId, Block, ListBlock, TableBlock } from '@dinext/block-schemas';
 import { FundingRiskService, memberNumber, WorkflowDefService, WorksheetService, TaskService, workToday, CampaignService, CollectionsService, IndirectService, ProspectService, attritionBand, CalendarService, CalendarStore, CallReportService, DataLogService, DelinquencyService, DQ_BUCKETS, IrrService, LiquidityService, pctAgainst, MEMBERSHIP_BENCHMARKS, MembershipService, FILE_FOLDERS, FILE_LIBRARY, FileStore, foldersFor, GovernanceService, IssueService, OnboardingService, OperationsService, RetentionService, SAVED_QUERIES, SegService, type CalendarEvent, type CoreContext } from '@dinext/di-core';
 import type { Pool } from '@dinext/tenant-db';
-import { SourceService, TableService, secretKeyFrom } from '@dinext/di-core';
+import { BuildService, SourceService, TableService, secretKeyFrom } from '@dinext/di-core';
 import { ApiService, apiHosts, stampUtc } from '@dinext/di-core';
 import { OffcoreService } from '@dinext/di-core';
 import { AttritionModelService, modelMonthLabel } from '@dinext/di-core';
@@ -977,6 +977,7 @@ export function createAppViews(deps: ViewDeps) {
       // Direct core connections, once the tenant has the source tables. Listing needs no key.
       const connections = await new SourceService(deps.pool, { secretKey: secretKeyFrom(), allowedHosts: [] }).connections().catch(() => []);
       const feeding = connections.find((c) => c.inUse);
+      const published = await new BuildService(deps.pool, () => deps.pool, new SourceService(deps.pool, { secretKey: secretKeyFrom(), allowedHosts: [] })).builds().catch(() => []);
       // API connections and their request log, once the tenant has the API tables.
       const apiSvc = new ApiService(deps.pool, { secretKey: secretKeyFrom(), allowedHosts: apiHosts() });
       const [apis, apiLog] = await Promise.all([apiSvc.connections().catch(() => []), apiSvc.log({ limit: 10 }).catch(() => [])]);
@@ -993,7 +994,7 @@ export function createAppViews(deps: ViewDeps) {
         links: [{ label: 'Core mapping', to: '/integrations/mappings' }],
         tiles: [{ label: 'Sources', value: String(build.uploads.length) }, { label: 'Late', value: String(late.length), tone: late.length ? 'warning' : 'neutral' }, build.stale ? { label: 'Since the last build', value: `${build.ageDays} days`, detail: `Finished ${day(build.finishedOn)}`, tone: 'danger' as const } : { label: 'Last build', value: title(build.state), detail: day(build.asOf) }],
         prompts: ['Which uploaders missed their late-file time?', build.stale ? 'Why hasn’t a new build run?' : 'Did last night’s build finish?'],
-        notice: `Connect the core’s reporting replica below with a read-only login: DI tests it, maps its tables and checks every row before anything changes. Or load a CSV or Excel file into a table of your own.${feeding ? ` Members, deposits and loans load from the ${feeding.name} from the next build.` : ''}`,
+        notice: `Connect the core’s reporting replica below with a read-only login: DI tests it, maps its tables and checks every row before anything changes. Or load a CSV or Excel file into a table of your own.${feeding ? ` Members, deposits and loans come from the ${feeding.name} each time you publish its pull.` : ''}`,
         blocks: [
           ...(connections.length
             ? [
@@ -1001,7 +1002,17 @@ export function createAppViews(deps: ViewDeps) {
                   'Core connections',
                   'src.connections',
                   [text('name', 'Connection'), text('core', 'Core'), text('tables', 'Tables'), text('schedule', 'Schedule'), text('last', 'Last pull'), text('use', 'Builds use it')],
-                  connections.map((c) => ({ name: c.name, core: `${c.system.label} · ${c.login}, read-only`, tables: c.tables.map((t) => t.label).join(', '), schedule: c.schedule, last: c.lastRun ? `${c.lastRun.state === 'Done' ? c.lastRun.rows.toLocaleString('en-US') + ' rows' : c.lastRun.state}, ${day(c.lastRun.at)} ${c.lastRun.at.slice(11, 16)} UTC` : 'Not yet', use: c.inUse ? `From the first build after ${day(c.inUseSince ?? '')}` : 'Not yet' })),
+                  connections.map((c) => ({ name: c.name, core: `${c.system.label} · ${c.login}, read-only`, tables: c.tables.map((t) => t.label).join(', '), schedule: c.schedule, last: c.lastRun ? `${c.lastRun.state === 'Done' ? c.lastRun.rows.toLocaleString('en-US') + ' rows' : c.lastRun.state}, ${day(c.lastRun.at)} ${c.lastRun.at.slice(11, 16)} UTC` : 'Not yet', use: c.inUse ? `Since ${day(c.inUseSince ?? '')}` : 'Not yet' })),
+                ),
+              ]
+            : []),
+          ...(published.length
+            ? [
+                table(
+                  'Builds published from the core',
+                  'src.builds',
+                  [text('at', 'Published'), text('source', 'From'), text('asOf', 'Data as of'), { field: 'records', headerName: 'Records changed', type: 'count' }, text('by', 'Approved by'), text('state', 'State')],
+                  published.slice(0, 10).map((b) => ({ at: `${day(b.publishedAt)} ${b.publishedAt.slice(11, 16)}`, source: b.connection, asOf: day(b.asOf), records: b.tables.reduce((x, y) => x + y.changed + y.added + y.removed, 0), by: b.publishedBy, state: b.state === 'published' ? 'In use' : `Taken back by ${b.undoneBy ?? '—'}` })),
                 ),
               ]
             : []),
@@ -1013,7 +1024,7 @@ export function createAppViews(deps: ViewDeps) {
                 table('Loans by source', 'offcore.by_source', [text('source', 'Source'), { field: 'loans', headerName: 'Loans', type: 'count' }, { field: 'balance', headerName: 'Balance', type: 'currency' }], bySource.map((x) => ({ source: x.source, loans: x.loans, balance: x.balance }))),
               ]
             : []),
-          table('Data sources', 'ingestion.sources', [text('source', 'Source'), text('method', 'How it arrives'), text('dueBy', 'Due by'), text('arrived', 'Arrived'), text('state', 'Last load')], build.uploads.map((u) => ({ source: u.source, method: u.source === 'Core extract' && feeding ? `Replaced by the ${feeding.name} from the next build` : u.method, dueBy: u.dueBy, arrived: u.arrived, state: u.late ? 'Late' : 'On time' }))),
+          table('Data sources', 'ingestion.sources', [text('source', 'Source'), text('method', 'How it arrives'), text('dueBy', 'Due by'), text('arrived', 'Arrived'), text('state', 'Last load')], build.uploads.map((u) => ({ source: u.source, method: u.source === 'Core extract' && feeding ? `Replaced by the ${feeding.name}, when its pull is published` : u.method, dueBy: u.dueBy, arrived: u.arrived, state: u.late ? 'Late' : 'On time' }))),
         ],
       };
     },

@@ -3,9 +3,11 @@
 // The person enters the login on Integrations; DI Core keeps the password and the agent only ever
 // sees its number. DI tests it and proves it can't write, proposes Kinective's mapping for that core,
 // connects and pulls on approval, reconciles every row against what DI has, and switches the build
-// to the replica only when asked. The core is never written to.
+// to the replica only when asked. The core is never written to. A pull that passes its checks can then
+// be published as a build, which is what makes answers use it; the latest build can be taken back.
 import { z } from 'zod';
-import { CoreError, codeSetWords, describeTransform, type ConnectionTest, type PullResult, type SourceService } from '@dinext/di-core';
+import { CoreError, codeSetWords, describeTransform, type BuildPlan, type BuildService, type BuildTableChange, type BuildTotals, type ConnectionTest, type PullResult, type SourceService } from '@dinext/di-core';
+import { clearBriefingCache } from './briefing.ts';
 import { moduleTable, type ModuleContext, type ModuleSpec, type ModuleView } from './moduleAgent.ts';
 
 const n = (x: number) => x.toLocaleString('en-US');
@@ -29,12 +31,22 @@ export function scheduleFrom(text: string) {
   return `Nightly at ${h}:${m[2] ?? '00'} ${m[3]!.toLowerCase()}`;
 }
 
-export function sourcesModule(sources: SourceService | null, today: () => string): ModuleSpec {
+export function sourcesModule(sources: SourceService | null, today: () => string, builds: BuildService | null = null, onBuild: () => Promise<void> = async () => {}): ModuleSpec {
   const noAccess = 'Connecting DI to a core system is part of the Integrations administrator’s access.';
   const need = (ctx: ModuleContext) => {
     if (!ctx.modules.includes('sources')) throw new CoreError('NO_ACCESS', noAccess);
     if (!sources) throw new CoreError('INVALID', 'Direct core connections aren’t set up in this environment.');
     return sources;
+  };
+  const needBuilds = (ctx: ModuleContext) => {
+    need(ctx);
+    if (!builds) throw new CoreError('INVALID', 'Publishing a pull isn’t set up in this environment yet, so answers still use the last build.');
+    return builds;
+  };
+  /** Answers, Home and the build date shown everywhere read the new build from here on. */
+  const refresh = async () => {
+    clearBriefingCache();
+    await onBuild();
   };
   /** The connection details named, or the ones this person saved last. */
   const details = async (ctx: ModuleContext, id?: number) => {
@@ -50,7 +62,7 @@ export function sourcesModule(sources: SourceService | null, today: () => string
     prefix: 'src',
     agent: 'Data Sources',
     request:
-      /\bconnection details #?\d+|\b(?:connect|hook up|link|test)\b[^.?!]*\b(?:core|replica|symitar|dna|keystone|premier|database)\b|\b(?:pull|sync)\b[^.?!]*\b(?:core|replica|symitar|connection|source)\b|\b(?:core|replica|symitar) (?:connections?|syncs?|pulls?)\b|\blast pull\b|\brows? that differ\b|(?<![^.?!]*\b(?:5300|call report|gl|general ledger|ledger|prepared|filed)\b[^.?!]*)\breconcil\w*\b(?![^.?!]*\b(?:5300|call report|gl|general ledger|ledger|prepared|filed|referrals?|accounts? opened)\b)|\b(?:use|stop using|switch)\b[^.?!]*\b(?:replica|symitar)\b|\bdirect (?:core |database )?connections?\b/i,
+      /\bpublish\b[^.?!]*\b(?:last pull|latest pull|the pull|pulled (?:data|rows)|core data|replica)\b|\b(?:roll back|rollback|undo|revert|take back)\b[^.?!]*\bbuild\b|\bwhat (?:did|would)\b[^.?!]*\b(?:build|pull) change\b|\b(?:published builds|build history)\b|\bconnection details #?\d+|\b(?:connect|hook up|link|test)\b[^.?!]*\b(?:core|replica|symitar|dna|keystone|premier|database)\b|\b(?:pull|sync)\b[^.?!]*\b(?:core|replica|symitar|connection|source)\b|\b(?:core|replica|symitar) (?:connections?|syncs?|pulls?)\b|\blast pull\b|\brows? that differ\b|(?<![^.?!]*\b(?:5300|call report|gl|general ledger|ledger|prepared|filed)\b[^.?!]*)\breconcil\w*\b(?![^.?!]*\b(?:5300|call report|gl|general ledger|ledger|prepared|filed|referrals?|accounts? opened)\b)|\b(?:use|stop using|switch)\b[^.?!]*\b(?:replica|symitar)\b|\bdirect (?:core |database )?connections?\b/i,
     noAccess,
     sources: [
       { kind: 'table', label: 'Core connections', ref: 'table:src_connection' },
@@ -61,6 +73,8 @@ export function sourcesModule(sources: SourceService | null, today: () => string
 - "Test the connection (connection details #3)": src_test. "Connect it", "connect the Symitar replica": src_connect.
 - "Pull from the replica now": src_pull. "How did the last pull go?", "show the rows that differ": src_status (differences true for rows that differ).
 - "Use the Symitar replica for the next build": src_use. "Stop using it": src_use with stop true.
+- "Publish the last pull", "make the answers use the replica's data": src_publish. It checks the pull, and prepares the approval only if every check passes. A failed check means nothing can be published; say which one.
+- "Undo the last build", "roll back the build": src_undo. "What did the last build change?", "show the published builds": src_builds.
 - Connection details are a number; the person enters the host and the password on Integrations. Never ask for a password in chat.
 - DI only reads from a core. A login that can write is refused.`,
     plan: (text) => {
@@ -68,6 +82,9 @@ export function sourcesModule(sources: SourceService | null, today: () => string
       const id = DETAILS.exec(t)?.[1];
       const conn = /\b(?:the )?([A-Z][\w-]*(?: [A-Z][\w-]*)* replica)\b/.exec(t)?.[1];
       const ref = conn ? { connection: conn } : {};
+      if (/\b(?:roll back|rollback|undo|revert|take back)\b/i.test(t)) return { tool: 'src_undo', args: {} };
+      if (/\bpublish(?:ed)? builds?\b|\bbuild history\b|\bwhat did\b[^.?!]*\bbuild change\b/i.test(t)) return { tool: 'src_builds', args: {} };
+      if (/\bpublish\b|\bwhat would\b[^.?!]*\b(?:build|pull) change\b/i.test(t)) return { tool: 'src_publish', args: ref };
       if (/\bstop using\b/i.test(t)) return { tool: 'src_use', args: { ...ref, stop: true } };
       if (/\b(?:use|switch)\b[^.?!]*\b(?:for|to)\b[^.?!]*\b(?:build|builds)\b|\bswitch the build\b/i.test(t)) return { tool: 'src_use', args: ref };
       if (/\brows? that differ\b|\bdifferences?\b|\bwhich rows\b/i.test(t)) return { tool: 'src_status', args: { ...ref, differences: true } };
@@ -164,14 +181,14 @@ export function sourcesModule(sources: SourceService | null, today: () => string
           const s = need(ctx);
           const c = await s.connection(a.connection);
           const last = await s.lastPull(c.connectionId);
-          const about = `The **${c.name}** reads ${list(c.tables.map((t) => `${t.label.toLowerCase()} from ${t.theirTables.join(' + ')}`))} with the read-only login ${c.login}, ${c.schedule.toLowerCase()}. ${c.inUse ? `Builds read it in place of the core extract file from the first build after ${day(c.inUseSince!)}.` : 'Builds still use the core extract file.'}`;
+          const about = `The **${c.name}** reads ${list(c.tables.map((t) => `${t.label.toLowerCase()} from ${t.theirTables.join(' + ')}`))} with the read-only login ${c.login}, ${c.schedule.toLowerCase()}. ${c.inUse ? `Builds have read it in place of the core extract file since ${day(c.inUseSince!)}; its pulls reach answers when you publish them.` : 'Builds still use the core extract file.'}`;
           if (!last) return { text: `${about} It hasn’t pulled yet.`, suggestions: [`Pull from the ${c.name} now`] };
           if (a.differences) {
             const d = last.differences;
             return {
               text: d.length ? `${about} In the last pull, ${when(last.at)}, these rows differ from DI. The build will take the core’s values once it uses this source.` : `${about} In the last pull, ${when(last.at)}, every row matched DI.`,
               blocks: d.length ? [differenceTable(spec, ctx, last)] : [],
-              suggestions: c.inUse ? [] : [`Use the ${c.name} for the next build`],
+              suggestions: c.inUse ? ['Publish the last pull'] : [`Use the ${c.name} for the next build`],
             };
           }
           return pullView(spec, ctx, last, `${about} `, false);
@@ -206,8 +223,8 @@ export function sourcesModule(sources: SourceService | null, today: () => string
           return {
             change: {
               summary: `Use the ${c.name} for ${tables.toLowerCase()} from the next build`,
-              changes: [...c.tables.map((t) => ({ label: t.label, before: SOURCE_BEFORE, after: `${c.name}, direct` })), { label: 'Starts', before: '—', after: 'With the next nightly build' }, { label: 'Last check', before: '—', after: `${n(totals.matched)} of ${n(totals.pulled)} rows matched${totals.odd ? `; ${plural(totals.odd, 'row')} to check` : ''}` }],
-              text: `From the next build, DI will read ${tables.toLowerCase()} from the **${c.name}** instead of the nightly core extract file. The last pull, ${when(last.at)}, matched ${n(totals.matched)} of ${n(totals.pulled)} rows.${totals.odd ? ` ${plural(totals.odd, 'row')} differ or exist on one side only; the build will take the core’s values for those.` : ''} Lineage will show the replica as the source.`,
+              changes: [...c.tables.map((t) => ({ label: t.label, before: SOURCE_BEFORE, after: `${c.name}, direct` })), { label: 'Starts', before: '—', after: 'When you publish a pull' }, { label: 'Last check', before: '—', after: `${n(totals.matched)} of ${n(totals.pulled)} rows matched${totals.odd ? `; ${plural(totals.odd, 'row')} to check` : ''}` }],
+              text: `From the next build you publish, DI will read ${tables.toLowerCase()} from the **${c.name}** instead of the nightly core extract file. The last pull, ${when(last.at)}, matched ${n(totals.matched)} of ${n(totals.pulled)} rows.${totals.odd ? ` ${plural(totals.odd, 'row')} differ or exist on one side only; the build will take the core’s values for those.` : ''} Lineage will show the replica as the source. DI’s figures don’t change until you publish a pull.`,
               done: `From the next build, ${tables.toLowerCase()} come from the **${c.name}**. Lineage shows it now.`,
               risk: 'high',
               apply: { connectionId: c.connectionId, inUse: true },
@@ -216,7 +233,106 @@ export function sourcesModule(sources: SourceService | null, today: () => string
         },
         apply: async (p: { connectionId: number; inUse: boolean }, _meta, ctx) => {
           await need(ctx).setInUse(p.connectionId, p.inUse, { on: today() });
-          return p.inUse ? { text: '', suggestions: ['Where does total loan balance come from?'] } : undefined;
+          return p.inUse ? { text: '', suggestions: ['Publish the last pull', 'Where does total loan balance come from?'] } : undefined;
+        },
+      },
+      {
+        name: 'src_publish',
+        description: 'Check the last pull of the core connection builds use and, if every check passes, prepare publishing it as a build, so answers use the core’s members, deposits and loans. Shows what would change. Returns approval_required, or the failed checks.',
+        input: z.object({ connection: z.string().max(80).optional() }).strict(),
+        run: async (a: { connection?: string }, ctx) => {
+          const b = needBuilds(ctx);
+          const plan = await b.plan(a.connection);
+          const { connection: c, pull } = plan;
+          const checks = checksTable(spec, ctx, plan);
+          const failed = plan.checks.filter((x) => !x.pass);
+          if (failed.length)
+            return {
+              text: `I can’t publish the **${c.name}**’s pull of ${when(pull.at)}: ${plural(failed.length, 'check')} of ${plan.checks.length} failed. ${failed.slice(0, 4).map((x) => `**${x.name}**: ${x.found.charAt(0).toLowerCase()}${x.found.slice(1)}`).join('. ')}. Nothing changed, and answers still use the last good build, with data as of ${day(plan.asOf.before)}.`,
+              blocks: [checks],
+              suggestions: [...((pull.held ?? []).length || pull.drift ? ['What changed in the core?'] : []), `Pull from the ${c.name} now`],
+            };
+          const touched = plan.tables.reduce((x, t) => x + t.changed + t.added + t.removed, 0);
+          const newer = plan.asOf.after !== plan.asOf.before;
+          if (!touched && !newer) return { text: `The **${c.name}**’s last pull, ${when(pull.at)}, holds what DI already has, so there’s nothing to publish.`, suggestions: [`Pull from the ${c.name} now`] };
+          return {
+            change: {
+              summary: `Publish the ${c.name}’s pull, so answers use it`,
+              changes: [
+                { label: 'Data as of', before: day(plan.asOf.before), after: day(plan.asOf.after!) },
+                ...totalChanges(plan.totals),
+                ...plan.tables.map((t) => ({ label: t.label, before: `${n(t.before)} records`, after: `${n(t.after)} records: ${tableWords(t)}` })),
+                { label: 'Checks', before: '—', after: `All ${plan.checks.length} passed` },
+              ],
+              text: `The pull of ${when(pull.at)} passed all ${plan.checks.length} checks. Publishing it puts the **${c.name}**’s ${list(plan.tables.map((t) => t.label.toLowerCase()))} into the tables answers read: ${touched ? `${plural(touched, 'record')} change` : 'no records change, only the date of the data'}. It happens all at once or not at all, and you can undo it. Off-core loans, month-end history, transactions and the general ledger don’t come from this connection, so they stay as they are.`,
+              done: `Published the **${c.name}**’s pull.`,
+              risk: 'high',
+              records: Math.max(1, touched),
+              apply: { connectionId: c.connectionId, runId: pull.runId },
+              blocks: [checks],
+            },
+          };
+        },
+        apply: async (p: { connectionId: number; runId: number }, meta, ctx) => {
+          const b = await needBuilds(ctx).publish(p, { userId: ctx.user.id, name: ctx.user.name }, { approvalId: meta.approvalId });
+          await refresh();
+          return {
+            text: `Published. Answers now use the **${b.connection}**’s members, deposits and loans, with data as of **${day(b.asOf)}**. ${totalWords(b.totals)}`,
+            blocks: [changesTable(spec, ctx, b.tables)],
+            suggestions: ['What is our total loan balance?', 'Undo the last build'],
+          };
+        },
+      },
+      {
+        name: 'src_undo',
+        description: 'Prepare taking back the latest build published from a core, returning every record it changed to what it was. Returns approval_required.',
+        input: z.object({}).strict(),
+        run: async (_a: Record<string, never>, ctx) => {
+          const last = (await needBuilds(ctx).builds()).find((b) => b.state === 'published');
+          if (!last) throw new CoreError('INVALID', 'No build published from a core is in use, so there’s nothing to undo.');
+          if (!last.canUndo) throw new CoreError('INVALID', 'Only the latest build can be undone, and it already has been. Publish a new pull to change the figures again.');
+          const touched = last.tables.reduce((x, t) => x + t.changed + t.added + t.removed, 0);
+          return {
+            change: {
+              summary: `Undo the build published on ${day(last.publishedAt)}`,
+              changes: [
+                { label: 'Data as of', before: day(last.asOf), after: day(last.previousAsOf) },
+                ...totalChanges({ loans: last.totals.loans && { before: last.totals.loans.after, after: last.totals.loans.before }, deposits: last.totals.deposits && { before: last.totals.deposits.after, after: last.totals.deposits.before } }),
+                { label: 'Records returned', before: '—', after: n(touched) },
+              ],
+              text: `I’ll take back the build ${last.publishedBy} published on ${day(last.publishedAt)} at ${last.publishedAt.slice(11)}: ${plural(touched, 'record')} go back to what they were, and answers use data as of ${day(last.previousAsOf)} again. The **${last.connection}** stays connected, and its pull can be published again.`,
+              done: 'Took the last build back.',
+              risk: 'high',
+              records: Math.max(1, touched),
+              apply: { publishId: last.publishId },
+            },
+          };
+        },
+        apply: async (p: { publishId: number }, meta, ctx) => {
+          const b = await needBuilds(ctx).undo(p, { name: ctx.user.name }, { approvalId: meta.approvalId });
+          await refresh();
+          return { text: `Took the last build back. Answers use data as of **${day(b.previousAsOf)}** again, as they did before it.`, suggestions: ['Show the published builds'] };
+        },
+      },
+      {
+        name: 'src_builds',
+        description: 'The builds published from a core connection: when, by whom, what each changed, and whether it was taken back.',
+        input: z.object({}).strict(),
+        run: async (_a: Record<string, never>, ctx) => {
+          const all = await needBuilds(ctx).builds();
+          const last = all[0];
+          if (!last) return { text: 'No pull from a core has been published yet, so answers use the build DI started with.', suggestions: ['Publish the last pull'] };
+          const state = last.state === 'published' ? '' : ` ${last.undoneBy} took it back on ${day(last.undoneAt!)}.`;
+          return {
+            text: `The latest was published by ${last.publishedBy} on ${day(last.publishedAt)} at ${last.publishedAt.slice(11)} from the **${last.connection}**, with data as of ${day(last.asOf)}. ${totalWords(last.totals)}${state}`,
+            blocks: [
+              changesTable(spec, ctx, last.tables),
+              ...(all.length > 1
+                ? [moduleTable(spec, 'Published builds', ctx.runId, 'src.builds', [{ field: 'at', headerName: 'Published', type: 'text' }, { field: 'source', headerName: 'From', type: 'text' }, { field: 'asOf', headerName: 'Data as of', type: 'text' }, { field: 'records', headerName: 'Records changed', type: 'number' }, { field: 'by', headerName: 'Approved by', type: 'text' }, { field: 'state', headerName: 'State', type: 'text' }], all.slice(0, 20).map((b) => ({ at: `${day(b.publishedAt)} ${b.publishedAt.slice(11)}`, source: b.connection, asOf: day(b.asOf), records: b.tables.reduce((x, t) => x + t.changed + t.added + t.removed, 0), by: b.publishedBy, state: b.state === 'published' ? 'Published' : `Taken back by ${b.undoneBy ?? '—'}` })))]
+                : []),
+            ],
+            suggestions: last.canUndo ? ['Undo the last build'] : ['Publish the last pull'],
+          };
         },
       },
     ],
@@ -274,6 +390,53 @@ function testView(spec: ModuleSpec, ctx: ModuleContext, t: ConnectionTest): Modu
 
 const aliasTable = (from: string, alias: string) => new RegExp(`(?:^|JOIN\\s+)([A-Z][A-Z0-9_]*)\\s+${alias}\\b`).exec(from)?.[1] ?? alias;
 
+const dollars = (x: number) => `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** "3 changed, 2 new and none gone", in words. */
+const tableWords = (t: BuildTableChange) => list([`${n(t.changed)} changed`, `${n(t.added)} new`, `${n(t.removed)} gone`]);
+const totalChanges = (t: BuildTotals) => [
+  ...(t.loans ? [{ label: 'Open core loans', before: dollars(t.loans.before), after: dollars(t.loans.after) }] : []),
+  ...(t.deposits ? [{ label: 'Open deposits', before: dollars(t.deposits.before), after: dollars(t.deposits.after) }] : []),
+];
+const totalWords = (t: BuildTotals) =>
+  ([['Open core loans', t.loans], ['Open deposits', t.deposits]] as const)
+    .filter((x): x is [typeof x[0], NonNullable<typeof x[1]>] => Boolean(x[1]))
+    .map(([label, x]) => (x.before === x.after ? `${label} stayed at **${dollars(x.after)}**.` : `${label} went from ${dollars(x.before)} to **${dollars(x.after)}**.`))
+    .join(' ');
+
+function checksTable(spec: ModuleSpec, ctx: ModuleContext, plan: BuildPlan) {
+  return moduleTable(
+    spec,
+    'Checks before publishing',
+    ctx.runId,
+    'src.publish.check',
+    [
+      { field: 'check', headerName: 'Check', type: 'text' },
+      { field: 'result', headerName: 'Result', type: 'text' },
+      { field: 'found', headerName: 'Found', type: 'text' },
+      { field: 'needs', headerName: 'Needs', type: 'text' },
+    ],
+    // What failed comes first: it's what the person has to act on.
+    [...plan.checks].sort((x, y) => Number(x.pass) - Number(y.pass)).map((c) => ({ check: c.name, result: c.pass ? 'Passed' : 'Failed', found: c.found, needs: c.needs })),
+  );
+}
+
+function changesTable(spec: ModuleSpec, ctx: ModuleContext, tables: BuildTableChange[]) {
+  return moduleTable(
+    spec,
+    'What the build changed',
+    ctx.runId,
+    'src.build',
+    [
+      { field: 'table', headerName: 'Table', type: 'text' },
+      { field: 'changed', headerName: 'Changed', type: 'number' },
+      { field: 'added', headerName: 'New', type: 'number' },
+      { field: 'removed', headerName: 'Gone', type: 'number' },
+      { field: 'after', headerName: 'Records now', type: 'number' },
+    ],
+    tables.map((t) => ({ table: t.label, changed: t.changed, added: t.added, removed: t.removed, after: t.after })),
+  );
+}
+
 function reconcileTable(spec: ModuleSpec, ctx: ModuleContext, r: PullResult) {
   return moduleTable(
     spec,
@@ -328,7 +491,7 @@ function pullView(spec: ModuleSpec, ctx: ModuleContext, r: PullResult, lead: str
   });
   const odd = r.tables.reduce((x, t) => x + t.newInCore + t.notInCore + t.differ, 0);
   const process = r.processDate ? ` (core process date ${day(r.processDate)})` : '';
-  const next = r.connection.inUse ? [] : [`Use the ${r.connection.name} for the next build`];
+  const next = r.connection.inUse ? ['Publish the last pull'] : [`Use the ${r.connection.name} for the next build`];
   // Mapping version, held rows and drift (Core Mapping and Ontology, phase 3).
   const held = r.held ?? [];
   const heldText = held.length

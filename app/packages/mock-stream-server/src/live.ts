@@ -26,7 +26,7 @@ import type { AuditLogPage, AuditRunTrace, JumpCard, AppNotification, AppView, A
 import { createAppViews } from './appViews.ts';
 import { branchHome, type BranchHome } from './branchHome.ts';
 import { columnStatRows, dataLoadModule, sourcesModule, tablesModule } from '@dinext/agents';
-import { IngestService, SourceService, coreSystem, secretKeyFrom, TableService, type TableObject } from '@dinext/di-core';
+import { BuildService, IngestService, SourceService, coreSystem, secretKeyFrom, TableService, type TableObject } from '@dinext/di-core';
 import { ApiService, apiHosts } from '@dinext/di-core';
 import { RELAY_BASE_URL, relayDemoKey } from '@dinext/tenant-db';
 import { AS_OF, buildDbUrl, createPool, offcoreDemoRows } from '@dinext/tenant-db';
@@ -57,7 +57,7 @@ import type { ReportSettingsView } from '@dinext/block-schemas';
 import { CONVERSATIONS_SCHEMA, CORE_READER, coreReaderPassword, dbUrl, bankPeers, cuPeers, replicaDatabase, secondCoreDatabase, tenantPool, thirdCoreDatabase, warehouseAvailable, type Pool } from '@dinext/tenant-db';
 import { AiBudgetStore, AiConnectionStore, ANTHROPIC_KEY, type AiConnectionStatus } from '@dinext/di-core';
 import { testClaudeKey } from '@dinext/agents';
-import { PERSONAS, type PersonaId } from './data.ts';
+import { PERSONAS, setLiveBuild, type PersonaId } from './data.ts';
 import { matchesAll, rank } from './search.ts';
 
 type Emit = Omit<StreamEvent, 'threadId' | 'seq' | 'ts'>;
@@ -499,7 +499,16 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
         (e: unknown) => console.warn(`[${t.key}] data quality checks from the ontology didn’t run: ${(e as Error).message}`),
       );
     let buildPool: Pool | null = null;
-    const offcore = hasOffcore ? new OffcoreService(pool, institutionType, () => (buildPool ??= createPool(`${buildDbUrl()}/${t.schema}`, { connectionLimit: 2 })), AS_OF) : null;
+    const asBuildAccount = () => (buildPool ??= createPool(`${buildDbUrl()}/${t.schema}`, { connectionLimit: 2 }));
+    const offcore = hasOffcore ? new OffcoreService(pool, institutionType, asBuildAccount, AS_OF) : null;
+    // Publishing a core pull as a build, once the tenant has the build store (npm run seed:build, or a reseed).
+    const hasBuilds = await pool.query('SELECT 1 FROM bld_run LIMIT 1').then(
+      () => true,
+      () => false,
+    );
+    const builds = sources && hasBuilds ? new BuildService(pool, asBuildAccount, sources) : null;
+    setLiveBuild(tenantId, semantic.build);
+    const onBuild = async () => setLiveBuild(tenantId, await semantic.refreshBuild());
     const replica = hasSources && institutionType === 'credit_union' ? replicaDatabase(t.schema) : null;
     if (sources && replica)
       await connectDemoReplica(sources, replica, new Date().toISOString().slice(0, 10), secondCoreDatabase(t.schema), thirdCoreDatabase(t.schema)).then(
@@ -550,7 +559,7 @@ export async function startLiveRuntime(opts: { offline?: boolean } = {}): Promis
     const tablesModules = tables ? [dataLoadModule(files, new IngestService(pool, readWorkbook), today, offcore), tablesModule(tables, today)] : [];
     // "Connect the Symitar replica" and "pull from the core" go to Data Sources before anything else reads them.
     // Core mapping first: "show the Symitar mapping" is about columns, not the connection.
-    if (sources) tablesModules.unshift(coreMappingModule(sources, today), sourcesModule(sources, today));
+    if (sources) tablesModules.unshift(coreMappingModule(sources, today), sourcesModule(sources, today, builds, onBuild));
     // API connections exist once the tenant was seeded with the API slice or later.
     const hasApis = await pool.query('SELECT 1 FROM api_connection LIMIT 1').then(
       () => true,

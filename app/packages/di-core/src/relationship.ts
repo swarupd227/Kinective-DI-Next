@@ -220,7 +220,6 @@ const STOPWORDS = new Set(['at', 'the', 'member', 'customer', 'number', 'ending'
 
 export class RelationshipService {
   private branches: string[] | null = null;
-  private build: MemberProfile['asOf'] | null = null;
   private staff: Map<number, string> | null = null;
 
   constructor(
@@ -382,12 +381,10 @@ export class RelationshipService {
   }
 
   private async buildInfo() {
-    if (!this.build) {
-      const [rows] = await this.pool.query("SELECT build_id, as_of_date, completed_at FROM meta_build WHERE state = 'completed' ORDER BY completed_at DESC LIMIT 1");
-      const b = (rows as { build_id: string; as_of_date: string; completed_at: string }[])[0]!;
-      this.build = { buildId: b.build_id, completedAt: b.completed_at, date: b.as_of_date };
-    }
-    return this.build;
+    // Read each time: a core pull published during the day is a new build.
+    const [rows] = await this.pool.query("SELECT build_id, as_of_date, completed_at FROM meta_build WHERE state = 'completed' ORDER BY completed_at DESC LIMIT 1");
+    const b = (rows as { build_id: string; as_of_date: string; completed_at: string }[])[0]!;
+    return { buildId: b.build_id, completedAt: b.completed_at, date: b.as_of_date };
   }
 
   private async staffNames() {

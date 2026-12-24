@@ -1654,6 +1654,14 @@ export class SourceService {
     await this.pool.query('UPDATE src_connection SET in_use = ?, in_use_since = ? WHERE connection_id = ?', [inUse ? 1 : 0, inUse ? meta.on : null, connectionId]);
   }
 
+  /** A connection's mapped tables as its pulls use them now, with the mapping version's number. */
+  async mappedTables(conn: SourceConnection): Promise<{ version: number | null; tables: TableMap[] }> {
+    const v = await this.currentVersion(conn);
+    if (v) return { version: v.versionNo, tables: v.definition.tables };
+    const saved = await rows<{ definition: string | TableMap }>(this.pool, 'SELECT definition FROM src_mapping WHERE connection_id = ? ORDER BY mapping_id', [conn.connectionId]);
+    return { version: null, tables: saved.map((m) => (typeof m.definition === 'string' ? (JSON.parse(m.definition) as TableMap) : m.definition)) };
+  }
+
   /** Which DI tables an in-use connection feeds, for lineage. */
   async feeds() {
     const out = new Map<string, { name: string; system: string; theirTables: string[]; lastPull: string | null; since: string | null; schedule: string }>();

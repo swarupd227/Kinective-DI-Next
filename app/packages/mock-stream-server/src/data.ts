@@ -201,13 +201,18 @@ export function sessionFor(id: PersonaId, voice: VoiceStatus = NO_VOICE): Sessio
  */
 const DEMO_TODAY = '2026-10-26T08:00:00-04:00';
 
-export function buildFor(_id: PersonaId, now = Date.parse(DEMO_TODAY)): BuildStatus {
+/** Each tenant's latest build as the warehouse has it, once the server has read it. */
+const liveBuilds = new Map<string, { buildId: string; completedAt: string }>();
+export const setLiveBuild = (tenantId: string, build: { buildId: string; completedAt: string }) => void liveBuilds.set(tenantId, build);
+
+export function buildFor(id: PersonaId, now = Date.parse(DEMO_TODAY)): BuildStatus {
   const age = (iso: string) => Math.max(0, Math.floor((now - Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)) / 86_400_000));
   const label = (iso: string) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${iso.slice(0, 10)}T00:00:00Z`)).replace('Sept', 'Sep');
-  const asOf = '2026-10-26T04:10:00-04:00';
+  const live = liveBuilds.get(PERSONAS[id].session.tenant.id);
+  const asOf = live ? `${live.completedAt}-04:00` : '2026-10-26T04:10:00-04:00';
   const days = age(asOf);
   // Counted from "today", so a build from days ago is never called last night's.
-  return { state: 'completed', asOf, buildId: 'bld_20261026', ageDays: days, ...(days >= 2 ? { message: `No new build for ${days} days. Figures are from the build that finished ${label(asOf)}.` } : {}) };
+  return { state: 'completed', asOf, buildId: live?.buildId ?? 'bld_20261026', ageDays: days, ...(days >= 2 ? { message: `No new build for ${days} days. Figures are from the build that finished ${label(asOf)}.` } : {}) };
 }
 
 // ---- Home ---------------------------------------------------------------------------------------
