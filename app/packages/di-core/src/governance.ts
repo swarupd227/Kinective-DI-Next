@@ -248,6 +248,28 @@ export class GovernanceService {
     return { items, totals: { prompts: sum('prompts'), tokens: sum('tokens'), cost: sum('cost'), tools: sum('tools'), approvals: sum('approvals') } };
   }
 
+  /**
+   * What each agent did in a month, for judging whether it is ready for more trust: runs, cost per run,
+   * failed runs, ratings of its answers and how often people approved what it prepared. Time per run is
+   * in the audit store, not here.
+   */
+  async quality(month: string) {
+    const [runs, ratings, approvals] = await Promise.all([
+      rows<Record<string, unknown>>(this.pool, "SELECT agent, COUNT(*) AS runs, SUM(cost_usd) AS cost, SUM(outcome = 'failed') AS failed FROM ai_run WHERE DATE_FORMAT(at, '%Y-%m') = ? GROUP BY agent", [month]),
+      rows<Record<string, unknown>>(this.pool, "SELECT r.agent, SUM(f.rating = 'up') AS up, SUM(f.rating = 'down') AS down FROM ai_feedback f JOIN (SELECT run_id, user_id, MAX(feedback_id) AS id FROM ai_feedback GROUP BY run_id, user_id) l ON l.id = f.feedback_id JOIN ai_run r ON r.run_id = f.run_id WHERE DATE_FORMAT(r.at, '%Y-%m') = ? GROUP BY r.agent", [month]),
+      rows<Record<string, unknown>>(this.pool, "SELECT r.agent, SUM(a.status IN ('approved', 'executed', 'failed')) AS accepted, SUM(a.status IN ('denied', 'returned')) AS turned_down FROM ai_approvals a JOIN ai_run r ON r.run_id = a.run_id WHERE a.decided_by IS NOT NULL AND DATE_FORMAT(r.at, '%Y-%m') = ? GROUP BY r.agent", [month]),
+    ]);
+    const rate = new Map(ratings.map((r) => [r.agent as string, { up: Number(r.up), down: Number(r.down) }]));
+    const appr = new Map(approvals.map((r) => [r.agent as string, { accepted: Number(r.accepted), turnedDown: Number(r.turned_down) }]));
+    return runs
+      .map((r) => {
+        const name = r.agent as string;
+        const n = Number(r.runs);
+        return { name, runs: n, cost: Number(r.cost), costPerRun: n ? Number(r.cost) / n : 0, failed: Number(r.failed), up: rate.get(name)?.up ?? 0, down: rate.get(name)?.down ?? 0, accepted: appr.get(name)?.accepted ?? 0, turnedDown: appr.get(name)?.turnedDown ?? 0 };
+      })
+      .sort((a, b) => b.runs - a.runs);
+  }
+
   async own(userId: string, month: string) {
     const [r] = await rows<Record<string, unknown>>(this.pool, "SELECT COUNT(*) AS prompts, COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens, COALESCE(SUM(cost_usd), 0) AS cost FROM ai_run WHERE user_id = ? AND DATE_FORMAT(at, '%Y-%m') = ?", [userId, month]);
     return { prompts: Number(r?.prompts), tokens: Number(r?.tokens), cost: Number(r?.cost) };

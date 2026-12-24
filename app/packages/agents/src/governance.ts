@@ -320,6 +320,25 @@ const GROUP_LABEL: Record<UsageGroup, string> = { user: 'Person', class: 'Class'
 export interface AuditLogReader {
   runs(f: { userId?: string; agent?: string; outcome?: string; days?: number; q?: string; limit?: number }, everyone: boolean): Promise<AuditLogPage>;
   trace(runId: string): Promise<(AuditRunTrace & { ownerId: string }) | null>;
+  /** Time per run by agent for a month ("2026-10"). */
+  latency?(month: string): Promise<{ agent: string; runs: number; medianMs: number; p95Ms: number }[]>;
+}
+
+/**
+ * What an agent has to show before it is trusted with more (the Crawl, Walk, Run idea): quick enough,
+ * cheap enough, reliable, and its answers and drafts accepted. A figure with fewer than MIN_EVIDENCE
+ * ratings or decisions behind it is "too few", never a pass.
+ */
+export const AGENT_BAR = { p95Seconds: 20, costPerRun: 0.05, failedShare: 0.02, thumbsUp: 0.9, approved: 0.95 } as const;
+export const MIN_EVIDENCE = 10;
+type Check = 'meets' | 'below' | 'too few';
+const gate = (value: number | null, ok: (v: number) => boolean): Check => (value === null ? 'too few' : ok(value) ? 'meets' : 'below');
+
+/** The stage an agent has earned: Crawl while a person must do the work, Walk with staff checking, Run when its record supports less checking. */
+export function agentStage(c: { speed: Check; cost: Check; reliable: Check; answers: Check; drafts: Check }): 'Crawl' | 'Walk' | 'Run' {
+  if (c.speed === 'below' || c.cost === 'below' || c.reliable === 'below') return 'Crawl';
+  const earned = [c.answers, c.drafts].filter((x) => x !== 'too few');
+  return earned.length && earned.every((x) => x === 'meets') && c.speed === 'meets' && c.cost === 'meets' && c.reliable === 'meets' ? 'Run' : 'Walk';
 }
 
 const OUTCOME_WORDS: Record<string, string> = { answer: 'Answered', approval_requested: 'Sent for approval', clarify: 'Asked to clarify', unmatched: 'No measure for it', not_supported: 'Out of scope', no_access: 'Refused: access', failed: 'Failed', cancelled: 'Stopped', scripted: 'Sample scenario', not_found: 'Not found' };
@@ -354,7 +373,7 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
     id: 'governance',
     prefix: 'gov',
     agent: 'AI Governance',
-    request: /\baudit (log|trail)\b|\bagent runs?\b|\b(failed|refused) runs?\b|\bruns? (that )?(failed|were refused)\b|\bAI (cost|usage|spend)\b|\btokens?\b|\b(run )?trace (for|of) (run )?R-|\bR-\d{8}-\w+\b|\bhigh[- ]risk approvals?\b|\bapprovals? (made )?through agents\b|\bhow much have I used\b|\bmy (AI )?usage\b|\b(answer|negative|user) feedback\b|\bthumbs[- ]down\b|\bAI budgets?\b/i,
+    request: /\baudit (log|trail)\b|\bagent runs?\b|\b(failed|refused) runs?\b|\bruns? (that )?(failed|were refused)\b|\bAI (cost|usage|spend)\b|\btokens?\b|\b(run )?trace (for|of) (run )?R-|\bR-\d{8}-\w+\b|\bhigh[- ]risk approvals?\b|\bapprovals? (made )?through agents\b|\bhow much have I used\b|\bmy (AI )?usage\b|\b(answer|negative|user) feedback\b|\bthumbs[- ]down\b|\bAI budgets?\b|\bagent scorecards?\b|\bwhich agents (?:are|can be) (?:ready|trusted)\b|\bhow (?:well|fast) are (?:the )?agents\b/i,
     noAccess,
     sources: [{ kind: 'table', label: 'AI usage ledger', ref: 'table:ai_run' }],
     // An agent at 80% of its monthly budget is on the administrator's day (T3).
@@ -376,6 +395,7 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
 - "Show the audit log", "Which agent runs failed this week, and why?", "What did the Referrals agent do today?": gov_audit_log.
 - "Show every high-risk approval made through agents this month": gov_approvals.
 - "Show the negative feedback": gov_feedback.
+- "Show the agent scorecard", "Which agents are ready for more trust?": gov_scorecard.
 - Everything here is read only.`,
     plan: (text) => {
       const t = clean(text);
@@ -384,6 +404,7 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
       const set = AI_BUDGET_SET.exec(t);
       if (set) return { tool: 'gov_budget_set', args: { agent: set[1]!.trim(), monthly_usd: Number(set[2]!.replace(/,/g, '')) } };
       if (AI_BUDGET.test(t)) return { tool: 'gov_usage', args: { group_by: 'agent', ...when } };
+      if (/\bagent scorecards?\b|\bwhich agents (?:are|can be) (?:ready|trusted)\b|\bhow (?:well|fast) are (?:the )?agents\b/i.test(t)) return { tool: 'gov_scorecard', args: { ...when } };
       const run = /\bR-\d{8}-\w+\b/.exec(t)?.[0];
       if (run) return { tool: 'gov_trace', args: { run_id: run } };
       if (/\baudit (log|trail)\b|\bagent runs?\b|\b(failed|refused) runs?\b|\bruns? (that )?(failed|were refused)\b/i.test(t)) {
@@ -515,6 +536,55 @@ export function governanceModule(gov: GovernanceService, year: () => number, tra
             ],
             suggestions: [`Open the trace for run ${page.items[0]!.runId}`],
             sources: AUDIT_SOURCES,
+          };
+        },
+      },
+      {
+        name: 'gov_scorecard',
+        description: 'How each agent did in a month against the bar for more trust: time per run, cost per run, failed runs, thumbs up on its answers and approvals of what it prepared, with the stage each has earned (Crawl, Walk or Run). Needs the AI usage permission.',
+        input: z.object({ month: z.string().max(12).optional().describe('A month name. Leave out for the latest month.') }).strict(),
+        run: async (a: { month?: string }, ctx) => {
+          admin(ctx);
+          const month = await resolve(a.month);
+          const [list, times] = await Promise.all([gov.quality(month), trail()?.latency?.(month).catch(() => []) ?? Promise.resolve([])]);
+          if (!list.length) return { text: `There’s no AI usage recorded for ${monthLabel(month)}.` };
+          const slow = new Map(times.map((x) => [x.agent, x]));
+          const pct = (v: number | null) => (v === null ? '—' : `${Math.round(v * 100)}%`);
+          const mark = (c: Check) => (c === 'meets' ? 'Meets' : c === 'below' ? 'Below' : 'Too few');
+          const rows = list.map((r) => {
+            const time = slow.get(r.name);
+            const rated = r.up + r.down;
+            const decided = r.accepted + r.turnedDown;
+            const p95 = time && time.runs >= MIN_EVIDENCE ? time.p95Ms / 1000 : null;
+            const up = rated >= MIN_EVIDENCE ? r.up / rated : null;
+            const ok = decided >= MIN_EVIDENCE ? r.accepted / decided : null;
+            const checks = {
+              speed: gate(p95, (v) => v <= AGENT_BAR.p95Seconds),
+              cost: gate(r.runs >= MIN_EVIDENCE ? r.costPerRun : null, (v) => v <= AGENT_BAR.costPerRun),
+              reliable: gate(r.runs >= MIN_EVIDENCE ? r.failed / r.runs : null, (v) => v <= AGENT_BAR.failedShare),
+              answers: gate(up, (v) => v >= AGENT_BAR.thumbsUp),
+              drafts: gate(ok, (v) => v >= AGENT_BAR.approved),
+            };
+            return { name: r.name, stage: agentStage(checks), runs: r.runs, time: p95 === null ? '—' : `${seconds(time!.medianMs)} / ${seconds(time!.p95Ms)}`, speed: mark(checks.speed), cost: usd(r.costPerRun), costOk: mark(checks.cost), failed: r.runs ? `${(r.failed / r.runs * 100).toFixed(1)}%` : '—', answers: `${pct(up)} (${rated})`, answersOk: mark(checks.answers), drafts: `${pct(ok)} (${decided})`, draftsOk: mark(checks.drafts) };
+          });
+          const run = rows.filter((r) => r.stage === 'Run');
+          const crawl = rows.filter((r) => r.stage === 'Crawl');
+          const bar = `${AGENT_BAR.p95Seconds} seconds for the slowest 1 in 20 runs, ${usd(AGENT_BAR.costPerRun)} a run, ${Math.round(AGENT_BAR.failedShare * 100)}% failed, ${Math.round(AGENT_BAR.thumbsUp * 100)}% thumbs up and ${Math.round(AGENT_BAR.approved * 100)}% of drafts approved`;
+          return {
+            text: `${run.length ? `**${run.map((r) => r.name).join(', ')}** ${run.length === 1 ? 'has' : 'have'} earned Run: ${run.length === 1 ? 'its' : 'their'} record supports less checking.` : 'No agent has earned Run yet.'}${crawl.length ? ` **${crawl.map((r) => r.name).join(', ')}** ${crawl.length === 1 ? 'is' : 'are'} at Crawl: ${crawl.length === 1 ? 'it misses' : 'they miss'} the bar on speed, cost or failed runs.` : ''} The bar is ${bar}. A figure needs at least ${MIN_EVIDENCE} runs, ratings or decisions behind it; fewer reads “Too few” and never counts as a pass. The stage is a suggestion for the administrator to act on, not a setting. ${monthLabel(month)}.`,
+            blocks: [
+              moduleTable(spec, `Agent scorecard, ${monthLabel(month)}`, ctx.runId, 'ai.scorecard', [
+                { field: 'name', headerName: 'Agent', type: 'text' },
+                { field: 'stage', headerName: 'Stage', type: 'text' },
+                { field: 'runs', headerName: 'Runs', type: 'count' },
+                { field: 'time', headerName: 'Time per run (middle / slowest 1 in 20)', type: 'text' },
+                { field: 'cost', headerName: 'Cost per run', type: 'text' },
+                { field: 'failed', headerName: 'Failed', type: 'text' },
+                { field: 'answers', headerName: 'Thumbs up (rated)', type: 'text' },
+                { field: 'drafts', headerName: 'Drafts approved (decided)', type: 'text' },
+              ], rows),
+            ],
+            suggestions: ['Show AI cost by agent', 'Show the negative feedback'],
           };
         },
       },

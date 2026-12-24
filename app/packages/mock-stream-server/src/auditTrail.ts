@@ -164,6 +164,25 @@ export class AuditTrail {
     };
   }
 
+  /** Time per run by agent for one month ("2026-10"): the middle run and the slow end, from the runs that recorded a time. */
+  async latency(month: string): Promise<{ agent: string; runs: number; medianMs: number; p95Ms: number }[]> {
+    const from = new Date(`${month}-01T00:00:00Z`);
+    const to = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 1));
+    const [rows] = (await this.pool.query(`SELECT e.body FROM \`${AUDIT_SCHEMA}\`.ai_audit_event e WHERE e.tenant_id = ? AND e.event_type = 'ai.run' AND e.at >= ? AND e.at < ? LIMIT 5000`, [this.tenant, sqlTime(from), sqlTime(to)])) as unknown as [{ body: string }[]];
+    const by = new Map<string, number[]>();
+    for (const r of rows) {
+      const l = JSON.parse(r.body) as Line;
+      if (typeof l.durationMs !== 'number') continue;
+      const name = agentOf(l);
+      by.set(name, [...(by.get(name) ?? []), l.durationMs]);
+    }
+    const at = (sorted: number[], p: number) => sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)]!;
+    return [...by].map(([agent, ms]) => {
+      const sorted = [...ms].sort((a, b) => a - b);
+      return { agent, runs: sorted.length, medianMs: at(sorted, 0.5), p95Ms: at(sorted, 0.95) };
+    });
+  }
+
   /** One run's whole record, or null when it isn't in the audit store or the usage ledger. */
   async trace(runId: string): Promise<(AuditRunTrace & { ownerId: string }) | null> {
     const [lines] = (await this.pool.query(`SELECT event_type, at, user_id, body FROM \`${AUDIT_SCHEMA}\`.ai_audit_event WHERE tenant_id = ? AND run_id = ? ORDER BY at, event_id`, [this.tenant, runId])) as unknown as [{ event_type: string; at: string; user_id: string | null; body: string }[]];
